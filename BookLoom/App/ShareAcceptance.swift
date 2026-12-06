@@ -5,11 +5,49 @@ import SwiftData
 import SwiftUI
 import os
 
+struct ShareAcceptanceOutcome: Equatable, Sendable {
+    let clubName: String
+    /// True when CloudKit accepted the invitation and the local club row was
+    /// created, while the shared zone or owner snapshot is still syncing.
+    let awaitingInitialSync: Bool
+
+    init(clubName: String, awaitingInitialSync: Bool = false) {
+        self.clubName = clubName
+        self.awaitingInitialSync = awaitingInitialSync
+    }
+}
+
 enum ShareAcceptanceState: Equatable {
     case idle
     case accepting
-    case succeeded(clubName: String)
+    case succeeded(clubName: String, awaitingInitialSync: Bool)
     case failed(message: String, retryable: Bool)
+
+    var alertTitle: String {
+        switch self {
+        case .succeeded:
+            "Book Club Joined"
+        case .failed:
+            "Couldn’t Join Book Club"
+        case .idle, .accepting:
+            ""
+        }
+    }
+
+    var alertMessage: String {
+        switch self {
+        case .succeeded(let clubName, let awaitingInitialSync):
+            if awaitingInitialSync {
+                "You’ve joined \(clubName). Its books and club activity are still syncing from iCloud and will appear automatically."
+            } else {
+                "You’re now a member of \(clubName)."
+            }
+        case .failed(let message, _):
+            message
+        case .idle, .accepting:
+            ""
+        }
+    }
 }
 
 /// Serializes incoming share imports and keeps the active payload available
@@ -17,7 +55,7 @@ enum ShareAcceptanceState: Equatable {
 @MainActor
 @Observable
 final class ShareAcceptanceQueue<Payload> {
-    typealias Operation = @MainActor (Payload) async throws -> String
+    typealias Operation = @MainActor (Payload) async throws -> ShareAcceptanceOutcome
 
     private struct PendingShare {
         let id: String
@@ -58,7 +96,7 @@ final class ShareAcceptanceQueue<Payload> {
     }
 
     func retry() {
-        guard case .failed = state else { return }
+        guard case .failed(_, true) = state else { return }
         state = .idle
         startIfPossible()
     }
@@ -106,11 +144,14 @@ final class ShareAcceptanceQueue<Payload> {
         activeOperation = Task { @MainActor [weak self] in
             defer { self?.activeOperation = nil }
             do {
-                let clubName = try await operation(current.payload)
+                let outcome = try await operation(current.payload)
                 guard let self, self.pending.first?.id == current.id else { return }
                 self.succeededID = current.id
                 self.removeCurrent()
-                self.state = .succeeded(clubName: clubName)
+                self.state = .succeeded(
+                    clubName: outcome.clubName,
+                    awaitingInitialSync: outcome.awaitingInitialSync
+                )
             } catch {
                 guard let self, self.pending.first?.id == current.id else { return }
                 self.state = .failed(
@@ -198,7 +239,7 @@ enum ShareAcceptance {
         context: ModelContext,
         localMemberID: String,
         localMemberName: String
-    ) async throws -> String {
+    ) async throws -> ShareAcceptanceOutcome {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
         }
@@ -222,7 +263,7 @@ enum ShareAcceptance {
         context: ModelContext,
         localMemberID: String,
         localMemberName: String
-    ) async throws -> String {
+    ) async throws -> ShareAcceptanceOutcome {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
         }
@@ -240,7 +281,7 @@ enum ShareAcceptance {
         context: ModelContext,
         localMemberID: String,
         localMemberName: String
-    ) async throws -> String {
+    ) async throws -> ShareAcceptanceOutcome {
 
         let zoneName = info.zoneName
         let descriptor = FetchDescriptor<BookClub>(
@@ -275,6 +316,7 @@ enum ShareAcceptance {
             authorization: authorization
         )
 
+        let importedInitialSync: Bool
         if authorization.isTrustEstablished,
            authorization.rejectedRecordNames.isEmpty,
            !authorization.snapshots.isEmpty {
@@ -287,9 +329,11 @@ enum ShareAcceptance {
                 preservingMemberIDs: authorization.missingMemberIDs
             )
             try context.save()
+            importedInitialSync = true
             logger.info("✅ Accepted share — imported '\(joined.name, privacy: .public)' from \(authorization.snapshots.count) authenticated member snapshot(s)")
         } else {
             try context.save()
+            importedInitialSync = false
             logger.info("✅ Accepted share — joined '\(info.title, privacy: .public)' (zone \(info.zoneName, privacy: .public)); waiting for the first authenticated sync")
         }
 
@@ -302,7 +346,10 @@ enum ShareAcceptance {
             localMemberID: localMemberID,
             localMemberName: localMemberName
         )
-        return joined.name
+        return ShareAcceptanceOutcome(
+            clubName: joined.name,
+            awaitingInitialSync: !importedInitialSync
+        )
     }
 
     /// A just-accepted share may not have materialized its owner record yet.

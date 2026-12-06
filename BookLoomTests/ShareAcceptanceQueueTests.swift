@@ -11,12 +11,28 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
     func testSuccessRemovesPendingShareAndPublishesSucceededState() async {
         let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
-        queue.configure { _ in "The Readers" }
+        queue.configure { _ in ShareAcceptanceOutcome(clubName: "The Readers") }
 
         queue.enqueue("share-1")
         await waitUntilSettled(queue)
 
-        XCTAssertEqual(queue.state, .succeeded(clubName: "The Readers"))
+        XCTAssertEqual(queue.state, .succeeded(clubName: "The Readers", awaitingInitialSync: false))
+        XCTAssertEqual(queue.state.alertMessage, "You’re now a member of The Readers.")
+        XCTAssertEqual(queue.pendingCount, 0)
+    }
+
+    func testJoinedButStillSyncingDistinguishesAlertMessage() async {
+        let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
+        queue.configure { _ in
+            ShareAcceptanceOutcome(clubName: "Cloud Readers", awaitingInitialSync: true)
+        }
+
+        queue.enqueue("share-syncing")
+        await waitUntilSettled(queue)
+
+        XCTAssertEqual(queue.state, .succeeded(clubName: "Cloud Readers", awaitingInitialSync: true))
+        XCTAssertTrue(queue.state.alertMessage.contains("Cloud Readers"))
+        XCTAssertTrue(queue.state.alertMessage.contains("still syncing"))
         XCTAssertEqual(queue.pendingCount, 0)
     }
 
@@ -26,27 +42,32 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         queue.configure { _ in
             attempts += 1
             if attempts == 1 { throw TestError.unavailable }
-            return "Retry Club"
+            return ShareAcceptanceOutcome(clubName: "Retry Club")
         }
 
         queue.enqueue("share-2")
         await waitUntilSettled(queue)
-        guard case .failed = queue.state else {
+        guard case .failed(_, let retryable) = queue.state else {
             return XCTFail("Expected the first attempt to fail")
         }
+        XCTAssertTrue(retryable)
         XCTAssertEqual(queue.pendingCount, 1)
 
         queue.retry()
         await waitUntilSettled(queue)
 
         XCTAssertEqual(attempts, 2)
-        XCTAssertEqual(queue.state, .succeeded(clubName: "Retry Club"))
+        XCTAssertEqual(queue.state, .succeeded(clubName: "Retry Club", awaitingInitialSync: false))
         XCTAssertEqual(queue.pendingCount, 0)
     }
 
     func testPermanentFailureRemainsPendingUntilDismissed() async {
         let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
-        queue.configure { _ in throw TestError.unavailable }
+        var attempts = 0
+        queue.configure { _ in
+            attempts += 1
+            throw SharingError.shareAccessRemoved
+        }
 
         queue.enqueue("share-3")
         await waitUntilSettled(queue)
@@ -55,7 +76,12 @@ final class ShareAcceptanceQueueTests: XCTestCase {
             return XCTFail("Expected a visible failure")
         }
         XCTAssertFalse(message.isEmpty)
-        XCTAssertTrue(retryable)
+        XCTAssertFalse(retryable)
+        XCTAssertEqual(queue.pendingCount, 1)
+
+        queue.retry()
+        XCTAssertEqual(attempts, 1, "Non-retryable failures must ignore retry requests")
+        XCTAssertEqual(queue.state, .failed(message: message, retryable: false))
         XCTAssertEqual(queue.pendingCount, 1)
 
         queue.dismiss()
@@ -70,7 +96,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         queue.configure { _ in
             attempts += 1
             try await Task.sleep(for: .milliseconds(30))
-            return "Only Once"
+            return ShareAcceptanceOutcome(clubName: "Only Once")
         }
 
         XCTAssertTrue(queue.enqueue("share-4"))
@@ -79,7 +105,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         await waitUntilSettled(queue)
 
         XCTAssertEqual(attempts, 1)
-        XCTAssertEqual(queue.state, .succeeded(clubName: "Only Once"))
+        XCTAssertEqual(queue.state, .succeeded(clubName: "Only Once", awaitingInitialSync: false))
         XCTAssertFalse(queue.enqueue("share-4"))
 
         queue.dismiss()
@@ -104,10 +130,10 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertTrue(queue.enqueue("early-share"))
         XCTAssertEqual(queue.state, .idle)
 
-        queue.configure { _ in "Early Club" }
+        queue.configure { _ in ShareAcceptanceOutcome(clubName: "Early Club") }
         await waitUntilSettled(queue)
 
-        XCTAssertEqual(queue.state, .succeeded(clubName: "Early Club"))
+        XCTAssertEqual(queue.state, .succeeded(clubName: "Early Club", awaitingInitialSync: false))
     }
 
     func testQueuedSharesRunSeriallyAfterSuccessIsDismissed() async {
@@ -115,7 +141,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         var accepted: [String] = []
         queue.configure { payload in
             accepted.append(payload)
-            return payload
+            return ShareAcceptanceOutcome(clubName: payload)
         }
 
         queue.enqueue("first")
@@ -135,7 +161,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         queue.configure { _ in
             attempts += 1
             if attempts == 1 { throw TestError.unavailable }
-            return "Recovered Club"
+            return ShareAcceptanceOutcome(clubName: "Recovered Club")
         }
         queue.enqueue("share")
         await waitUntilSettled(queue)
@@ -145,7 +171,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         queue.dismissAlert(ifUnchangedFrom: failedState)
         await waitUntilSettled(queue)
 
-        XCTAssertEqual(queue.state, .succeeded(clubName: "Recovered Club"))
+        XCTAssertEqual(queue.state, .succeeded(clubName: "Recovered Club", awaitingInitialSync: false))
         XCTAssertEqual(attempts, 2)
     }
 
@@ -164,7 +190,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
             isMaterializing: true
         )
 
-        let name = try await ShareAcceptance.importAcceptedShare(
+        let outcome = try await ShareAcceptance.importAcceptedShare(
             info,
             context: context,
             localMemberID: "member-eve",
@@ -172,10 +198,66 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         )
 
         let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
-        XCTAssertEqual(name, "Newly Joined")
+        XCTAssertEqual(outcome, ShareAcceptanceOutcome(clubName: "Newly Joined", awaitingInitialSync: true))
         XCTAssertEqual(club.ownerUserRecordName, "cloud-owner")
         XCTAssertTrue(club.shareIsActive)
         XCTAssertTrue(club.shareAwaitingInitialSync, "A transient unknown-item refresh must not delete a newly accepted club")
+    }
+
+    func testAuthenticatedAcceptedShareCompletesInitialSyncImmediately() async throws {
+        let context = try makeContext()
+        let zoneName = "BookClub-Immediate"
+        let ownerSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: .init(
+                name: "Immediate Club",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: zoneName,
+                shareParticipantCount: 2,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: [],
+                removedMemberIDs: [],
+                memberIdentityBindings: [.init(memberID: "member-owner", cloudKitUserRecordName: "cloud-owner")],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 5_000),
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 5_000)
+            )
+        )
+        let info = AcceptedShareInfo(
+            zoneName: zoneName,
+            ownerUserRecordName: "cloud-owner",
+            title: "Immediate Club",
+            participantCount: 2,
+            memberSnapshotBatch: MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner", "cloud-eve"],
+                snapshots: [
+                    ProvenancedMemberSnapshot(
+                        snapshot: ownerSnapshot,
+                        provenance: MemberSnapshotProvenance(
+                            recordName: "MemberSnapshot-member-owner",
+                            creatorUserRecordName: "cloud-owner",
+                            lastModifiedUserRecordName: "cloud-owner",
+                            modificationDate: Date(timeIntervalSince1970: 5_000)
+                        )
+                    )
+                ]
+            ),
+            isMaterializing: false
+        )
+
+        let outcome = try await ShareAcceptance.importAcceptedShare(
+            info,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve"
+        )
+
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        XCTAssertEqual(outcome, ShareAcceptanceOutcome(clubName: "Immediate Club", awaitingInitialSync: false))
+        XCTAssertFalse(club.shareAwaitingInitialSync)
     }
 
     func testAcceptedShareRejectsSameZoneFromDifferentOwnerWithoutMutation() async throws {
