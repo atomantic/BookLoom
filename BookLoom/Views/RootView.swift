@@ -55,27 +55,8 @@ struct RootView: View {
 }
 
 private extension ShareAcceptanceQueue where Payload == CKShare.Metadata {
-    var alertTitle: String {
-        switch state {
-        case .succeeded:
-            "Book Club Joined"
-        case .failed:
-            "Couldn’t Join Book Club"
-        case .idle, .accepting:
-            ""
-        }
-    }
-
-    var alertMessage: String {
-        switch state {
-        case .succeeded(let clubName):
-            "You’re now a member of \(clubName)."
-        case .failed(let message, _):
-            message
-        case .idle, .accepting:
-            ""
-        }
-    }
+    var alertTitle: String { state.alertTitle }
+    var alertMessage: String { state.alertMessage }
 
     var alertPresented: Binding<Bool> {
         Binding(
