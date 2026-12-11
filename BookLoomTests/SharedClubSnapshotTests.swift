@@ -342,16 +342,35 @@ final class SharedClubSnapshotTests: XCTestCase {
             ]
         )
 
-        try MemberShareSnapshotStore.merge(
-            snapshots: [alex, sam],
-            into: joined,
-            context: context,
-            localMemberID: "member-eve"
-        )
+        let key = BookLoomNotificationPreferences.selectionKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        UserDefaults.standard.set(true, forKey: key)
 
-        let submission = (try context.fetch(FetchDescriptor<BookSubmission>())).first!
+        func merge(_ snapshots: [MemberShareSnapshot]) throws -> [BookLoomNotificationEvent] {
+            var alerts: [BookLoomNotificationEvent] = []
+            try MemberShareSnapshotStore.merge(
+                snapshots: snapshots,
+                into: joined,
+                context: context,
+                localMemberID: "member-eve",
+                notify: { alerts += $0 }
+            )
+            return alerts
+        }
+
+        // Hold the existing row across the update. Looking up its previous status
+        // after the in-place change would incorrectly suppress the pick alert.
+        XCTAssertTrue(try merge([alex]).isEmpty)
+        let submission = try XCTUnwrap(context.fetch(FetchDescriptor<BookSubmission>()).first)
+        XCTAssertEqual(submission.status, .proposed)
+
+        let alerts = try merge([alex, sam])
         XCTAssertEqual(submission.status, .current)
         XCTAssertEqual(submission.pickedAt, Date(timeIntervalSince1970: 2_500))
+        XCTAssertEqual(alerts.map(\.kind), [.selection])
+        XCTAssertTrue(try XCTUnwrap(alerts.first).body.contains(basePayload.title))
+        XCTAssertTrue(try merge([alex, sam]).isEmpty, "Replaying the pick must stay quiet")
     }
 
     func test_localAuthoredItemsSurviveMergeWithoutRemoteEcho() throws {
