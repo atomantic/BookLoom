@@ -66,10 +66,18 @@ enum BookLoomDataReset {
     private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "DataReset")
     private static let pendingCleanupKey = "net.shadowpuppet.BookLoom.pendingResetCloudKitCleanup"
 
-    private struct PendingCleanup: Codable {
+    struct PendingCleanup: Codable {
         let targets: [ClubCleanupTarget]
         let memberID: String
         var isCommitted: Bool
+
+        /// A failed read leaves the marker unconfirmed for the next launch.
+        @MainActor
+        mutating func confirmLocalDeletion(in store: any DataResetStore) throws {
+            guard !isCommitted else { return }
+            let existingZones = Set(try store.fetchClubs().map(\.cloudZoneName))
+            isCommitted = targets.allSatisfy { !existingZones.contains($0.zoneName) }
+        }
     }
 
     /// UserDefaults keys this app owns. Listed explicitly rather than
@@ -161,19 +169,17 @@ enum BookLoomDataReset {
     /// deletion commit. A pre-commit marker is discarded when its clubs still
     /// exist, so a failed local save can never delete live remote data later.
     static func retryPendingCloudKitCleanup(context: ModelContext) async {
-        guard var pending = loadPendingCleanup() else { return }
-        if !pending.isCommitted {
-            let existingZones = (try? context.fetch(FetchDescriptor<BookClub>()))
-                .map { Set($0.map(\.cloudZoneName)) } ?? []
-            guard pending.targets.allSatisfy({ !existingZones.contains($0.zoneName) }) else {
-                clearPendingCleanup()
-                return
-            }
-            pending.isCommitted = true
-            savePendingCleanup(pending)
-        }
-
+        // Sample data and test stores cannot establish durable deletion.
+        guard Features.cloudKitSharing, var pending = loadPendingCleanup() else { return }
         do {
+            if !pending.isCommitted {
+                try pending.confirmLocalDeletion(in: ModelContextDataResetStore(context: context))
+                guard pending.isCommitted else {
+                    clearPendingCleanup()
+                    return
+                }
+                savePendingCleanup(pending)
+            }
             try await DataResetSideEffects.production.cleanupCloudKit(pending.targets, pending.memberID)
             clearPendingCleanup()
         } catch {
