@@ -2,7 +2,7 @@
 
 Ready-to-paste App Store Connect metadata for both the iOS and macOS platform versions.
 
-Status: Submitted to App Review for iOS 1.0 and macOS 1.0 on 2026-05-02. Both review submissions are `WAITING_FOR_REVIEW`.
+Release candidate for iOS and macOS 1.3.0.
 
 ## App Information
 
@@ -61,9 +61,9 @@ reading group,club vote,read next,discussion,meeting,rsvp,notes,shared library,i
 
 ### What's New
 
-Initial release with private iCloud book clubs, proposal tracking, ranked voting, meetings, RSVPs, reminders, ratings, notes, and discussion prompts.
+Meet BookLoom Wrap, your club’s year in books. Open the Club tab and choose a year to see how many books you added and finished, how often you met, and which read earned the highest rating. Explore your reading month by month, then share the recap as a card or text. Club owners can also send it directly to members through iCloud.
 
-For the first App Store version, App Store Connect may not show the What's New field. Save this copy for follow-up releases if it is unavailable on version 1.0.
+This update fixes a crash in ranked polls, restores missing alerts for new book picks, and keeps meeting history up to date while Schedule is open. You’ll also see a clearer message when you join a club and its books are still syncing.
 
 ## App Review Information
 
