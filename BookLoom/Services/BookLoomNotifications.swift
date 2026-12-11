@@ -52,7 +52,8 @@ struct BookLoomNotificationEvent {
     @MainActor
     static func events(
         clubName: String,
-        previousSubmissions: [BookSubmission],
+        previousSubmissionIDs: Set<String>,
+        previousCurrentID: String?,
         previousPromptIDs: Set<String>,
         previousPollIDs: Set<String>,
         previousMeetingIDs: Set<String>,
@@ -69,11 +70,9 @@ struct BookLoomNotificationEvent {
         guard BookLoomNotificationPreferences.anyEnabled else { return [] }
 
         var events: [BookLoomNotificationEvent] = []
-        let oldSubmissionsByID = Dictionary(uniqueKeysWithValues: previousSubmissions.map { ($0.selectionID, $0) })
-        let oldCurrentID = previousSubmissions.first(where: { $0.status == .current })?.selectionID
 
         for submission in canonicalSubmissions where BookSubmissionStatus(rawValue: submission.initialStatusRaw) == .proposed {
-            guard oldSubmissionsByID[submission.selectionID] == nil else { continue }
+            guard !previousSubmissionIDs.contains(submission.selectionID) else { continue }
             guard submission.submittedByMemberID != localMemberID else { continue }
             let title = submission.title.trimmedOrNil ?? "New book proposal"
             events.append(
@@ -91,7 +90,7 @@ struct BookLoomNotificationEvent {
             .filter({ _, override in override.statusRaw == BookSubmissionStatus.current.rawValue })
             .max(by: { $0.value.occurredAt < $1.value.occurredAt })?
             .key,
-           newCurrentID != oldCurrentID,
+           newCurrentID != previousCurrentID,
            let newCurrent = canonicalSubmissions.first(where: { $0.selectionID == newCurrentID }) {
             let title = newCurrent.title.trimmedOrNil ?? "the next book"
             events.append(

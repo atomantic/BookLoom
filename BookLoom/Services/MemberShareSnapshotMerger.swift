@@ -102,7 +102,10 @@ extension MemberShareSnapshotStore {
         for sub in localSubmissions where !sub.selectionID.isEmpty {
             submissionsByID[sub.selectionID] = sub
         }
-        let preMergeSubmissions = Array(submissionsByID.values)
+        // SwiftData objects are mutated in place below. Capture values, not references.
+        let previousSubmissionIDs = Set(submissionsByID.keys)
+        let previousCurrentID = localSubmissions.filter { $0.status == .current }
+            .max { ($0.pickedAt ?? $0.submittedAt) < ($1.pickedAt ?? $1.submittedAt) }?.selectionID
         let promptPredicate = #Predicate<DiscussionPrompt> { $0.submission?.bookClub?.persistentModelID == clubID }
         let localPrompts = try context.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
         var promptsByID: [String: DiscussionPrompt] = [:]
@@ -391,7 +394,8 @@ extension MemberShareSnapshotStore {
         if let baseline = club.lastSharedSnapshotAt {
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
-                previousSubmissions: preMergeSubmissions,
+                previousSubmissionIDs: previousSubmissionIDs,
+                previousCurrentID: previousCurrentID,
                 previousPromptIDs: preMergePromptIDs,
                 previousPollIDs: preMergePollIDs,
                 previousMeetingIDs: preMergeMeetingIDs,
