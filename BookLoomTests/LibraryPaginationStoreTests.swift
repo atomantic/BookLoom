@@ -14,14 +14,15 @@ import XCTest
 final class LibraryPaginationStoreTests: XCTestCase {
     private var container: ModelContainer!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
+        try await super.setUp()
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
         container = try ModelContainer(for: LibraryBook.self, configurations: config)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         container = nil
-        super.tearDown()
+        try await super.tearDown()
     }
 
     private func makeBooks(_ count: Int) -> [LibraryBook] {

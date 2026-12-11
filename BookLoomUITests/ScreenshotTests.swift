@@ -52,6 +52,21 @@ final class ScreenshotTests: XCTestCase {
         continueAfterFailure = true
     }
 
+    @MainActor func testOpenClubWrap() {
+        launch(route: "books")
+        let wrap = app.buttons["club.wrap"]
+        XCTAssertTrue(wrap.waitForExistence(timeout: 15))
+        wrap.tap()
+        XCTAssertTrue(app.buttons["Share Card"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Share Text"].exists)
+        XCTAssertTrue(app.staticTexts["BOOKLOOM WRAP"].exists)
+        XCTAssertFalse(app.buttons["Send to Club"].exists, "Sample mode must never publish")
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "BookLoom Wrap"
+        preview.lifetime = .keepAlways
+        add(preview)
+    }
+
     @MainActor func testCaptureIPhoneScreenshots() {
         guard !isIPad else { return }
         captureStandardScreens()

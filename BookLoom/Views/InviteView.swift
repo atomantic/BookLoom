@@ -33,6 +33,7 @@ enum ClubSharingState {
         club.shareParticipantCount = 1
         club.inviteURLString = ""
         club.lastSharedSnapshotAt = nil
+        club.publishedWrapData = nil
         SharedClubSyncStatus.shared.clearFailure(zoneName: club.cloudZoneName)
         try context.save()
     }

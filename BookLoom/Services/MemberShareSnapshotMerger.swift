@@ -13,7 +13,10 @@ extension MemberShareSnapshotStore {
         context: ModelContext,
         localMemberID: String,
         reactivatedMemberIDs: Set<String> = [],
-        preservingMemberIDs: Set<String> = []
+        preservingMemberIDs: Set<String> = [],
+        notify: ([BookLoomNotificationEvent]) -> Void = { events in
+            Task { await BookLoomUserNotifications.schedule(events) }
+        }
     ) throws {
         // 1. Apply club meta from the snapshot that carries it (the owner's).
         if let metaSnapshot = snapshots
@@ -102,7 +105,10 @@ extension MemberShareSnapshotStore {
         for sub in localSubmissions where !sub.selectionID.isEmpty {
             submissionsByID[sub.selectionID] = sub
         }
-        let preMergeSubmissions = Array(submissionsByID.values)
+        // SwiftData objects are mutated in place below. Capture values, not references.
+        let previousSubmissionIDs = Set(submissionsByID.keys)
+        let previousCurrentID = localSubmissions.filter { $0.status == .current }
+            .max { ($0.pickedAt ?? $0.submittedAt) < ($1.pickedAt ?? $1.submittedAt) }?.selectionID
         let promptPredicate = #Predicate<DiscussionPrompt> { $0.submission?.bookClub?.persistentModelID == clubID }
         let localPrompts = try context.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
         var promptsByID: [String: DiscussionPrompt] = [:]
@@ -387,11 +393,12 @@ extension MemberShareSnapshotStore {
 
         // 12. Notification events (only after we have a baseline snapshot —
         //     never on first import or we'd flood the user).
-        let notificationEvents: [BookLoomNotificationEvent]
+        var notificationEvents: [BookLoomNotificationEvent]
         if let baseline = club.lastSharedSnapshotAt {
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
-                previousSubmissions: preMergeSubmissions,
+                previousSubmissionIDs: previousSubmissionIDs,
+                previousCurrentID: previousCurrentID,
                 previousPromptIDs: preMergePromptIDs,
                 previousPollIDs: preMergePollIDs,
                 previousMeetingIDs: preMergeMeetingIDs,
@@ -407,6 +414,18 @@ extension MemberShareSnapshotStore {
             )
         } else {
             notificationEvents = []
+        }
+
+        // Only authenticated owner snapshots can carry ClubMeta. Reconcile
+        // editions across owner devices independently of membership clocks.
+        let previousWrap = club.publishedWrap
+        if let edition = activeSnapshots.compactMap({ $0.clubMeta?.publishedWrapData.flatMap(PublishedWrap.decode) })
+            .max(by: { $0.publishedAt < $1.publishedAt }),
+           edition.publishedAt > (previousWrap?.publishedAt ?? .distantPast) {
+            club.publishedWrapData = try JSONEncoder().encode(edition)
+            if !club.isOwner, club.lastSharedSnapshotAt != nil, previousWrap?.wrap != edition.wrap {
+                notificationEvents.append(.wrap(edition.wrap))
+            }
         }
 
         let latestCaptureAt = activeSnapshots.map(\.capturedAt).max() ?? .now
@@ -437,9 +456,7 @@ extension MemberShareSnapshotStore {
         try context.save()
 
         if !notificationEvents.isEmpty {
-            Task {
-                await BookLoomUserNotifications.schedule(notificationEvents)
-            }
+            notify(notificationEvents)
         }
     }
 

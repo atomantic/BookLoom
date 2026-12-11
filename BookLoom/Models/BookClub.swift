@@ -34,6 +34,9 @@ final class BookClub {
     /// view refresh.
     var lastSharedSnapshotAt: Date? = nil
 
+    /// Latest owner-published recap. Optional for existing clubs.
+    var publishedWrapData: Data? = nil
+
     /// JSON-encoded `[memberID: name]` of every participant we've seen in a
     /// member-share snapshot. Lets the Members view surface joined participants
     /// before they have any club activity.

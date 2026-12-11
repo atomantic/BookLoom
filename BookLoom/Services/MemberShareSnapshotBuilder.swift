@@ -151,7 +151,8 @@ enum MemberShareSnapshotStore {
                     ? club.clubMetaUpdatedAt
                     : club.createdAt,
                 inviteURLString: nil,
-                nameUpdatedAt: club.nameUpdatedAt > .distantPast ? club.nameUpdatedAt : nil
+                nameUpdatedAt: club.nameUpdatedAt > .distantPast ? club.nameUpdatedAt : nil,
+                publishedWrapData: club.publishedWrapData
             )
             : nil
 

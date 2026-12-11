@@ -341,6 +341,24 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(gate.applicationDidBecomeReady(identityIsConfigured: true))
     }
 
+    func test_pendingCleanupWaitsForProofOfLocalDeletionAfterFetchFailure() throws {
+        let club = BookClub(name: "Keep")
+        var pending = BookLoomDataReset.PendingCleanup(
+            targets: [ClubCleanupTarget(club)], memberID: "stable-id", isCommitted: false
+        )
+        let unavailable = StubResetStore(clubs: [club], books: [], failure: .fetch)
+        XCTAssertThrowsError(try pending.confirmLocalDeletion(in: unavailable))
+        XCTAssertFalse(pending.isCommitted)
+
+        let existing = StubResetStore(clubs: [club], books: [], failure: nil)
+        try pending.confirmLocalDeletion(in: existing)
+        XCTAssertFalse(pending.isCommitted)
+
+        let deleted = StubResetStore(clubs: [BookClub(name: "Other")], books: [], failure: nil)
+        try pending.confirmLocalDeletion(in: deleted)
+        XCTAssertTrue(pending.isCommitted)
+    }
+
     func test_resetFetchFailurePreservesIdentityRowsAndSideEffects() async {
         let club = BookClub(name: "Keep")
         let book = LibraryBook(title: "Keep")
@@ -611,11 +629,11 @@ private final class StubResetStore: DataResetStore {
 
     private(set) var durableClubs: [BookClub]
     private(set) var durableBooks: [LibraryBook]
-    private let failure: Failure
+    private let failure: Failure?
     private var deletedClubs: [BookClub] = []
     private var deletedBooks: [LibraryBook] = []
 
-    init(clubs: [BookClub], books: [LibraryBook], failure: Failure) {
+    init(clubs: [BookClub], books: [LibraryBook], failure: Failure?) {
         durableClubs = clubs
         durableBooks = books
         self.failure = failure

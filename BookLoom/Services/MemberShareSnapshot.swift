@@ -92,6 +92,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let metadataUpdatedAt: Date?
         let inviteURLString: String?
         let nameUpdatedAt: Date?
+        let publishedWrapData: Data?
 
         init(
             name: String,
@@ -104,7 +105,8 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             memberIdentityBindings: [MemberIdentityBinding]? = nil,
             metadataUpdatedAt: Date? = nil,
             inviteURLString: String?,
-            nameUpdatedAt: Date?
+            nameUpdatedAt: Date?,
+            publishedWrapData: Data? = nil
         ) {
             self.name = name
             self.createdAt = createdAt
@@ -117,6 +119,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             self.metadataUpdatedAt = metadataUpdatedAt
             self.inviteURLString = inviteURLString
             self.nameUpdatedAt = nameUpdatedAt
+            self.publishedWrapData = publishedWrapData
         }
     }
 

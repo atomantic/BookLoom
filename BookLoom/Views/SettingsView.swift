@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(BookLoomNotificationPreferences.proposalKey) private var proposalNotifications = true
     @AppStorage(BookLoomNotificationPreferences.selectionKey) private var selectionNotifications = true
     @AppStorage(BookLoomNotificationPreferences.discussionKey) private var discussionNotifications = true
+    @AppStorage(BookLoomNotificationPreferences.wrapKey) private var wrapNotifications = true
     @State private var draftName: String = ""
     @State private var nameSaved: Bool = false
     @State private var showingResetConfirmation: Bool = false
@@ -35,7 +36,8 @@ struct SettingsView: View {
                     NotificationPreferencesCard(
                         proposalNotifications: $proposalNotifications,
                         selectionNotifications: $selectionNotifications,
-                        discussionNotifications: $discussionNotifications
+                        discussionNotifications: $discussionNotifications,
+                        wrapNotifications: $wrapNotifications
                     )
                 }
 
@@ -103,6 +105,11 @@ struct SettingsView: View {
         .onChange(of: selectionNotifications) { _, enabled in
             requestNotificationAuthorizationIfNeeded(enabled: enabled) {
                 selectionNotifications = false
+            }
+        }
+        .onChange(of: wrapNotifications) { _, enabled in
+            requestNotificationAuthorizationIfNeeded(enabled: enabled) {
+                wrapNotifications = false
             }
         }
         .onChange(of: discussionNotifications) { _, enabled in
@@ -285,6 +292,7 @@ private struct NotificationPreferencesCard: View {
     @Binding var proposalNotifications: Bool
     @Binding var selectionNotifications: Bool
     @Binding var discussionNotifications: Bool
+    @Binding var wrapNotifications: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -296,6 +304,10 @@ private struct NotificationPreferencesCard: View {
             }
             Toggle(isOn: $discussionNotifications) {
                 Label("Discussion, prompts, and meetings", systemImage: "text.bubble")
+            }
+
+            Toggle(isOn: $wrapNotifications) {
+                Label("BookLoom Wrap", systemImage: "gift")
             }
 
             Text("Notifications are sent from this device after BookLoom receives shared iCloud updates.")

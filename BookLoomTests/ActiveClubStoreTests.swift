@@ -16,19 +16,19 @@ final class ActiveClubStoreTests: XCTestCase {
     private static let defaultsKey = "net.shadowpuppet.BookLoom.activeClubZoneName"
     private var savedValue: String?
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         savedValue = UserDefaults.standard.string(forKey: Self.defaultsKey)
         UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         if let savedValue {
             UserDefaults.standard.set(savedValue, forKey: Self.defaultsKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
         }
-        super.tearDown()
+        try await super.tearDown()
     }
 
     private func club(_ zone: String, name: String = "Club") -> BookClub {

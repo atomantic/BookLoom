@@ -12,18 +12,37 @@ struct ScheduleTabView: View {
 }
 
 private struct ScheduleTabContent: View {
-    @Environment(\.modelContext) private var context
-    @Bindable var club: BookClub
-    @Query(sort: \ClubMeeting.scheduledAt) private var meetings: [ClubMeeting]
-
+    let club: BookClub
+    @Query private var meetings: [ClubMeeting]
     @State private var showingScheduleMeeting = false
 
+    init(club: BookClub) {
+        self.club = club
+        let clubID = club.persistentModelID
+        _meetings = Query(
+            filter: #Predicate<ClubMeeting> { $0.bookClub?.persistentModelID == clubID },
+            sort: \.scheduledAt
+        )
+    }
+
     var body: some View {
-        let upcoming = upcomingMeetings
-        let past = pastMeetings
+        // A meeting stays upcoming at its exact start. Refresh just after
+        // each start so an open Schedule moves it to Past without polling.
+        let now = Date.now
+        let transitions = meetings.compactMap { meeting in
+            meeting.isPast(asOf: now) ? nil : meeting.scheduledAt.addingTimeInterval(1)
+        }
+        TimelineView(.explicit([now] + transitions)) { timeline in
+            schedule(ClubMeetingSections(meetings: meetings, asOf: timeline.date))
+        }
+    }
+
+    private func schedule(_ sections: ClubMeetingSections) -> some View {
+        let upcoming = sections.upcoming
+        let past = sections.past
         let currentRead = club.sections.current
 
-        List {
+        return List {
             Section {
                 if upcoming.isEmpty && past.isEmpty {
                     InlineEmptyState(
@@ -89,21 +108,5 @@ private struct ScheduleTabContent: View {
         .sheet(isPresented: $showingScheduleMeeting) {
             ScheduleMeetingView(club: club, currentSubmission: currentRead)
         }
-    }
-
-    private var clubMeetings: [ClubMeeting] {
-        meetings.filter { $0.bookClub?.persistentModelID == club.persistentModelID }
-    }
-
-    private var upcomingMeetings: [ClubMeeting] {
-        clubMeetings
-            .filter { !$0.isCompleted && $0.scheduledAt >= .now }
-            .sorted { $0.scheduledAt < $1.scheduledAt }
-    }
-
-    private var pastMeetings: [ClubMeeting] {
-        clubMeetings
-            .filter { $0.isCompleted || $0.scheduledAt < .now }
-            .sorted { ($0.completedAt ?? $0.scheduledAt) > ($1.completedAt ?? $1.scheduledAt) }
     }
 }

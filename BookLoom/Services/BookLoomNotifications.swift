@@ -4,6 +4,7 @@ import UserNotifications
 enum BookLoomNotificationPreferences {
     static let proposalKey = BookLoomNotificationEvent.Kind.proposal.defaultsKey
     static let selectionKey = BookLoomNotificationEvent.Kind.selection.defaultsKey
+    static let wrapKey = BookLoomNotificationEvent.Kind.wrap.defaultsKey
     static let discussionKey = BookLoomNotificationEvent.Kind.discussion.defaultsKey
 
     static func isEnabled(_ kind: BookLoomNotificationEvent.Kind) -> Bool {
@@ -31,11 +32,13 @@ struct BookLoomNotificationEvent {
         case proposal
         case selection
         case discussion
+        case wrap
 
         var defaultsKey: String {
             switch self {
             case .proposal: return "net.shadowpuppet.BookLoom.notifications.proposals"
             case .selection: return "net.shadowpuppet.BookLoom.notifications.selection"
+            case .wrap: return "net.shadowpuppet.BookLoom.notifications.wrap"
             case .discussion: return "net.shadowpuppet.BookLoom.notifications.discussion"
             }
         }
@@ -45,6 +48,14 @@ struct BookLoomNotificationEvent {
     let title: String
     let body: String
 
+    static func wrap(_ wrap: BookLoomWrap) -> Self {
+        Self(
+            kind: .wrap,
+            title: "BookLoom Wrap · \(wrap.year)",
+            body: "\(wrap.clubName) shared a year in books. Open the Club tab to read it."
+        )
+    }
+
     /// Diff a pre-merge view of the club against the post-merge canonical
     /// payloads to detect surfaceable changes. Notifications fire only for
     /// remote changes — additions authored by `localMemberID` are skipped so
@@ -52,7 +63,8 @@ struct BookLoomNotificationEvent {
     @MainActor
     static func events(
         clubName: String,
-        previousSubmissions: [BookSubmission],
+        previousSubmissionIDs: Set<String>,
+        previousCurrentID: String?,
         previousPromptIDs: Set<String>,
         previousPollIDs: Set<String>,
         previousMeetingIDs: Set<String>,
@@ -69,11 +81,9 @@ struct BookLoomNotificationEvent {
         guard BookLoomNotificationPreferences.anyEnabled else { return [] }
 
         var events: [BookLoomNotificationEvent] = []
-        let oldSubmissionsByID = Dictionary(uniqueKeysWithValues: previousSubmissions.map { ($0.selectionID, $0) })
-        let oldCurrentID = previousSubmissions.first(where: { $0.status == .current })?.selectionID
 
         for submission in canonicalSubmissions where BookSubmissionStatus(rawValue: submission.initialStatusRaw) == .proposed {
-            guard oldSubmissionsByID[submission.selectionID] == nil else { continue }
+            guard !previousSubmissionIDs.contains(submission.selectionID) else { continue }
             guard submission.submittedByMemberID != localMemberID else { continue }
             let title = submission.title.trimmedOrNil ?? "New book proposal"
             events.append(
@@ -91,7 +101,7 @@ struct BookLoomNotificationEvent {
             .filter({ _, override in override.statusRaw == BookSubmissionStatus.current.rawValue })
             .max(by: { $0.value.occurredAt < $1.value.occurredAt })?
             .key,
-           newCurrentID != oldCurrentID,
+           newCurrentID != previousCurrentID,
            let newCurrent = canonicalSubmissions.first(where: { $0.selectionID == newCurrentID }) {
             let title = newCurrent.title.trimmedOrNil ?? "the next book"
             events.append(

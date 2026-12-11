@@ -26,10 +26,11 @@ struct SelectionPollTally: Equatable {
 
 enum SelectionPollScorer {
     static func tally(votes: [BookVote], candidateIDs: [String]) -> SelectionPollTally {
-        let allowedIDs = Set(candidateIDs)
-        var scores = Dictionary(uniqueKeysWithValues: candidateIDs.map { ($0, 0) })
-        var firstPlaceVotes = Dictionary(uniqueKeysWithValues: candidateIDs.map { ($0, 0) })
-        var rankedVotes = Dictionary(uniqueKeysWithValues: candidateIDs.map { ($0, 0) })
+        let candidates = SelectionPoll.uniqueCandidateIDs(candidateIDs)
+        let allowedIDs = Set(candidates)
+        var scores: [String: Int] = [:]
+        var firstPlaceVotes: [String: Int] = [:]
+        var rankedVotes: [String: Int] = [:]
 
         for vote in votes {
             let rankedIDs = SelectionPoll.uniqueRankedIDs(vote.rankedSubmissionIDs, allowedIDs: allowedIDs)
@@ -42,7 +43,7 @@ enum SelectionPollScorer {
             }
         }
 
-        let results = candidateIDs.map {
+        let results = candidates.map {
             SelectionPollCandidateResult(
                 id: $0,
                 score: scores[$0, default: 0],
@@ -52,10 +53,8 @@ enum SelectionPollScorer {
         }
         .sorted {
             if $0.score != $1.score { return $0.score > $1.score }
-            if $0.firstPlaceVotes != $1.firstPlaceVotes { return $0.firstPlaceVotes > $1.firstPlaceVotes }
-            let leftIndex = candidateIDs.firstIndex(of: $0.id) ?? 0
-            let rightIndex = candidateIDs.firstIndex(of: $1.id) ?? 0
-            return leftIndex < rightIndex
+            // Swift's stable sort preserves candidate order for exact ties.
+            return $0.firstPlaceVotes > $1.firstPlaceVotes
         }
 
         return SelectionPollTally(results: results)

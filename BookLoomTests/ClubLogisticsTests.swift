@@ -37,6 +37,21 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(poll.votes?.first?.rankedSubmissionIDs, [second.selectionID, first.selectionID])
     }
 
+    func test_syncedPollPreservesFirstOccurrenceOfEveryCandidate() {
+        let poll = SelectionPoll()
+        poll.candidateIDsRaw = "b,a, b ,c,,d,c"
+        XCTAssertEqual(poll.candidateIDs, ["b", "a", "c", "d"])
+    }
+
+    func test_duplicateCandidatesDoNotCrashScoringOrMultiplyVotes() {
+        let vote = BookVote(rankedSubmissionIDs: ["b", "b", "c"])
+        let tally = SelectionPollScorer.tally(votes: [vote], candidateIDs: ["d", "b", "a", "b", "c", "d"])
+        XCTAssertEqual(tally.results.map(\.id), ["b", "c", "d", "a"])
+        XCTAssertEqual(tally.results.map(\.score), [3, 2, 0, 0])
+        XCTAssertEqual(tally.results.map(\.rankedVotes), [1, 1, 0, 0])
+        XCTAssertFalse(tally.hasTie)
+    }
+
     func test_selectionPollScoringDetectsTie() {
         let first = BookSubmission(title: "A")
         let second = BookSubmission(title: "B")

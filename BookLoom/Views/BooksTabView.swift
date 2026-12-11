@@ -183,8 +183,6 @@ private struct BooksTabContent: View {
 
                                     Button {
                                         markComplete(submission)
-                                        libraryTab = .read
-                                        offerToKeepInLibrary(submission)
                                     } label: {
                                         Label("Mark Read", systemImage: "checkmark.seal.fill")
                                     }
@@ -307,7 +305,6 @@ private struct BooksTabContent: View {
             Button("Mark Read") {
                 if let current = displayedSections.current {
                     markComplete(current)
-                    offerToKeepInLibrary(current)
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -468,8 +465,12 @@ private struct BooksTabContent: View {
 
     private func markComplete(_ submission: BookSubmission) {
         let action = makeCoordinator()
+        let wasProposed = submission.status == .proposed
         action.markComplete(submission, in: club)
         mutationError = action.mutationError
+        guard mutationError == nil else { return }
+        if wasProposed { libraryTab = .read }
+        offerToKeepInLibrary(submission)
     }
 
     private func offerToKeepInLibrary(_ submission: BookSubmission) {
@@ -548,6 +549,25 @@ private struct BooksHeader: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Manage club, \(memberCount) \(memberMetricLabel(for: memberCount))")
             }
+
+            NavigationLink {
+                BookLoomWrapView(club: club).id(club.cloudZoneName)
+            } label: {
+                HStack {
+                    Label("BookLoom Wrap", systemImage: "gift.fill")
+                    Spacer()
+                    if let edition = club.publishedWrap, !club.isOwner {
+                        Text("Shared · \(String(edition.wrap.year))").font(.caption)
+                    }
+                    Image(systemName: "chevron.right").font(.caption.bold())
+                }
+                .font(.subheadline.bold())
+                .foregroundStyle(BookLoomStyle.indigo)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("club.wrap")
         }
         .bookLoomCard(padding: 12)
     }
