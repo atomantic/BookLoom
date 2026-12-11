@@ -29,6 +29,31 @@ struct BookClubSubmissionSections {
     }
 }
 
+extension ClubMeeting {
+    func isPast(asOf now: Date) -> Bool {
+        isCompleted || scheduledAt < now
+    }
+}
+
+struct ClubMeetingSections {
+    let upcoming: [ClubMeeting]
+    let past: [ClubMeeting]
+
+    init(meetings: [ClubMeeting], asOf now: Date = .now) {
+        var upcoming: [ClubMeeting] = []
+        var past: [ClubMeeting] = []
+        for meeting in meetings {
+            if meeting.isPast(asOf: now) {
+                past.append(meeting)
+            } else {
+                upcoming.append(meeting)
+            }
+        }
+        self.upcoming = upcoming.sorted { $0.scheduledAt < $1.scheduledAt }
+        self.past = past.sorted { ($0.completedAt ?? $0.scheduledAt) > ($1.completedAt ?? $1.scheduledAt) }
+    }
+}
+
 struct BookClubMetrics: Equatable {
     let currentCount: Int
     let proposedCount: Int
@@ -149,15 +174,11 @@ extension BookClub {
     }
 
     var upcomingMeetings: [ClubMeeting] {
-        allMeetings
-            .filter { !$0.isCompleted && $0.scheduledAt >= .now }
-            .sorted { $0.scheduledAt < $1.scheduledAt }
+        ClubMeetingSections(meetings: allMeetings).upcoming
     }
 
     var pastMeetings: [ClubMeeting] {
-        allMeetings
-            .filter { $0.isCompleted || $0.scheduledAt < .now }
-            .sorted { ($0.completedAt ?? $0.scheduledAt) > ($1.completedAt ?? $1.scheduledAt) }
+        ClubMeetingSections(meetings: allMeetings).past
     }
 }
 

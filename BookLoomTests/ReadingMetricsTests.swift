@@ -29,6 +29,24 @@ final class ReadingMetricsTests: XCTestCase {
         XCTAssertEqual(sections.completed.map(\.title), ["Done B", "Done A"])
     }
 
+    func test_meetingSectionsMoveOnlyElapsedOrCompletedMeetingsToHistory() {
+        let now = Date(timeIntervalSince1970: 100)
+        let ongoing = ClubMeeting(title: "Starting", scheduledAt: now)
+        let later = ClubMeeting(title: "Later", scheduledAt: now.addingTimeInterval(60))
+        let elapsed = ClubMeeting(title: "Earlier", scheduledAt: now.addingTimeInterval(-10))
+        let finished = ClubMeeting(title: "Finished early", scheduledAt: now.addingTimeInterval(30))
+        finished.completedAt = now.addingTimeInterval(-20)
+        let meetings = [finished, later, elapsed, ongoing]
+
+        let initial = ClubMeetingSections(meetings: meetings, asOf: now)
+        XCTAssertEqual(initial.upcoming.map(\.title), ["Starting", "Later"])
+        XCTAssertEqual(initial.past.map(\.title), ["Earlier", "Finished early"])
+
+        let afterStart = ClubMeetingSections(meetings: meetings, asOf: now.addingTimeInterval(1))
+        XCTAssertEqual(afterStart.upcoming.map(\.title), ["Later"])
+        XCTAssertEqual(afterStart.past.map(\.title), ["Starting", "Earlier", "Finished early"])
+    }
+
     func test_metricsCountsSubmissionsEngagementAndMembers() {
         let current = BookSubmission(title: "Current", submittedBy: "Alex", status: .current)
         let proposed = BookSubmission(title: "Proposal", submittedBy: "Sam", status: .proposed)
