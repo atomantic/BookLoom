@@ -58,7 +58,7 @@ final class SelectionPoll {
     }
 
     var candidateIDs: [String] {
-        get { Self.decodeIDs(candidateIDsRaw) }
+        get { Self.uniqueCandidateIDs(Self.decodeIDs(candidateIDsRaw)) }
         set { candidateIDsRaw = Self.encodeCandidateIDs(newValue) }
     }
 
@@ -101,6 +101,12 @@ final class SelectionPoll {
     func vote(for memberID: String, memberName: String) -> BookVote? {
         let normalizedID = memberID.trimmedOrNil ?? memberName.trimmed
         return (votes ?? []).first { $0.matches(memberID: normalizedID, memberName: memberName) }
+    }
+
+    /// Synced polls can repeat a candidate. Retain its first position for tie-breaking.
+    static func uniqueCandidateIDs(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     static func uniqueRankedIDs(_ ids: [String], allowedIDs: Set<String>) -> [String] {
