@@ -549,6 +549,25 @@ private struct BooksHeader: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Manage club, \(memberCount) \(memberMetricLabel(for: memberCount))")
             }
+
+            NavigationLink {
+                BookLoomWrapView(club: club).id(club.cloudZoneName)
+            } label: {
+                HStack {
+                    Label("BookLoom Wrap", systemImage: "gift.fill")
+                    Spacer()
+                    if let edition = club.publishedWrap, !club.isOwner {
+                        Text("Shared · \(String(edition.wrap.year))").font(.caption)
+                    }
+                    Image(systemName: "chevron.right").font(.caption.bold())
+                }
+                .font(.subheadline.bold())
+                .foregroundStyle(BookLoomStyle.indigo)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("club.wrap")
         }
         .bookLoomCard(padding: 12)
     }

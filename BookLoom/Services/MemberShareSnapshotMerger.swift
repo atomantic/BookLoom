@@ -13,7 +13,10 @@ extension MemberShareSnapshotStore {
         context: ModelContext,
         localMemberID: String,
         reactivatedMemberIDs: Set<String> = [],
-        preservingMemberIDs: Set<String> = []
+        preservingMemberIDs: Set<String> = [],
+        notify: ([BookLoomNotificationEvent]) -> Void = { events in
+            Task { await BookLoomUserNotifications.schedule(events) }
+        }
     ) throws {
         // 1. Apply club meta from the snapshot that carries it (the owner's).
         if let metaSnapshot = snapshots
@@ -390,7 +393,7 @@ extension MemberShareSnapshotStore {
 
         // 12. Notification events (only after we have a baseline snapshot —
         //     never on first import or we'd flood the user).
-        let notificationEvents: [BookLoomNotificationEvent]
+        var notificationEvents: [BookLoomNotificationEvent]
         if let baseline = club.lastSharedSnapshotAt {
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
@@ -411,6 +414,18 @@ extension MemberShareSnapshotStore {
             )
         } else {
             notificationEvents = []
+        }
+
+        // Only authenticated owner snapshots can carry ClubMeta. Reconcile
+        // editions across owner devices independently of membership clocks.
+        let previousWrap = club.publishedWrap
+        if let edition = activeSnapshots.compactMap({ $0.clubMeta?.publishedWrapData.flatMap(PublishedWrap.decode) })
+            .max(by: { $0.publishedAt < $1.publishedAt }),
+           edition.publishedAt > (previousWrap?.publishedAt ?? .distantPast) {
+            club.publishedWrapData = try JSONEncoder().encode(edition)
+            if !club.isOwner, club.lastSharedSnapshotAt != nil, previousWrap?.wrap != edition.wrap {
+                notificationEvents.append(.wrap(edition.wrap))
+            }
         }
 
         let latestCaptureAt = activeSnapshots.map(\.capturedAt).max() ?? .now
@@ -441,9 +456,7 @@ extension MemberShareSnapshotStore {
         try context.save()
 
         if !notificationEvents.isEmpty {
-            Task {
-                await BookLoomUserNotifications.schedule(notificationEvents)
-            }
+            notify(notificationEvents)
         }
     }
 

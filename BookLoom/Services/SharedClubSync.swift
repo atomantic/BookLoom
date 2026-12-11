@@ -838,3 +838,43 @@ enum ClubAdminService {
         }
     }
 }
+
+extension SharedClubSync {
+    enum WrapDelivery {
+        case published, queued, unavailable
+    }
+
+    /// Save the exact preview before publishing. Retries reuse the edition so
+    /// ordinary sync and a manual retry cannot generate duplicate alerts.
+    static func sendWrap(
+        _ wrap: BookLoomWrap,
+        to club: BookClub,
+        context: ModelContext,
+        localMemberID: String,
+        localMemberName: String,
+        service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
+        isEnabled: Bool = Features.cloudKitSharing
+    ) async throws -> WrapDelivery {
+        guard isEnabled, club.isShareOwner, club.modelContext === context,
+              !localMemberID.isEmpty, wrap.hasActivity else { return .unavailable }
+        let zone = club.cloudZoneName
+        let original = club.publishedWrapData
+        if club.publishedWrap?.wrap != wrap {
+            let edition = PublishedWrap(wrap: wrap, publishedAt: .now)
+            club.publishedWrapData = try JSONEncoder().encode(edition)
+        }
+        do {
+            try context.save()
+        } catch {
+            club.publishedWrapData = original
+            throw error
+        }
+        publishIfNeeded(
+            club, context: context, localMemberID: localMemberID, localMemberName: localMemberName,
+            service: service, isEnabled: isEnabled
+        )
+        let success = await waitForPendingPublishes(zoneName: zone)
+        guard club.modelContext != nil, club.isShareOwner, club.publishedWrap?.wrap == wrap else { return .unavailable }
+        return success ? .published : .queued
+    }
+}

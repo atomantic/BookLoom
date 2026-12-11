@@ -21,6 +21,7 @@ Core flows implemented:
 - Ranked selection polls for choosing the next book
 - Meeting scheduling with RSVPs, agenda, and local reminder scheduling
 - Past meeting history
+- BookLoom Wrap annual recaps with iCloud delivery, shareable cards, and text
 - Per-member 1–5 star ratings
 - Per-member notes per book
 - Starter and custom discussion prompts with Discussion Mode
@@ -30,6 +31,19 @@ Not yet implemented (see `PLAN.md`):
 
 - Cover image fetch from ISBN
 - Export / import club history
+
+## BookLoom Wrap
+
+Open **Club → BookLoom Wrap** to preview a year. Choose **Share Card** or **Share Text** to send it using the system share sheet. Owners of iCloud-shared clubs can also confirm **Send to Club**. That publishes one edition to the club, replacing the previous shared edition. There is no scheduled broadcast.
+
+Members see the latest edition on their next sync, including when they join later. **Settings → Notifications → BookLoom Wrap** controls alerts. First imports and identical retries stay quiet. Offline sends are saved locally for the next publish. Sample mode disables iCloud delivery.
+
+- The preview uses local calendar years and the club records still available. Books count separately on submission and completion. A read without a completion date stays out of annual totals.
+- Meetings count once their scheduled time has passed or they are marked done, using the earlier date. This matches Schedule history and does not verify attendance.
+- Polls count when created. Ratings count by their recorded date. Top read compares books completed that year using that year's ratings, breaking ties by rating count and then title.
+- The shared edition freezes the owner's totals, monthly chart, club name and top read. It excludes member names, notes, meeting details, individual ballots and personal Shelf data.
+
+Before a production release, verify the optional `BookClub.publishedWrapData` attribute in the SwiftData CloudKit schema and promote the development schema as needed. The shared-zone payload uses an optional field inside the existing owner snapshot. Verify delivery with two signed-in accounts running a Wrap-capable build.
 
 ## Develop
 

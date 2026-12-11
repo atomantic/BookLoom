@@ -41,6 +41,9 @@ enum LegacyDefaultsMigration {
         let defaults = UserDefaults.standard
         copyString(from: AppAppearance.legacyStorageKey, to: AppAppearance.storageKey, defaults: defaults)
         copyBool(from: WelcomeReplay.legacyStorageKey, to: WelcomeReplay.storageKey, defaults: defaults)
+        // Honor existing opt-outs on upgrade, then let these settings vary independently.
+        copyBool(from: BookLoomNotificationPreferences.discussionKey,
+                 to: BookLoomNotificationPreferences.wrapKey, defaults: defaults)
     }
 
     private static func copyString(from oldKey: String, to newKey: String, defaults: UserDefaults) {

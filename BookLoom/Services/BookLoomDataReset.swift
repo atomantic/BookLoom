@@ -91,6 +91,7 @@ enum BookLoomDataReset {
         "net.shadowpuppet.BookLoom.notifications.proposals",
         "net.shadowpuppet.BookLoom.notifications.selection",
         "net.shadowpuppet.BookLoom.notifications.discussion",
+        BookLoomNotificationPreferences.wrapKey,
         "net.shadowpuppet.BookLoom.didSaveSharedRootSubscription",
         "net.shadowpuppet.BookLoom.didSaveSharedRootSubscription.v2",
         "net.shadowpuppet.BookLoom.didSavePrivateMemberSubscription.v3",

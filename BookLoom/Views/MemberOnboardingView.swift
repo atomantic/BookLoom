@@ -43,7 +43,7 @@ struct MemberOnboardingView: View {
                             Text("Stay in the loop")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(BookLoomStyle.ink)
-                            Text("Get a notification when your clubs add proposals, pick a book, open a poll, schedule a meeting, or share new discussion. You can change this in Settings later.")
+                            Text("Get a notification when your clubs add proposals, pick a book, open a poll, schedule a meeting, share a discussion, or send a BookLoom Wrap. You can change this in Settings later.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

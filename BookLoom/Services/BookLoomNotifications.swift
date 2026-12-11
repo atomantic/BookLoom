@@ -4,6 +4,7 @@ import UserNotifications
 enum BookLoomNotificationPreferences {
     static let proposalKey = BookLoomNotificationEvent.Kind.proposal.defaultsKey
     static let selectionKey = BookLoomNotificationEvent.Kind.selection.defaultsKey
+    static let wrapKey = BookLoomNotificationEvent.Kind.wrap.defaultsKey
     static let discussionKey = BookLoomNotificationEvent.Kind.discussion.defaultsKey
 
     static func isEnabled(_ kind: BookLoomNotificationEvent.Kind) -> Bool {
@@ -31,11 +32,13 @@ struct BookLoomNotificationEvent {
         case proposal
         case selection
         case discussion
+        case wrap
 
         var defaultsKey: String {
             switch self {
             case .proposal: return "net.shadowpuppet.BookLoom.notifications.proposals"
             case .selection: return "net.shadowpuppet.BookLoom.notifications.selection"
+            case .wrap: return "net.shadowpuppet.BookLoom.notifications.wrap"
             case .discussion: return "net.shadowpuppet.BookLoom.notifications.discussion"
             }
         }
@@ -44,6 +47,14 @@ struct BookLoomNotificationEvent {
     let kind: Kind
     let title: String
     let body: String
+
+    static func wrap(_ wrap: BookLoomWrap) -> Self {
+        Self(
+            kind: .wrap,
+            title: "BookLoom Wrap · \(wrap.year)",
+            body: "\(wrap.clubName) shared a year in books. Open the Club tab to read it."
+        )
+    }
 
     /// Diff a pre-merge view of the club against the post-merge canonical
     /// payloads to detect surfaceable changes. Notifications fire only for
