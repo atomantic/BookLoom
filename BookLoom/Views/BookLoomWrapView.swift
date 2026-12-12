@@ -134,6 +134,7 @@ struct BookLoomWrapView: View {
 private struct WrapPoster: View {
     let wrap: BookLoomWrap
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.locale) private var locale
     private let gold = Color(red: 1, green: 0.81, blue: 0.49)
     private let mint = Color(red: 0.67, green: 0.90, blue: 0.81)
 
@@ -215,7 +216,8 @@ private struct WrapPoster: View {
 
     private var timeline: some View {
         let peak = max(1, wrap.monthlyReads.max() ?? 0)
-        let calendar = Calendar(identifier: .gregorian)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
         return VStack(alignment: .leading, spacing: 8) {
             Text("Books read by month").font(.footnote.weight(.semibold))
             HStack(alignment: .bottom, spacing: 4) {
@@ -226,11 +228,11 @@ private struct WrapPoster: View {
                         RoundedRectangle(cornerRadius: 3)
                             .fill(count > 0 ? mint : .white.opacity(0.25))
                             .frame(height: max(3, 34 * CGFloat(count) / CGFloat(peak)))
-                        Text(calendar.veryShortMonthSymbols[index])
+                        Text(calendar.veryShortStandaloneMonthSymbols[index])
                     }
                     .frame(maxWidth: .infinity)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(calendar.monthSymbols[index]), \(count) books read")
+                    .accessibilityLabel(wrap.readingLabel(for: index, calendar: calendar))
                 }
             }
             .font(.caption2.bold())

@@ -43,6 +43,18 @@ final class BookLoomWrapTests: XCTestCase {
         XCTAssertEqual(try chapters(for: club), [.cover, .additions, .reading, .gathering, .favorite, .summary])
     }
 
+    func testAccessibleReadingLabelsUseMonthNamesAndSingularCounts() throws {
+        let club = BookClub(name: "Winter")
+        let book = BookSubmission(submittedAt: january, status: .completed)
+        book.completedAt = january
+        club.addSubmission(book)
+        let wrap = try XCTUnwrap(BookLoomWrap.history(for: club, asOf: january, timeZone: utc).first)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US")
+        XCTAssertEqual(wrap.readingLabel(for: 0, calendar: calendar), "January, 1 book read")
+        XCTAssertEqual(wrap.readingLabel(for: 1, calendar: calendar), "February, 0 books read")
+    }
+
     func testDifferentYearsForSubmissionCompletionAndMeeting() throws {
         let club = BookClub(name: "Winter club")
         let december = january.addingTimeInterval(-1)

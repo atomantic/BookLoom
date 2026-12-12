@@ -1,5 +1,12 @@
 import SwiftUI
 
+extension BookLoomWrap {
+    func readingLabel(for index: Int, calendar: Calendar) -> String {
+        let count = monthlyReads[index]
+        return "\(calendar.monthSymbols[index]), \(count) \(count == 1 ? "book" : "books") read"
+    }
+}
+
 struct WrapScene: View {
     let wrap: BookLoomWrap
     let chapter: WrapChapter
@@ -142,7 +149,7 @@ struct WrapScene: View {
                 .frame(maxWidth: .infinity)
                 .animation(active && !reduceMotion ? .spring(duration: 0.65).delay(Double(i) * 0.055) : nil, value: visible)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(calendar.monthSymbols[i]), \(count) books read")
+                .accessibilityLabel(wrap.readingLabel(for: i, calendar: calendar))
             }
         }
         .font(.caption.bold())
