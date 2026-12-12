@@ -61,7 +61,9 @@ reading group,club vote,read next,discussion,meeting,rsvp,notes,shared library,i
 
 ### What's New
 
-Meet BookLoom Wrap, your club’s year in books. Open the Club tab and choose a year to see how many books you added and finished, how often you met, and which read earned the highest rating. Explore your reading month by month, then share the recap as a card or text. Club owners can also send it directly to members through iCloud.
+Meet BookLoom Wrap, your club’s year in books. Open the Club tab and choose a year. Swipe through an animated story or press Play to see the books you added and finished, your monthly reading chart, how often you met, and your top-rated read.
+
+Share a recap card or text with friends. Club owners can also send the story to members through iCloud.
 
 This update fixes a crash in ranked polls, restores missing alerts for new book picks, and keeps meeting history up to date while Schedule is open. You’ll also see a clearer message when you join a club and its books are still syncing.
 
@@ -71,12 +73,18 @@ This update fixes a crash in ranked polls, restores missing alerts for new book 
 - Demo account: `Not applicable`
 - Review notes:
 
-BookLoom does not require a server-side demo account. Reviewers can create a book club in-app. The app uses the reviewer's iCloud account and optional private CloudKit sharing for invited book-club members; no non-Apple login is required.
+BookLoom uses the reviewer’s iCloud account for sync and optional private club sharing. No demo account or additional sign-in is required.
+
+To try BookLoom Wrap, enter a display name, create a club, and add a book from the Club tab. Open BookLoom Wrap in the club header. Swipe or use the arrows to move through the story. The final card offers image and text sharing. The story only includes chapters with activity.
+
+Send to Club is available to owners of iCloud-shared clubs. Members see the recap on their next sync.
 
 ## Submitted Builds
 
 - iOS 1.0: build `6`
 - macOS 1.0: build `7`
+- iOS 1.3.0: build `70`
+- macOS 1.3.0: build `69`
 
 ## Privacy And Safety Notes
 
