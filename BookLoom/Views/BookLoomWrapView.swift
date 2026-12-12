@@ -3,6 +3,7 @@ import SwiftData
 
 struct BookLoomWrapView: View {
     let club: BookClub
+    let close: () -> Void
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var identity
     @State private var selection: Edition?
@@ -23,73 +24,25 @@ struct BookLoomWrapView: View {
         let selected = selection ?? (!club.isOwner && shared != nil ? .shared : .year(initialYear.year))
         let wrap = selected == .shared ? shared?.wrap : history.first { .year($0.year) == selected }
 
-        ScrollView {
-            VStack(spacing: 18) {
-                Picker("Edition", selection: Binding(get: { selected }, set: { selection = $0 })) {
-                    if let shared {
-                        Text("From the club · \(String(shared.wrap.year))").tag(Edition.shared)
-                    }
-                    ForEach(history, id: \.year) { recap in
-                        Text(String(recap.year)).tag(Edition.year(recap.year))
-                    }
+        WrapStory(wrap: wrap, close: close) {
+            Picker("Edition", selection: Binding(get: { selected }, set: { selection = $0 })) {
+                if let shared {
+                    Text("From the club · \(String(shared.wrap.year))").tag(Edition.shared)
                 }
-                .pickerStyle(.menu)
-                .disabled(sending)
-                .accessibilityIdentifier("wrap.edition")
-
-                if let wrap, wrap.hasActivity {
-                    WrapPoster(wrap: wrap)
-                        .task(id: wrap) {
-                            poster = nil
-                            let renderer = ImageRenderer(content: WrapPoster(wrap: wrap)
-                                .environment(\.dynamicTypeSize, .large).frame(width: 390))
-                            renderer.scale = 3
-                            if let image = renderer.cgImage {
-                                poster = (wrap, Image(decorative: image, scale: 3))
-                            }
-                        }
-                    if selected == .shared, let shared {
-                        Text("Shared by the club on \(shared.publishedAt.formatted(date: .abbreviated, time: .omitted))")
-                            .font(.footnote)
-                    }
-                    if club.isShareOwner && Features.cloudKitSharing && selected != .shared {
-                        Button {
-                            pending = wrap
-                        } label: {
-                            Label(sending ? "Sending…" : "Send to Club", systemImage: "paperplane.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(BookLoomProminentButtonStyle())
-                        .disabled(sending)
-                        if let status {
-                            Text(status).font(.callout).multilineTextAlignment(.center)
-                        } else if shared?.wrap == wrap {
-                            Text("This is the current club edition. Sending it again won’t repeat alerts.")
-                                .font(.footnote)
-                        }
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 22) { shareLinks(wrap) }.fixedSize()
-                        VStack(spacing: 16) { shareLinks(wrap) }
-                    }
-                    .font(.headline)
-                    .tint(BookLoomStyle.indigo)
-                    Text("Books count when added and when marked read. Meetings include past dates and meetings marked done. Top read uses ratings from the same year as completion.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    ContentUnavailableView("No activity yet", systemImage: "books.vertical",
-                        description: Text("Add a book, open a poll, or meet with your club to start this year’s Wrap."))
+                ForEach(history, id: \.year) { recap in
+                    Text(String(recap.year)).tag(Edition.year(recap.year))
                 }
             }
-            .padding(18)
-            .frame(maxWidth: 540)
-            .frame(maxWidth: .infinity)
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .disabled(sending)
+            .accessibilityIdentifier("wrap.edition")
+        } summary: {
+            if let wrap {
+                summary(wrap, isShared: selected == .shared, shared: shared)
+            }
         }
-        .bookLoomScreenBackground()
-        .navigationTitle("BookLoom Wrap")
-        .bookLoomNavigationBar()
+        .id(selected)
         .onChange(of: selected) { status = nil }
         .confirmationDialog("Send this Wrap to everyone in the club?", isPresented: .presence(of: $pending),
                             titleVisibility: .visible, presenting: pending) { preview in
@@ -104,15 +57,63 @@ struct BookLoomWrapView: View {
         }
     }
 
+    private func summary(_ wrap: BookLoomWrap, isShared: Bool, shared: PublishedWrap?) -> some View {
+        VStack(spacing: 18) {
+            WrapPoster(wrap: wrap)
+                .task(id: wrap) {
+                    poster = nil
+                    let renderer = ImageRenderer(content: WrapPoster(wrap: wrap)
+                        .environment(\.dynamicTypeSize, .large).frame(width: 390))
+                    renderer.scale = 3
+                    if let image = renderer.cgImage {
+                        poster = (wrap, Image(decorative: image, scale: 3))
+                    }
+                }
+            if isShared, let shared {
+                Text("Shared by the club on \(shared.publishedAt.formatted(date: .abbreviated, time: .omitted))")
+                    .font(.footnote)
+            }
+            if club.isShareOwner && Features.cloudKitSharing && !isShared {
+                Button {
+                    pending = wrap
+                } label: {
+                    Label(sending ? "Sending…" : "Send to Club", systemImage: "paperplane.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(BookLoomProminentButtonStyle())
+                .disabled(sending)
+                if let status {
+                    Text(status).font(.callout).multilineTextAlignment(.center)
+                } else if shared?.wrap == wrap {
+                    Text("This is the current club edition. Sending it again won’t repeat alerts.")
+                        .font(.footnote)
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 22) { shareLinks(wrap) }.fixedSize()
+                VStack(spacing: 16) { shareLinks(wrap) }
+            }
+            .font(.headline)
+            .tint(.white)
+            Text("Books count when added and when marked read. Meetings include past dates and meetings marked done. Top read uses ratings from the same year as completion.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 480)
+    }
+
     @ViewBuilder private func shareLinks(_ wrap: BookLoomWrap) -> some View {
         if let poster, poster.wrap == wrap {
             ShareLink(item: poster.image, preview: SharePreview("BookLoom Wrap · \(String(wrap.year))", image: poster.image)) {
                 Label("Share Card", systemImage: "square.and.arrow.up")
             }
+            .accessibilityIdentifier("wrap.shareCard")
         }
         ShareLink(item: wrap.shareText) {
             Label("Share Text", systemImage: "text.quote")
         }
+        .accessibilityIdentifier("wrap.shareText")
     }
 
     private func send(_ preview: BookLoomWrap) async {
@@ -133,6 +134,7 @@ struct BookLoomWrapView: View {
 private struct WrapPoster: View {
     let wrap: BookLoomWrap
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.locale) private var locale
     private let gold = Color(red: 1, green: 0.81, blue: 0.49)
     private let mint = Color(red: 0.67, green: 0.90, blue: 0.81)
 
@@ -214,7 +216,8 @@ private struct WrapPoster: View {
 
     private var timeline: some View {
         let peak = max(1, wrap.monthlyReads.max() ?? 0)
-        let calendar = Calendar(identifier: .gregorian)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
         return VStack(alignment: .leading, spacing: 8) {
             Text("Books read by month").font(.footnote.weight(.semibold))
             HStack(alignment: .bottom, spacing: 4) {
@@ -225,11 +228,11 @@ private struct WrapPoster: View {
                         RoundedRectangle(cornerRadius: 3)
                             .fill(count > 0 ? mint : .white.opacity(0.25))
                             .frame(height: max(3, 34 * CGFloat(count) / CGFloat(peak)))
-                        Text(calendar.veryShortMonthSymbols[index])
+                        Text(calendar.veryShortStandaloneMonthSymbols[index])
                     }
                     .frame(maxWidth: .infinity)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(calendar.monthSymbols[index]), \(count) books read")
+                    .accessibilityLabel(wrap.readingLabel(for: index, calendar: calendar))
                 }
             }
             .font(.caption2.bold())

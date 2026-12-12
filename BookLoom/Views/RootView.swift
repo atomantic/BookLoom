@@ -378,7 +378,19 @@ enum MainTab: Hashable {
 }
 
 #if os(macOS)
+private struct ShowClubWrapKey: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (BookClub) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var showClubWrap: @MainActor @Sendable (BookClub) -> Void {
+        get { self[ShowClubWrapKey.self] }
+        set { self[ShowClubWrapKey.self] = newValue }
+    }
+}
+
 private struct DesktopMainView: View {
+    @State private var wrapClub: BookClub?
     @Binding var selectedTab: MainTab
     @Binding var booksPath: NavigationPath
     @Binding var discussionsPath: NavigationPath
@@ -437,6 +449,15 @@ private struct DesktopMainView: View {
                 NavigationStack {
                     SettingsView()
                 }
+            }
+        }
+        .environment(\.showClubWrap, { wrapClub = $0 })
+        .disabled(wrapClub != nil)
+        .accessibilityHidden(wrapClub != nil)
+        .overlay {
+            if let club = wrapClub {
+                BookLoomWrapView(club: club) { wrapClub = nil }
+                    .id(club.cloudZoneName)
             }
         }
     }
