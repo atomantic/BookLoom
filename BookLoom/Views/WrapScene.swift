@@ -7,6 +7,7 @@ struct WrapScene: View {
     let height: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.locale) private var locale
     @State private var revealed = false
     private var visible: Bool { revealed || reduceMotion }
@@ -20,7 +21,7 @@ struct WrapScene: View {
                 chart
             } else {
                 WrapIllustration(chapter: chapter, active: active)
-                    .frame(height: min(350, max(110, height * 0.42)))
+                    .frame(height: min(350, max(110, height * (typeSize.isAccessibilitySize ? 0.22 : 0.42))))
             }
             VStack(spacing: 10) {
                 copy

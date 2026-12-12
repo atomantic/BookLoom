@@ -174,7 +174,7 @@ struct WrapStory<Edition: View, Summary: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("wrap.replay")
             } else {
-                Text(page == .cover ? "Swipe to begin" : "\(index + 1) of \(chapters.count)")
+                Text(page == .cover && !typeSize.isAccessibilitySize ? "Swipe to begin" : "\(index + 1) of \(chapters.count)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.82))
                     .accessibilityIdentifier("wrap.page.\(page.rawValue)")
@@ -189,6 +189,7 @@ struct WrapStory<Edition: View, Summary: View>: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
         .frame(maxWidth: 640)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 
     private func control(_ label: String, icon: String, id: String, action: @escaping () -> Void) -> some View {

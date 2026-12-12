@@ -583,6 +583,7 @@ private struct BooksHeader: View {
         .fullScreenCover(isPresented: $showingWrap) {
             BookLoomWrapView(club: club) { showingWrap = false }
                 .id(club.cloudZoneName)
+                .dynamicTypeSize(dynamicTypeSize)
                 .preferredColorScheme(.dark)
         }
         #endif
