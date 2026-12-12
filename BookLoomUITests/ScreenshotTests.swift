@@ -57,14 +57,69 @@ final class ScreenshotTests: XCTestCase {
         let wrap = app.buttons["club.wrap"]
         XCTAssertTrue(wrap.waitForExistence(timeout: 15))
         wrap.tap()
-        XCTAssertTrue(app.buttons["Share Card"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["Share Text"].exists)
-        XCTAssertTrue(app.staticTexts["BOOKLOOM WRAP"].exists)
+        func capture(_ page: String) {
+            let preview = XCTAttachment(screenshot: app.screenshot())
+            preview.name = "BookLoom Wrap - \(page)"
+            preview.lifetime = .keepAlways
+            add(preview)
+        }
+
+        let cover = app.staticTexts["wrap.page.cover"]
+        XCTAssertTrue(cover.waitForExistence(timeout: 10))
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertFalse(tabBar.exists && tabBar.isHittable)
+        capture("cover")
+        // Early in January the sample club may have ratings but no additions yet.
+        let chapter = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'wrap.page.' AND identifier != 'wrap.page.cover'"
+        )).firstMatch
+        app.swipeLeft()
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        capture("chapter")
+        app.swipeRight()
+        XCTAssertTrue(cover.waitForExistence(timeout: 5))
+        app.buttons["wrap.next"].tap()
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        app.buttons["wrap.summary"].tap()
+        XCTAssertTrue(app.buttons["wrap.shareCard"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["wrap.shareText"].exists)
         XCTAssertFalse(app.buttons["Send to Club"].exists, "Sample mode must never publish")
+        capture("summary")
+        app.buttons["wrap.replay"].tap()
+        XCTAssertTrue(cover.waitForExistence(timeout: 5))
+        app.buttons["wrap.close"].tap()
+        XCTAssertTrue(wrap.waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testWrapPlayback() throws {
+        launch(route: "books")
+        let wrap = app.buttons["club.wrap"]
+        XCTAssertTrue(wrap.waitForExistence(timeout: 15))
+        wrap.tap()
+        XCTAssertTrue(app.staticTexts["wrap.page.cover"].waitForExistence(timeout: 10))
+        let play = app.buttons["wrap.play"]
+        try XCTSkipUnless(play.exists, "Autoplay is disabled for accessibility settings")
+        play.tap()
+        XCTAssertTrue(app.buttons["wrap.replay"].waitForExistence(timeout: 48))
+        XCTAssertTrue(app.buttons["wrap.shareCard"].waitForExistence(timeout: 5))
+        XCTAssertFalse(play.exists)
+    }
+
+    @MainActor func testWrapLargeTextNavigation() {
+        launch(route: "books", dynamicType: "accessibility5")
+        let wrap = app.buttons["club.wrap"]
+        XCTAssertTrue(wrap.waitForExistence(timeout: 15))
+        wrap.tap()
+        XCTAssertTrue(app.staticTexts["wrap.page.cover"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["wrap.play"].exists)
         let preview = XCTAttachment(screenshot: app.screenshot())
-        preview.name = "BookLoom Wrap"
+        preview.name = "BookLoom Wrap - large text"
         preview.lifetime = .keepAlways
         add(preview)
+        app.buttons["wrap.summary"].tap()
+        XCTAssertTrue(app.buttons["wrap.replay"].waitForExistence(timeout: 5))
+        app.buttons["wrap.close"].tap()
+        XCTAssertTrue(wrap.waitForExistence(timeout: 5))
     }
 
     @MainActor func testCaptureIPhoneScreenshots() {

@@ -8,6 +8,41 @@ final class BookLoomWrapTests: XCTestCase {
     private let utc = TimeZone(secondsFromGMT: 0)!
     private let january = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 UTC
 
+    private func chapters(for club: BookClub) throws -> [WrapChapter] {
+        let history = BookLoomWrap.history(for: club, asOf: january.addingTimeInterval(1), timeZone: utc)
+        return WrapChapter.chapters(for: try XCTUnwrap(history.first))
+    }
+
+    func testEmptyYearHasNoChapters() throws {
+        XCTAssertEqual(try chapters(for: BookClub(name: "New club")), [])
+    }
+
+    func testRatingOrPollAloneAddsOnlyGathering() throws {
+        let ratings = BookClub(name: "Ratings")
+        let olderBook = BookSubmission(submittedAt: january.addingTimeInterval(-1))
+        olderBook.ratings = [Rating(stars: 5, createdAt: january)]
+        ratings.addSubmission(olderBook)
+        XCTAssertEqual(try chapters(for: ratings), [.cover, .gathering, .summary])
+
+        let polls = BookClub(name: "Polls")
+        polls.addSelectionPoll(SelectionPoll(createdAt: january))
+        XCTAssertEqual(try chapters(for: polls), [.cover, .gathering, .summary])
+    }
+
+    func testReadingYearAddsChaptersInOrderAsActivityArrives() throws {
+        let club = BookClub(name: "Readers")
+        let book = BookSubmission(title: "Winter", submittedAt: january, status: .completed)
+        book.completedAt = january
+        club.addSubmission(book)
+        XCTAssertEqual(try chapters(for: club), [.cover, .additions, .reading, .summary])
+
+        club.addMeeting(ClubMeeting(scheduledAt: january))
+        XCTAssertEqual(try chapters(for: club), [.cover, .additions, .reading, .gathering, .summary])
+
+        book.ratings = [Rating(stars: 5, createdAt: january)]
+        XCTAssertEqual(try chapters(for: club), [.cover, .additions, .reading, .gathering, .favorite, .summary])
+    }
+
     func testDifferentYearsForSubmissionCompletionAndMeeting() throws {
         let club = BookClub(name: "Winter club")
         let december = january.addingTimeInterval(-1)

@@ -515,6 +515,11 @@ private struct BooksTabContent: View {
 private struct BooksHeader: View {
     let club: BookClub
     let sections: BookClubSubmissionSections
+    #if os(iOS)
+    @State private var showingWrap = false
+    #else
+    @Environment(\.showClubWrap) private var showClubWrap
+    #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -550,8 +555,12 @@ private struct BooksHeader: View {
                 .accessibilityLabel("Manage club, \(memberCount) \(memberMetricLabel(for: memberCount))")
             }
 
-            NavigationLink {
-                BookLoomWrapView(club: club).id(club.cloudZoneName)
+            Button {
+                #if os(iOS)
+                showingWrap = true
+                #else
+                showClubWrap(club)
+                #endif
             } label: {
                 HStack {
                     Label("BookLoom Wrap", systemImage: "gift.fill")
@@ -570,6 +579,13 @@ private struct BooksHeader: View {
             .accessibilityIdentifier("club.wrap")
         }
         .bookLoomCard(padding: 12)
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showingWrap) {
+            BookLoomWrapView(club: club) { showingWrap = false }
+                .id(club.cloudZoneName)
+                .preferredColorScheme(.dark)
+        }
+        #endif
     }
 
     /// Stack metric tiles vertically when accessibility text sizes would

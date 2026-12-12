@@ -34,7 +34,9 @@ Not yet implemented (see `PLAN.md`):
 
 ## BookLoom Wrap
 
-Open **Club → BookLoom Wrap** to preview a year. Choose **Share Card** or **Share Text** to send it using the system share sheet. Owners of iCloud-shared clubs can also confirm **Send to Club**. That publishes one edition to the club, replacing the previous shared edition. There is no scheduled broadcast.
+Open **Club → BookLoom Wrap** to explore your year in a full-screen story. Swipe between chapters, use the arrows, or press Play to advance every seven seconds. On Mac, you can also use the arrow keys and Escape. Years with sparse activity skip empty chapters. Reduce Motion keeps the artwork still. Autoplay is unavailable with Reduce Motion, VoiceOver or accessibility text sizes.
+
+Use the share icon to jump straight to the final recap, or select Replay there to start again. Choose **Share Card** or **Share Text** to send it using the system share sheet. Owners of iCloud-shared clubs can also confirm **Send to Club**. That publishes one edition to the club, replacing the previous shared edition. There is no scheduled broadcast.
 
 Members see the latest edition on their next sync, including when they join later. **Settings → Notifications → BookLoom Wrap** controls alerts. First imports and identical retries stay quiet. Offline sends are saved locally for the next publish. Sample mode disables iCloud delivery.
 
