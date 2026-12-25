@@ -153,10 +153,21 @@ final class ClubActionCoordinator {
     }
 
     /// Matches the way Submission Detail does, so manually entered books
-    /// (no external identifiers) are found by ISBN or title/author too.
+    /// (no external identifiers) are found by ISBN or title/author too. The
+    /// whole Shelf is loaded only when there is no exact provider match.
     private func existingLibraryBook(matching submission: BookSubmission) -> LibraryBook? {
-        let descriptor = FetchDescriptor<LibraryBook>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
-        return submission.shelfCopy(in: (try? context.fetch(descriptor)) ?? [])
+        let newestFirst = [SortDescriptor(\LibraryBook.updatedAt, order: .reverse)]
+        let provider = submission.externalProvider
+        let externalID = submission.externalID
+        if !provider.isEmpty, !externalID.isEmpty {
+            var exact = FetchDescriptor<LibraryBook>(
+                predicate: #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
+                sortBy: newestFirst
+            )
+            exact.fetchLimit = 1
+            if let book = try? context.fetch(exact).first { return book }
+        }
+        return submission.shelfCopy(in: (try? context.fetch(FetchDescriptor(sortBy: newestFirst))) ?? [])
     }
 
     @discardableResult
