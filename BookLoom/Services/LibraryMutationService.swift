@@ -143,6 +143,54 @@ enum LibraryMutationService {
         context: ModelContext,
         now: Date = .now
     ) throws -> LibraryBook? {
+        if let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: destinationClubs) {
+            let operation = destinationClubs.isEmpty ? "save this import to your Shelf" : "save this import"
+            var isolatedClubs: [BookClub] = []
+            isolatedClubs.reserveCapacity(destinationClubs.count)
+            for club in destinationClubs {
+                guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
+                    throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
+                }
+                isolatedClubs.append(isolatedClub)
+            }
+            let saved = try performSaveGoodreadsImport(
+                pendingItem: pendingItem,
+                candidate: candidate,
+                saveToShelf: saveToShelf,
+                destinationClubs: isolatedClubs,
+                asRead: asRead,
+                memberID: memberID,
+                memberName: memberName,
+                context: isolated,
+                now: now
+            )
+            guard let saved else { return nil }
+            return (try? fetchModel(LibraryBook.self, id: saved.persistentModelID, in: context)) ?? saved
+        }
+        return try performSaveGoodreadsImport(
+            pendingItem: pendingItem,
+            candidate: candidate,
+            saveToShelf: saveToShelf,
+            destinationClubs: destinationClubs,
+            asRead: asRead,
+            memberID: memberID,
+            memberName: memberName,
+            context: context,
+            now: now
+        )
+    }
+
+    private static func performSaveGoodreadsImport(
+        pendingItem: SharedImportInbox.PendingImport,
+        candidate: BookMetadataCandidate,
+        saveToShelf: Bool,
+        destinationClubs: [BookClub],
+        asRead: Bool,
+        memberID: String,
+        memberName: String,
+        context: ModelContext,
+        now: Date
+    ) throws -> LibraryBook? {
         let candidateProvider = candidate.provider.rawValue
         let resolvedExternalID = effectiveExternalID(for: pendingItem, candidate: candidate)
         let normalizedExternalID = resolvedExternalID ?? ""

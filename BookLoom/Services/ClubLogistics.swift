@@ -150,9 +150,19 @@ enum SelectionPollCoordinator {
         do {
             try (save ?? { try context.save() })()
         } catch {
-            context.rollback()
+            if poll.persistentModelID.storeIdentifier != nil {
+                let reader = ModelContext(context.container)
+                let id = poll.persistentModelID
+                var descriptor = FetchDescriptor<SelectionPoll>(predicate: #Predicate { $0.persistentModelID == id })
+                descriptor.fetchLimit = 1
+                if let persisted = try? reader.fetch(descriptor).first {
+                    poll.statusRaw = persisted.statusRaw
+                    poll.winnerSubmissionID = persisted.winnerSubmissionID
+                }
+            }
             poll.statusUpdatedAt = previousUpdatedAt
             poll.statusUpdatedByMemberID = previousUpdatedBy
+            context.rollback()
             PollOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
                 $0.pollID == entry.pollID && $0.actorMemberID == entry.actorMemberID
             }
@@ -389,9 +399,24 @@ enum ClubMeetingEditor {
         do {
             try (save ?? { try context.save() })()
         } catch {
-            context.rollback()
+            if meeting.persistentModelID.storeIdentifier != nil {
+                let reader = ModelContext(context.container)
+                let id = meeting.persistentModelID
+                var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
+                descriptor.fetchLimit = 1
+                if let persisted = try? reader.fetch(descriptor).first {
+                    meeting.title = persisted.title
+                    meeting.scheduledAt = persisted.scheduledAt
+                    meeting.hostName = persisted.hostName
+                    meeting.location = persisted.location
+                    meeting.meetingURL = persisted.meetingURL
+                    meeting.reminderOffsetsRaw = persisted.reminderOffsetsRaw
+                    meeting.agenda = persisted.agenda
+                }
+            }
             meeting.detailsUpdatedAt = previousDetailsAt
             meeting.detailsUpdatedByMemberID = previousDetailsBy
+            context.rollback()
             MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
                 $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
             }
@@ -428,9 +453,18 @@ enum ClubMeetingEditor {
         do {
             try (save ?? { try context.save() })()
         } catch {
-            context.rollback()
+            if meeting.persistentModelID.storeIdentifier != nil {
+                let reader = ModelContext(context.container)
+                let id = meeting.persistentModelID
+                var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
+                descriptor.fetchLimit = 1
+                if let persisted = try? reader.fetch(descriptor).first {
+                    meeting.completedAt = persisted.completedAt
+                }
+            }
             meeting.completionUpdatedAt = previousCompletionAt
             meeting.completionUpdatedByMemberID = previousCompletionBy
+            context.rollback()
             MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
                 $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
             }

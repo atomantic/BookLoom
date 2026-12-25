@@ -670,7 +670,8 @@ final class LibraryMutationServiceTests: XCTestCase {
 
         XCTAssertEqual(try persisted(LibraryBook.self, in: writableContainer).count, 1)
         XCTAssertEqual(try persisted(BookSubmission.self, in: writableContainer).count, 1)
-        XCTAssertEqual((writableClub.submissions ?? []).count, 1)
+        let persistedClubs = try persisted(BookClub.self, in: writableContainer)
+        XCTAssertEqual((persistedClubs.first?.submissions ?? []).count, 1)
     }
 
     func test_goodreadsImportAsReadRecordsStatusOverrideForExistingProposal() throws {
@@ -712,8 +713,9 @@ final class LibraryMutationServiceTests: XCTestCase {
             now: now
         )
 
-        XCTAssertEqual(existingSubmission.status, .completed)
-        XCTAssertEqual(existingSubmission.completedAt, now)
+        let persistedSubmission = try XCTUnwrap(try persisted(BookSubmission.self, in: container).first)
+        XCTAssertEqual(persistedSubmission.status, .completed)
+        XCTAssertEqual(persistedSubmission.completedAt, now)
         let overrides = club.statusOverrideLog
         XCTAssertEqual(overrides.count, 1)
         XCTAssertEqual(overrides.first?.submissionSelectionID, existingSubmission.selectionID)
