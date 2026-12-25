@@ -129,7 +129,7 @@ actor BookCoverCache {
         return data
     }
 
-    func data(for url: URL, urlSession: URLSession = .shared) async -> Data? {
+    func data(for url: URL, urlSession: URLSession = .bookLoomEphemeral) async -> Data? {
         if let cached = cachedData(for: url) {
             return cached
         }
