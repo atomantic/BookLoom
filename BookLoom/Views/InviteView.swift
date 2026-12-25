@@ -349,9 +349,17 @@ enum InviteLoadError: Equatable {
     var actionHint: String? {
         switch self {
         case .notSignedIntoICloud:
-            return "Open Settings → tap \"Sign in to your iPhone\" at the top, then come back."
+            #if os(macOS)
+            return "Open System Settings and sign in with your Apple Account, then come back."
+            #else
+            return "Open Settings and sign in with your Apple Account, then come back."
+            #endif
         case .iCloudDriveOff:
-            return "Open Settings → [Your Name] → iCloud → turn on iCloud Drive, then come back."
+            #if os(macOS)
+            return "Open System Settings → Apple Account → iCloud, turn on iCloud Drive, then come back."
+            #else
+            return "Open Settings → Apple Account → iCloud, turn on iCloud Drive, then come back."
+            #endif
         case .productionSchemaMissing:
             return "Run a Development build once, create an invite, then deploy schema changes in CloudKit Console."
         case .networkUnavailable, .other:

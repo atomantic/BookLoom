@@ -235,16 +235,15 @@ struct NoActiveClubView: View {
 }
 
 /// Wraps the shared `ImportInboxBanner` with a heading and the explanation
-/// users need when they share from Goodreads before creating a club: they
-/// won't be able to import yet, but the queued shares aren't lost — create
-/// a club first, then come back and tap a row.
+/// users need when they share from Goodreads before creating a club: the
+/// queued shares aren't lost, and tapping a row works without a club.
 private struct PendingImportInboxSection: View {
     let inbox: GoodreadsImportInbox
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle(title: "Imports", detail: "\(inbox.pending.count)")
-            Text("Books you shared from Goodreads are waiting in Imports. Create a club, then tap a row to choose Shelf and club destinations.")
+            Text("Books you shared from Goodreads are waiting in Imports. Tap a row to save it to your Shelf, or create a club to add it to a club too.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
