@@ -2,6 +2,7 @@
 import AppKit
 import CloudKit
 import SwiftUI
+import os
 
 /// macOS counterpart to UICloudSharingController. Registering the CKShare on
 /// an item provider gives the system share sheet ownership of recipient lookup
@@ -10,9 +11,16 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
     let clubName: String
     let share: CKShare
     let container: CKContainer
+    let onSaveFailure: @MainActor (Error) -> Void
+    let onShareSaved: @MainActor (CKShare) -> Void
+    let onSharingStopped: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(share: share, container: container)
+        Coordinator(
+            onSaveFailure: onSaveFailure,
+            onShareSaved: onShareSaved,
+            onSharingStopped: onSharingStopped
+        )
     }
 
     func makeNSView(context: Context) -> NSButton {
@@ -25,39 +33,93 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
         button.controlSize = .large
         button.image = NSImage(systemSymbolName: "person.2.badge.plus", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
+        context.coordinator.item = (share, container)
         return button
     }
 
     func updateNSView(_ nsView: NSButton, context: Context) {
-        context.coordinator.share = share
-        context.coordinator.container = container
+        context.coordinator.item = (share, container)
+        context.coordinator.onSaveFailure = onSaveFailure
+        context.coordinator.onShareSaved = onShareSaved
+        context.coordinator.onSharingStopped = onSharingStopped
     }
 
     @MainActor
-    final class Coordinator: NSObject {
-        var share: CKShare
-        var container: CKContainer
+    final class Coordinator: NSObject, NSSharingServicePickerDelegate, NSCloudSharingServiceDelegate {
+        private let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "CloudSharing")
+        /// Set by the view rather than at init so tests can drive the delegate
+        /// methods without a CKContainer, which traps without the iCloud entitlement.
+        var item: (share: CKShare, container: CKContainer)?
+        var onSaveFailure: @MainActor (Error) -> Void
+        var onShareSaved: @MainActor (CKShare) -> Void
+        var onSharingStopped: @MainActor () -> Void
         private var picker: NSSharingServicePicker?
 
-        init(share: CKShare, container: CKContainer) {
-            self.share = share
-            self.container = container
+        init(
+            onSaveFailure: @escaping @MainActor (Error) -> Void,
+            onShareSaved: @escaping @MainActor (CKShare) -> Void,
+            onSharingStopped: @escaping @MainActor () -> Void
+        ) {
+            self.onSaveFailure = onSaveFailure
+            self.onShareSaved = onShareSaved
+            self.onSharingStopped = onSharingStopped
         }
 
         @objc func showSharingPicker(_ sender: NSButton) {
+            guard let item else { return }
             let options = CKAllowedSharingOptions(
                 allowedParticipantPermissionOptions: .readWrite,
                 allowedParticipantAccessOptions: .specifiedRecipientsOnly
             )
             let itemProvider = NSItemProvider()
             itemProvider.registerCKShare(
-                share,
-                container: container,
+                item.share,
+                container: item.container,
                 allowedSharingOptions: options
             )
             let picker = NSSharingServicePicker(items: [itemProvider])
+            picker.delegate = self
             self.picker = picker
             picker.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        }
+
+        nonisolated func sharingServicePicker(
+            _ sharingServicePicker: NSSharingServicePicker,
+            delegateFor sharingService: NSSharingService
+        ) -> (any NSSharingServiceDelegate)? {
+            self
+        }
+
+        // `sharingService(_:didCompleteForItems:error:)` is deliberately absent:
+        // implementing it stops AppKit from sending this failure callback.
+        nonisolated func sharingService(
+            _ sharingService: NSSharingService,
+            didFailToShareItems items: [Any],
+            error: any Error
+        ) {
+            let nsError = error as NSError
+            guard !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) else { return }
+            onMainActor { coordinator in
+                coordinator.logger.error("CKShare save failed: \(error.localizedDescription, privacy: .public)")
+                coordinator.onSaveFailure(error)
+            }
+        }
+
+        nonisolated func sharingService(_ sharingService: NSSharingService, didSave share: CKShare) {
+            onMainActor { $0.onShareSaved(share) }
+        }
+
+        nonisolated func sharingService(_ sharingService: NSSharingService, didStopSharing share: CKShare) {
+            onMainActor { $0.onSharingStopped() }
+        }
+
+        /// AppKit does not document which thread the CloudKit callbacks use.
+        private nonisolated func onMainActor(_ work: @escaping @MainActor @Sendable (Coordinator) -> Void) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { work(self) }
+            } else {
+                Task { @MainActor in work(self) }
+            }
         }
     }
 }
