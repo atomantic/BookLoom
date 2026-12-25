@@ -183,3 +183,24 @@ enum SubmissionDeletionStore {
         store.clear(forZone: zone)
     }
 }
+
+/// Zones holding local changes that CloudKit has not accepted yet. Persisted so
+/// a publish that failed (or never finished) is retried after a restart.
+enum PendingPublishStore {
+    static let key = "net.shadowpuppet.BookLoom.pendingPublishZones"
+
+    private static var zones: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    }
+
+    static func contains(_ zone: String) -> Bool { zones.contains(zone) }
+
+    static func insert(_ zone: String) {
+        guard !zone.isEmpty else { return }
+        UserDefaults.standard.set(Array(zones.union([zone])), forKey: key)
+    }
+
+    static func remove(_ zone: String) {
+        UserDefaults.standard.set(Array(zones.subtracting([zone])), forKey: key)
+    }
+}

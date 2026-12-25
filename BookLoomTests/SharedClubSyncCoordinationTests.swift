@@ -23,6 +23,107 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
     // UUID per `BookClub`), so a recorded failure can never collide with
     // another test's zone — no shared-singleton reset is needed between tests.
 
+    override func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: PendingPublishStore.key)
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: PendingPublishStore.key)
+        super.tearDown()
+    }
+
+    // MARK: - Pending publish retry
+
+    func test_failedPublish_marksZonePendingAndRecordsFailure() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+
+        await publish(club, context: context, service: service)
+
+        XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "Working offline")
+    }
+
+    func test_refreshIfNeeded_retriesPendingPublishBeforeFetchingUntilItSucceeds() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        await publish(club, context: context, service: service)
+
+        service.events = []
+        await refresh(club, context: context, service: service)
+
+        XCTAssertEqual(service.events, ["publish", "fetch"])
+        XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "Working offline")
+
+        service.events = []
+        service.publishError = nil
+        await refresh(club, context: context, service: service)
+
+        // The merge may bind the owner and publish once more afterwards.
+        XCTAssertEqual(Array(service.events.prefix(2)), ["publish", "fetch"])
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+    }
+
+    func test_refreshIfNeeded_keepsPublishFailureWhenFetchAlsoFails() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = CKError(.quotaExceeded)
+        service.fetchError = CKError(.notAuthenticated)
+
+        await publish(club, context: context, service: service)
+        await refresh(club, context: context, service: service)
+
+        XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
+    }
+
+    /// A zone that is gone fails every retry; that must not stop the orphaned
+    /// local club from being removed.
+    func test_refreshIfNeeded_removesClubWhoseZoneIsGoneDespitePendingPublish() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        let zoneName = club.cloudZoneName
+        let service = FlakyPublishSnapshotService()
+        service.publishError = CKError(.zoneNotFound)
+        service.fetchError = CKError(.zoneNotFound)
+        await publish(club, context: context, service: service)
+
+        let isAvailable = await refresh(club, context: context, service: service)
+
+        XCTAssertFalse(isAvailable)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+        XCTAssertFalse(PendingPublishStore.contains(zoneName))
+    }
+
+    func test_cleanupBeforeDelete_clearsPendingPublishMarker() async throws {
+        let club = makeActiveSharedClub()
+        PendingPublishStore.insert(club.cloudZoneName)
+        PendingPublishStore.insert("another-zone")
+
+        try await SharedClubSync.cleanupBeforeDeleteThrowing(
+            ClubCleanupTarget(club, localMemberID: "member-eve"),
+            localMemberID: "member-eve"
+        )
+
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertTrue(PendingPublishStore.contains("another-zone"))
+    }
+
+    func test_clearOwnedDefaults_removesPendingPublishMarkers() {
+        // The hosted app shares this defaults domain: put everything back.
+        let defaults = UserDefaults.standard
+        let saved = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("net.shadowpuppet.BookLoom.") }
+        defer { saved.forEach { defaults.set($0.value, forKey: $0.key) } }
+        PendingPublishStore.insert("zone")
+
+        BookLoomDataReset.clearOwnedDefaults()
+
+        XCTAssertFalse(PendingPublishStore.contains("zone"))
+    }
+
     // MARK: - Feature-flag short-circuit
 
     /// Under XCTest, `Features.cloudKitSharing` is `false`. This is the gate
@@ -473,6 +574,30 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func makeStoredSharedClub() throws -> (ModelContext, BookClub) {
+        let context = try makeContext()
+        let club = makeActiveSharedClub()
+        context.insert(club)
+        try context.save()
+        return (context, club)
+    }
+
+    private func publish(_ club: BookClub, context: ModelContext, service: any MemberSnapshotSyncing) async {
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true
+        )
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+    }
+
+    @discardableResult
+    private func refresh(_ club: BookClub, context: ModelContext, service: any MemberSnapshotSyncing) async -> Bool {
+        await SharedClubSync.refreshIfNeeded(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true
+        )
+    }
+
     private func makeActiveSharedClub(name: String = "Sunday Pages") -> BookClub {
         let club = BookClub(name: name)
         club.shareIsActive = true
@@ -523,6 +648,39 @@ private final class UntrustedBatchSnapshotService: MemberSnapshotSyncing {
     }
 
     func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 0 }
+}
+
+private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
+    var publishError: Error? = CKError(.networkUnavailable)
+    var fetchError: Error?
+    var events: [String] = []
+    private var accepted: [ProvenancedMemberSnapshot] = []
+
+    func publishMemberSnapshot(
+        _ snapshot: MemberShareSnapshot,
+        target: MemberSnapshotSyncTarget,
+        localMemberID: String
+    ) async throws {
+        events.append("publish")
+        if let publishError { throw publishError }
+        // Echo accepted writes back so the following fetch is trusted.
+        accepted = [ProvenancedMemberSnapshot(
+            snapshot: snapshot,
+            provenance: .init(
+                recordName: "MemberSnapshot-\(snapshot.authorMemberID)",
+                creatorUserRecordName: "owner-user",
+                lastModifiedUserRecordName: "owner-user"
+            )
+        )]
+    }
+
+    func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
+        events.append("fetch")
+        if let fetchError { throw fetchError }
+        return MemberSnapshotBatch(ownerUserRecordName: "owner-user", approvedParticipantUserRecordNames: ["owner-user"], snapshots: accepted)
+    }
+
+    func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 2 }
 }
 
 private final class MissingZoneSnapshotService: MemberSnapshotSyncing {
