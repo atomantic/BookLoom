@@ -98,6 +98,20 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
     }
 
+    func test_refreshIfNeeded_ignoresBatchOvertakenByAPublishThatStartedDuringTheFetch() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        service.duringFetch = { [unowned self] in
+            await publish(club, context: context, service: service)
+        }
+
+        await refresh(club, context: context, service: service)
+
+        XCTAssertEqual(service.events, ["fetch", "publish"])
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+    }
+
     /// A zone that is gone fails every retry; that must not stop the orphaned
     /// local club from being removed.
     func test_refreshIfNeeded_removesClubWhoseZoneIsGoneDespitePendingPublish() async throws {

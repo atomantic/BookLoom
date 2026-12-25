@@ -245,6 +245,9 @@ enum SharedClubSync {
     private static var queuedPublishes: [String: PublishRequest] = [:]
     private static var activePublishes: [String: Task<Bool, Never>] = [:]
     private static var activeRefreshes: [String: Task<Bool, Never>] = [:]
+    /// Successful publishes per zone, so a refresh can tell that its batch was
+    /// overtaken by one.
+    private static var completedPublishes: [String: Int] = [:]
 
     /// Persist a context mutation made on the publish/refresh path, logging and
     /// recording a sync failure on error instead of swallowing it. These saves
@@ -319,6 +322,7 @@ enum SharedClubSync {
         var latestPublishSucceeded = true
         while let request = queuedPublishes.removeValue(forKey: zoneName) {
             latestPublishSucceeded = await publish(request)
+            if latestPublishSucceeded { completedPublishes[zoneName, default: 0] += 1 }
             // A write queued while this one was in flight is still unpublished.
             if latestPublishSucceeded, queuedPublishes[zoneName] == nil {
                 PendingPublishStore.remove(zoneName)
@@ -441,9 +445,7 @@ enum SharedClubSync {
         }
         await waitForPendingPublishes(zoneName: target.zoneName)
         guard club.modelContext != nil else { return true }
-        // A batch fetched while a write is unpublished only proves the zone
-        // exists, even if a newer publish succeeds before the fetch returns.
-        let fetchedWhilePending = PendingPublishStore.contains(target.zoneName)
+        let publishesBeforeFetch = completedPublishes[target.zoneName]
 
         let remoteBatch: MemberSnapshotBatch
         do {
@@ -483,10 +485,11 @@ enum SharedClubSync {
             }
             return true
         }
-        // Never merge over unpublished changes: the batch may predate them, and
-        // a completed refresh would hide the publish failure.
+        // Never merge over unpublished changes: a completed refresh would hide
+        // the publish failure. A batch that a publish overtook may predate that
+        // write, so it only proves the zone exists; the next refresh merges.
         guard club.modelContext != nil,
-              !fetchedWhilePending,
+              completedPublishes[target.zoneName] == publishesBeforeFetch,
               !PendingPublishStore.contains(target.zoneName) else { return true }
         SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
         if club.shareAwaitingInitialSync {
