@@ -94,7 +94,7 @@ struct ScheduleMeetingView: View {
                         .keyboardType(.URL)
                         #endif
                     if meetingURLIsInvalid {
-                        Text("Video links must start with https:// and include a host, with no username or password.")
+                        Text("Video links must use https:// with a host, no username or password, and a port from 1 to 65535 if one is given.")
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
