@@ -175,4 +175,91 @@ final class ClubLogisticsTests: XCTestCase {
 
         XCTAssertEqual(submission.activeDiscussionPrompts.count, DiscussionPromptLibrary.starterQuestions.count)
     }
+
+    func test_meetingURLValidationAllowsOnlyPlainHTTPSLinks() {
+        XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "https://facetime.apple.com/join/example"))
+        XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "  https://example.com/call  "))
+
+        let rejected = [
+            "http://example.com/call",
+            "file:///Users/alex/secret.txt",
+            "smb://fileserver/share",
+            "shortcuts://run-shortcut?name=Wipe",
+            "tel:+15555550100",
+            "javascript:alert(1)",
+            "bookloom://open",
+            "https://",
+            "https:example.com",
+            "https://alex:hunter2@example.com/call"
+        ]
+        for raw in rejected {
+            XCTAssertNil(ClubMeeting.validatedMeetingURL(from: raw), "Expected rejection for \(raw)")
+            XCTAssertEqual(ClubMeeting.sanitizedMeetingURLString(raw), "", "Expected sanitizing to clear \(raw)")
+        }
+        XCTAssertEqual(ClubMeeting.sanitizedMeetingURLString("  https://example.com/call "), "https://example.com/call")
+        XCTAssertEqual(ClubMeeting.sanitizedMeetingURLString(""), "")
+    }
+
+    @MainActor
+    func test_mergeStripsUnsafeMeetingURLFromRemoteSnapshot() throws {
+        let container = try ModelContainer(
+            for: BookClub.self,
+            BookSubmission.self,
+            Rating.self,
+            BookNote.self,
+            ClubMeeting.self,
+            MeetingRSVP.self,
+            SelectionPoll.self,
+            BookVote.self,
+            DiscussionPrompt.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = ModelContext(container)
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-Meeting-URL"
+        club.ownerUserRecordName = "owner-record"
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+
+        func meetingPayload(id: String, url: String) -> MemberShareSnapshot.MeetingPayload {
+            MemberShareSnapshot.MeetingPayload(
+                meetingID: id,
+                title: "Chapter Club",
+                scheduledAt: Date(timeIntervalSince1970: 8_000),
+                hostName: "Alex",
+                hostMemberID: "member-alex",
+                location: "",
+                meetingURL: url,
+                reminderOffsetsRaw: "1440,60",
+                agenda: "",
+                createdAt: Date(timeIntervalSince1970: 4_000),
+                completedAt: nil,
+                submissionSelectionID: nil
+            )
+        }
+        let owner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            meetings: [
+                meetingPayload(id: "meeting-safe", url: "https://example.com/call"),
+                meetingPayload(id: "meeting-smb", url: "smb://attacker.example/share"),
+                meetingPayload(id: "meeting-file", url: "file:///Applications/Calculator.app")
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+
+        let meetings = try context.fetch(FetchDescriptor<ClubMeeting>())
+        let urlsByID = Dictionary(uniqueKeysWithValues: meetings.map { ($0.meetingID, $0.meetingURL) })
+        XCTAssertEqual(urlsByID["meeting-safe"], "https://example.com/call")
+        XCTAssertEqual(urlsByID["meeting-smb"], "")
+        XCTAssertEqual(urlsByID["meeting-file"], "")
+    }
 }

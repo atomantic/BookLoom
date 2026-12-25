@@ -337,7 +337,7 @@ extension MemberShareSnapshotStore {
             meeting.hostName = payload.hostName
             meeting.hostMemberID = payload.hostMemberID
             meeting.location = payload.location
-            meeting.meetingURL = payload.meetingURL
+            meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
             meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
             meeting.agenda = payload.agenda
             meeting.createdAt = payload.createdAt
