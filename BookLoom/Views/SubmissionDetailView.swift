@@ -269,7 +269,7 @@ struct SubmissionDetailView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            Self.logger.error("Failed to save after moving submission to Shelf: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("Failed to save after moving submission to Imports: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "This book couldn't be moved to Imports. Please try again."
             return
@@ -332,7 +332,7 @@ struct SubmissionDetailView: View {
             BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
             dismiss()
         } catch {
-            Self.logger.error("Failed to delete submission: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("Failed to delete submission: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "This proposal couldn't be deleted. Please try again."
         }
@@ -386,7 +386,7 @@ struct SubmissionDetailView: View {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
             return true
         } catch {
-            Self.logger.error("Failed to save submission changes: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("Failed to save submission changes: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "Your changes weren't saved. Please try again."
             return false

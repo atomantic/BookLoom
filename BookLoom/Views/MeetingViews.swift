@@ -234,7 +234,7 @@ struct ScheduleMeetingView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            meetingLogger.error("Failed to save meeting: \(error.localizedDescription, privacy: .public)")
+            meetingLogger.error("Failed to save meeting: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "Your meeting wasn't saved. Please try again."
             return
@@ -265,7 +265,7 @@ struct ScheduleMeetingView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            meetingLogger.error("Failed to update meeting: \(error.localizedDescription, privacy: .public)")
+            meetingLogger.error("Failed to update meeting: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
             return
@@ -460,7 +460,7 @@ struct MeetingDetailView: View {
             try context.saveAndPublishIfNeeded(club: meeting.bookClub, memberIdentity: memberIdentity)
             return true
         } catch {
-            meetingLogger.error("Failed to save meeting changes: \(error.localizedDescription, privacy: .public)")
+            meetingLogger.error("Failed to save meeting changes: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
             return false

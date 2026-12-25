@@ -94,7 +94,7 @@ struct DiscussionPromptCard: View {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
             return true
         } catch {
-            Self.logger.error("Failed to save discussion changes: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("Failed to save discussion changes: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "Your discussion prompts weren't saved. Please try again."
             return false
