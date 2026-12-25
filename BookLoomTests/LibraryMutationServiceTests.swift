@@ -256,6 +256,28 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(saved?.libraryID, existing.libraryID)
         XCTAssertEqual(books.first?.libraryID, existing.libraryID)
         XCTAssertEqual(books.first?.didRead, true)
+        XCTAssertEqual(books.first?.externalProvider, BookMetadataProvider.goodreads.rawValue)
+        XCTAssertEqual(books.first?.externalID, "50202953")
+
+        // A second import via a different URL reuses the same Shelf book via backfilled provider+ID.
+        let (alternateItem, alternateCandidate) = try makeGoodreadsFixture(
+            urlString: "https://www.goodreads.com/book/show/50202953-piranesi",
+            includeItemProvider: false
+        )
+        let secondSaved = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: alternateItem,
+            candidate: alternateCandidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let booksAfterSecondImport = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(booksAfterSecondImport.count, 1)
+        XCTAssertEqual(secondSaved?.libraryID, existing.libraryID)
     }
 
     func test_saveGoodreadsImportReusesShelfBookMatchingByProviderAndExternalID() throws {
@@ -332,6 +354,45 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(added.count, 1)
         XCTAssertEqual(added.first?.status, .proposed)
         XCTAssertEqual(added.first?.submittedByMemberID, "member-1")
+    }
+
+    func test_saveGoodreadsImportAsReadCompletesExistingProposalWithoutDuplicating() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        let club = BookClub(name: "Tuesday")
+        let existingSubmission = BookSubmission(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953",
+            submittedBy: "Jordan",
+            submittedByMemberID: "member-2",
+            status: .proposed
+        )
+        club.addSubmission(existingSubmission)
+        context.insert(club)
+        context.insert(existingSubmission)
+        try context.save()
+
+        let completionDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: false,
+            destinationClubs: [club],
+            asRead: true,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context,
+            now: completionDate
+        )
+
+        let submissions = try persisted(BookSubmission.self, in: container)
+        XCTAssertEqual(submissions.count, 1)
+        XCTAssertEqual(submissions.first?.status, .completed)
+        XCTAssertEqual(submissions.first?.completedAt, completionDate)
     }
 
     func test_saveGoodreadsImportClubOnlySkipsShelfAndMarksCompletedWhenAsRead() throws {

@@ -91,6 +91,15 @@ enum LibraryMutationService {
         if saveToShelf {
             if let existing = try existingBook(matching: pendingItem, candidate: candidate, context: context) {
                 existing.didRead = existing.didRead || asRead
+                if let externalID = candidate.externalID.trimmedOrNil {
+                    if existing.externalProvider.trimmedOrNil == nil {
+                        existing.externalProvider = candidate.provider.rawValue
+                    }
+                    if existing.externalID.trimmedOrNil == nil,
+                       existing.externalProvider == candidate.provider.rawValue {
+                        existing.externalID = externalID
+                    }
+                }
                 existing.updatedAt = now
                 savedBook = existing
                 reusedBook = existing
@@ -102,9 +111,16 @@ enum LibraryMutationService {
         }
 
         for club in destinationClubs {
-            let alreadyInClub = club.containsLibraryBook(candidateBook)
-                || (reusedBook.map { club.containsLibraryBook($0) } ?? false)
-            guard !alreadyInClub else { continue }
+            if let existingSubmission = (club.submissions ?? []).first(where: { submission in
+                submission.matchesLibraryBook(candidateBook)
+                    || (reusedBook.map { submission.matchesLibraryBook($0) } ?? false)
+            }) {
+                if asRead, existingSubmission.status != .completed {
+                    existingSubmission.status = .completed
+                    existingSubmission.completedAt = existingSubmission.completedAt ?? now
+                }
+                continue
+            }
 
             let submission = BookSubmission(
                 title: candidate.title,
