@@ -824,6 +824,78 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
         XCTAssertEqual(resolved, existing)
     }
 
+    func test_adminSecondBoundDeviceRetainsNameProposal() throws {
+        let proposal = MemberShareSnapshot.NameProposal(
+            name: "Renamed From Mac",
+            updatedAt: Date(timeIntervalSince1970: 2_000),
+            proposerMemberID: "member-sam-mac"
+        )
+        let secondDevice = MemberShareSnapshot(
+            authorMemberID: "member-sam-mac",
+            authorName: "Sam",
+            nameProposal: proposal
+        )
+
+        // Both when already published in bindings (participant view) and when
+        // newly enrolling a second device on the owner side.
+        let participantBatch = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-sam-phone", "cloud-sam"),
+                binding("member-sam-mac", "cloud-sam")
+            ],
+            admins: ["member-sam-phone"],
+            additional: [envelope(secondDevice, creator: "cloud-sam")]
+        )
+        let participantResult = MemberSnapshotAuthorization.authorize(
+            participantBatch,
+            existingBindings: [:],
+            isShareOwner: false
+        )
+        let participantAccepted = try XCTUnwrap(
+            participantResult.snapshots.first { $0.authorMemberID == "member-sam-mac" }
+        )
+        XCTAssertEqual(participantAccepted.nameProposal?.name, "Renamed From Mac")
+
+        let ownerBatch = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-sam-phone", "cloud-sam")
+            ],
+            admins: ["member-sam-phone"],
+            additional: [envelope(secondDevice, creator: "cloud-sam")]
+        )
+        let ownerResult = MemberSnapshotAuthorization.authorize(
+            ownerBatch,
+            existingBindings: [:],
+            isShareOwner: true
+        )
+        let ownerAccepted = try XCTUnwrap(
+            ownerResult.snapshots.first { $0.authorMemberID == "member-sam-mac" }
+        )
+        XCTAssertEqual(ownerAccepted.nameProposal?.name, "Renamed From Mac")
+    }
+
+    func test_ownerSecondDeviceRetainsNameProposal() throws {
+        let secondOwnerDevice = MemberShareSnapshot(
+            authorMemberID: "member-owner-mac",
+            authorName: "Owner",
+            nameProposal: .init(
+                name: "Owner Mac Rename",
+                updatedAt: Date(timeIntervalSince1970: 2_000),
+                proposerMemberID: "member-owner-mac"
+            )
+        )
+        let batch = batch(
+            ownerBindings: [binding("member-owner", "cloud-owner")],
+            additional: [envelope(secondOwnerDevice, creator: "cloud-owner")]
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
+        let accepted = try XCTUnwrap(result.snapshots.first { $0.authorMemberID == "member-owner-mac" })
+        XCTAssertEqual(accepted.nameProposal?.name, "Owner Mac Rename")
+    }
+
     private func batch(
         ownerBindings: [MemberShareSnapshot.MemberIdentityBinding]?,
         admins: [String] = [],

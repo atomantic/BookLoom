@@ -158,17 +158,17 @@ final class BookClub {
 
     func isAdmin(memberID: String) -> Bool {
         guard !memberID.isEmpty else { return false }
-        if memberID == creatorMemberID { return true }
-        return adminMemberIDs.contains(memberID)
+        if isCreator(memberID: memberID) { return true }
+        return !relatedMemberIDs(to: memberID).isDisjoint(with: adminMemberIDs)
     }
 
     func isCreator(memberID: String) -> Bool {
-        guard !memberID.isEmpty else { return false }
-        return memberID == creatorMemberID
+        guard !memberID.isEmpty, !creatorMemberID.isEmpty else { return false }
+        return relatedMemberIDs(to: memberID).contains(creatorMemberID)
     }
 
     func setAdmin(_ isAdmin: Bool, memberID: String) {
-        guard !memberID.isEmpty, memberID != creatorMemberID else { return }
+        guard !memberID.isEmpty, !isCreator(memberID: memberID) else { return }
         var current = adminMemberIDs
         if isAdmin {
             current.insert(memberID)

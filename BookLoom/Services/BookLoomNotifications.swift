@@ -76,15 +76,21 @@ struct BookLoomNotificationEvent {
         canonicalPolls: [MemberShareSnapshot.PollPayload],
         canonicalMeetings: [MemberShareSnapshot.MeetingPayload],
         localMemberID: String,
+        localMemberIDs: Set<String>? = nil,
         sinceCapturedAt: Date?
     ) -> [BookLoomNotificationEvent] {
         guard BookLoomNotificationPreferences.anyEnabled else { return [] }
+
+        var ignoredMemberIDs = localMemberIDs ?? []
+        if !localMemberID.isEmpty {
+            ignoredMemberIDs.insert(localMemberID)
+        }
 
         var events: [BookLoomNotificationEvent] = []
 
         for submission in canonicalSubmissions where BookSubmissionStatus(rawValue: submission.initialStatusRaw) == .proposed {
             guard !previousSubmissionIDs.contains(submission.selectionID) else { continue }
-            guard submission.submittedByMemberID != localMemberID else { continue }
+            guard !ignoredMemberIDs.contains(submission.submittedByMemberID) else { continue }
             let title = submission.title.trimmedOrNil ?? "New book proposal"
             events.append(
                 BookLoomNotificationEvent(
@@ -114,7 +120,7 @@ struct BookLoomNotificationEvent {
         }
 
         for poll in canonicalPolls
-        where !previousPollIDs.contains(poll.pollID) && poll.createdByMemberID != localMemberID {
+        where !previousPollIDs.contains(poll.pollID) && !ignoredMemberIDs.contains(poll.createdByMemberID) {
             let title = poll.title.trimmedOrNil ?? "A new pick poll"
             events.append(
                 BookLoomNotificationEvent(
@@ -126,7 +132,7 @@ struct BookLoomNotificationEvent {
         }
 
         for meeting in canonicalMeetings
-        where !previousMeetingIDs.contains(meeting.meetingID) && meeting.hostMemberID != localMemberID {
+        where !previousMeetingIDs.contains(meeting.meetingID) && !ignoredMemberIDs.contains(meeting.hostMemberID) {
             let title = meeting.title.trimmedOrNil ?? "A meeting"
             events.append(
                 BookLoomNotificationEvent(
@@ -138,8 +144,8 @@ struct BookLoomNotificationEvent {
         }
 
         let baselineDate = sinceCapturedAt ?? .distantPast
-        let recentRatingsBySubmission = Dictionary(grouping: canonicalRatings.filter { $0.memberID != localMemberID && $0.createdAt > baselineDate }, by: \.submissionSelectionID)
-        let recentNotesBySubmission = Dictionary(grouping: canonicalNotes.filter { $0.memberID != localMemberID && $0.createdAt > baselineDate }, by: \.submissionSelectionID)
+        let recentRatingsBySubmission = Dictionary(grouping: canonicalRatings.filter { !ignoredMemberIDs.contains($0.memberID) && $0.createdAt > baselineDate }, by: \.submissionSelectionID)
+        let recentNotesBySubmission = Dictionary(grouping: canonicalNotes.filter { !ignoredMemberIDs.contains($0.memberID) && $0.createdAt > baselineDate }, by: \.submissionSelectionID)
         let active = Set(recentRatingsBySubmission.keys).union(recentNotesBySubmission.keys)
         for submissionID in active {
             let submission = canonicalSubmissions.first { $0.selectionID == submissionID }
@@ -154,7 +160,7 @@ struct BookLoomNotificationEvent {
         }
 
         let newPrompts = canonicalPrompts.filter {
-            !previousPromptIDs.contains($0.promptID) && $0.createdByMemberID != localMemberID && !$0.createdByMemberID.isEmpty
+            !previousPromptIDs.contains($0.promptID) && !ignoredMemberIDs.contains($0.createdByMemberID) && !$0.createdByMemberID.isEmpty
         }
         if !newPrompts.isEmpty {
             let body: String

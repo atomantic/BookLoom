@@ -3509,6 +3509,369 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(merged.title, "Bob's Revised Title")
     }
 
+    func test_adminSecondBoundDeviceNameProposalAdoptedInMerge() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-AdminSecondDevice"
+        club.ownerUserRecordName = "cloud-owner"
+        club.creatorMemberID = "member-owner"
+        club.setAdmin(true, memberID: "member-lena-phone")
+        club.memberIdentityBindings = [
+            "member-owner": "cloud-owner",
+            "member-lena-phone": "cloud-lena",
+            "member-lena-mac": "cloud-lena"
+        ]
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+
+        let proposal = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_000),
+            authorMemberID: "member-lena-mac",
+            authorName: "Lena",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Sunday Mornings",
+                updatedAt: Date(timeIntervalSince1970: 5_500),
+                proposerMemberID: "member-lena-mac"
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [proposal],
+            into: club,
+            context: context,
+            localMemberID: "member-owner",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        XCTAssertEqual(club.nameUpdatedAt, Date(timeIntervalSince1970: 5_500))
+    }
+
+    func test_mergePreservesUnpublishedSameUserItemsFromBoundSiblingDevice() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-SiblingPreservation"
+        club.creatorMemberID = "member-eve-phone"
+        club.memberIdentityBindings = [
+            "member-eve-phone": "cloud-eve",
+            "member-eve-mac": "cloud-eve",
+            "member-other": "cloud-other"
+        ]
+        club.shareIsActive = true
+        context.insert(club)
+
+        let sharedSubmission = BookSubmission(
+            title: "Shared Book",
+            author: "Author",
+            submittedBy: "Other",
+            submittedByMemberID: "member-other"
+        )
+        sharedSubmission.selectionID = "sel-shared"
+        context.insert(sharedSubmission)
+        club.addSubmission(sharedSubmission)
+
+        let siblingSubmission = BookSubmission(
+            title: "Unpublished Phone Book",
+            author: "Author",
+            submittedBy: "Eve",
+            submittedByMemberID: "member-eve-phone"
+        )
+        siblingSubmission.selectionID = "sel-eve-phone"
+        context.insert(siblingSubmission)
+        club.addSubmission(siblingSubmission)
+
+        let removedOtherSubmission = BookSubmission(
+            title: "Deleted Remote Book",
+            author: "Author",
+            submittedBy: "Other",
+            submittedByMemberID: "member-other"
+        )
+        removedOtherSubmission.selectionID = "sel-other-deleted"
+        context.insert(removedOtherSubmission)
+        club.addSubmission(removedOtherSubmission)
+
+        let siblingPrompt = DiscussionPrompt(
+            question: "Unpublished phone prompt?",
+            orderIndex: 0,
+            source: .custom
+        )
+        siblingPrompt.createdByMemberID = "member-eve-phone"
+        siblingPrompt.promptID = "prompt-eve-phone"
+        siblingPrompt.submission = sharedSubmission
+        context.insert(siblingPrompt)
+
+        let siblingPoll = SelectionPoll(title: "Unpublished Phone Poll", candidates: [sharedSubmission])
+        siblingPoll.pollID = "poll-eve-phone"
+        siblingPoll.createdByMemberID = "member-eve-phone"
+        context.insert(siblingPoll)
+        club.addSelectionPoll(siblingPoll)
+
+        let sharedPoll = SelectionPoll(title: "Shared Poll", candidates: [sharedSubmission])
+        sharedPoll.pollID = "poll-shared"
+        sharedPoll.createdByMemberID = "member-other"
+        context.insert(sharedPoll)
+        club.addSelectionPoll(sharedPoll)
+
+        let siblingMeeting = ClubMeeting(title: "Unpublished Phone Meeting", hostMemberID: "member-eve-phone")
+        siblingMeeting.meetingID = "meeting-eve-phone"
+        context.insert(siblingMeeting)
+        club.addMeeting(siblingMeeting)
+
+        let sharedMeeting = ClubMeeting(title: "Shared Meeting", hostMemberID: "member-other")
+        sharedMeeting.meetingID = "meeting-shared"
+        context.insert(sharedMeeting)
+        club.addMeeting(sharedMeeting)
+
+        let siblingRating = Rating(memberID: "member-eve-phone", memberName: "Eve", stars: 5)
+        siblingRating.submission = sharedSubmission
+        context.insert(siblingRating)
+
+        let siblingNote = BookNote(memberID: "member-eve-phone", memberName: "Eve", text: "Loved it")
+        siblingNote.submission = sharedSubmission
+        context.insert(siblingNote)
+
+        let siblingVote = BookVote(
+            memberID: "member-eve-phone",
+            memberName: "Eve",
+            rankedSubmissionIDs: [sharedSubmission.selectionID]
+        )
+        siblingVote.poll = sharedPoll
+        context.insert(siblingVote)
+
+        let siblingRSVP = MeetingRSVP(memberID: "member-eve-phone", memberName: "Eve", status: .attending)
+        siblingRSVP.meeting = sharedMeeting
+        context.insert(siblingRSVP)
+
+        try context.save()
+
+        // Eve's phone has an older remote snapshot that does not yet contain
+        // the newly mirrored items. Other member's snapshot keeps only the
+        // shared parent objects, omitting `sel-other-deleted`.
+        let olderPhoneSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-eve-phone",
+            authorName: "Eve"
+        )
+        let otherSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-other",
+            authorName: "Other",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-shared",
+                    title: "Shared Book",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Other",
+                    submittedByMemberID: "member-other",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ],
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-shared",
+                    createdByMemberID: "member-other",
+                    title: "Shared Poll",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: false,
+                    candidateIDsRaw: "sel-shared",
+                    winnerSubmissionID: ""
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-shared",
+                    title: "Shared Meeting",
+                    scheduledAt: Date(timeIntervalSince1970: 3_000),
+                    hostName: "Other",
+                    hostMemberID: "member-other",
+                    location: "",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "",
+                    agenda: "",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [olderPhoneSnapshot, otherSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-eve-mac"
+        )
+
+        let submissionIDs = Set(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.selectionID))
+        XCTAssertTrue(submissionIDs.contains("sel-eve-phone"))
+        XCTAssertFalse(submissionIDs.contains("sel-other-deleted"))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DiscussionPrompt>()).map(\.promptID), ["prompt-eve-phone"])
+        XCTAssertTrue(Set(try context.fetch(FetchDescriptor<SelectionPoll>()).map(\.pollID)).contains("poll-eve-phone"))
+        XCTAssertTrue(Set(try context.fetch(FetchDescriptor<ClubMeeting>()).map(\.meetingID)).contains("meeting-eve-phone"))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Rating>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookNote>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookVote>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MeetingRSVP>()).count, 1)
+    }
+
+    func test_mergeSuppressesSelfNotificationsAcrossBoundLocalDevices() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-MultiDeviceNotify"
+        club.creatorMemberID = "member-eve-phone"
+        club.lastSharedSnapshotAt = Date(timeIntervalSince1970: 1_000)
+        club.memberIdentityBindings = [
+            "member-eve-phone": "cloud-eve",
+            "member-eve-mac": "cloud-eve",
+            "member-sam": "cloud-sam"
+        ]
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+
+        let evePhoneSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-eve-phone",
+            authorName: "Eve",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-eve-proposal",
+                    title: "Eve's Proposal",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Eve",
+                    submittedByMemberID: "member-eve-phone",
+                    submittedAt: Date(timeIntervalSince1970: 1_500),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ],
+            ratings: [
+                MemberShareSnapshot.RatingPayload(
+                    submissionSelectionID: "sel-eve-proposal",
+                    memberID: "member-eve-phone",
+                    memberName: "Eve",
+                    stars: 5,
+                    createdAt: Date(timeIntervalSince1970: 1_600)
+                )
+            ],
+            notes: [
+                MemberShareSnapshot.NotePayload(
+                    submissionSelectionID: "sel-eve-proposal",
+                    memberID: "member-eve-phone",
+                    memberName: "Eve",
+                    text: "Great read",
+                    createdAt: Date(timeIntervalSince1970: 1_600)
+                )
+            ],
+            prompts: [
+                MemberShareSnapshot.PromptPayload(
+                    promptID: "prompt-eve",
+                    submissionSelectionID: "sel-eve-proposal",
+                    createdByMemberID: "member-eve-phone",
+                    question: "What did you think?",
+                    orderIndex: 0,
+                    sourceRaw: DiscussionPromptSource.custom.rawValue,
+                    createdAt: Date(timeIntervalSince1970: 1_600),
+                    isArchived: false
+                )
+            ],
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-eve",
+                    createdByMemberID: "member-eve-phone",
+                    title: "Next Pick",
+                    createdAt: Date(timeIntervalSince1970: 1_600),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: false,
+                    candidateIDsRaw: "sel-eve-proposal",
+                    winnerSubmissionID: ""
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-eve",
+                    title: "Eve's Meeting",
+                    scheduledAt: Date(timeIntervalSince1970: 3_000),
+                    hostName: "Eve",
+                    hostMemberID: "member-eve-phone",
+                    location: "",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "",
+                    agenda: "",
+                    createdAt: Date(timeIntervalSince1970: 1_600),
+                    completedAt: nil,
+                    submissionSelectionID: "sel-eve-proposal"
+                )
+            ]
+        )
+
+        var selfEvents: [BookLoomNotificationEvent] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [evePhoneSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-eve-mac",
+            notify: { selfEvents.append(contentsOf: $0) }
+        )
+        XCTAssertTrue(selfEvents.isEmpty, "Activity from another bound device of the same user must not fire self-notifications")
+
+        let samSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-sam-proposal",
+                    title: "Sam's Proposal",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Sam",
+                    submittedByMemberID: "member-sam",
+                    submittedAt: Date(timeIntervalSince1970: 2_500),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ]
+        )
+
+        var remoteEvents: [BookLoomNotificationEvent] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [evePhoneSnapshot, samSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-eve-mac",
+            notify: { remoteEvents.append(contentsOf: $0) }
+        )
+        XCTAssertEqual(remoteEvents.count, 1)
+        XCTAssertEqual(remoteEvents.first?.kind, .proposal)
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: BookClub.self,

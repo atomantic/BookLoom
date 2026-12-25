@@ -826,7 +826,7 @@ enum ClubAdminService {
         localMemberID: String,
         localMemberName: String
     ) throws -> Bool {
-        guard club.isAdmin(memberID: localMemberID),
+        guard club.isOwner || club.isAdmin(memberID: localMemberID),
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
         club.name = trimmed

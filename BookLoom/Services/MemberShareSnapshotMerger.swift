@@ -77,15 +77,12 @@ extension MemberShareSnapshotStore {
             club.adminMemberIDs = nextAdmins
         }
 
-        let validProposers = club.adminMemberIDs.union(
-            club.creatorMemberID.isEmpty ? [] : [club.creatorMemberID]
-        )
         // Proposal dates are member-supplied. Ignore future ones (rather than
         // clamping, which would re-date them on every merge) before choosing
         // the latest, so they can neither win nor mask a valid proposal.
         let latestProposal = allSnapshots.lazy
             .compactMap(\.nameProposal)
-            .filter { validProposers.contains($0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
+            .filter { club.isAdmin(memberID: $0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
             .max(by: { $0.updatedAt < $1.updatedAt })
         if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
             club.name = latestProposal.name
@@ -98,7 +95,13 @@ extension MemberShareSnapshotStore {
         // sets — otherwise step 5's "delete non-canonical, non-local" pass
         // would re-import their rows on every merge.
         let memberKey: (String) -> String = { club.canonicalMemberKey(for: $0) }
-        let preservedPersonKeys = Set(preservingMemberIDs.map(memberKey))
+        let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
+        let preservedPersonKeys = Set(preservingMemberIDs.filter { !$0.isEmpty }.map(memberKey))
+        let isPreservedAuthor: (String) -> Bool = { recordedMemberID in
+            guard !recordedMemberID.isEmpty else { return false }
+            let key = memberKey(recordedMemberID)
+            return key == localPersonKey || preservedPersonKeys.contains(key)
+        }
         let removedAuthors = club.removedMemberIDs
         let removedPersonKeys = Set(removedAuthors.map(memberKey))
         let activeSnapshots = removedPersonKeys.isEmpty
@@ -275,8 +278,7 @@ extension MemberShareSnapshotStore {
         // 5. Delete local submissions not in canonical, except those authored
         //    locally (might be unpublished new additions).
         for (selectionID, sub) in submissionsByID where canonicalSubmissions[selectionID] == nil {
-            if isAuthor(localMemberID, of: sub.submittedByMemberID) { continue }
-            if preservingMemberIDs.contains(sub.submittedByMemberID) { continue }
+            if isPreservedAuthor(sub.submittedByMemberID) { continue }
             deletedCoverURLs.append(sub.coverURL)
             context.delete(sub)
         }
@@ -302,8 +304,7 @@ extension MemberShareSnapshotStore {
             prompt.submission = parent
         }
         for (promptID, prompt) in promptsByID where canonicalPrompts[promptID] == nil {
-            if isAuthor(localMemberID, of: prompt.createdByMemberID) { continue }
-            if preservingMemberIDs.contains(prompt.createdByMemberID) { continue }
+            if isPreservedAuthor(prompt.createdByMemberID) { continue }
             // Starter prompts (empty createdByMemberID) are auto-generated locally
             // and not synced — leave them in place.
             if prompt.createdByMemberID.isEmpty { continue }
@@ -335,8 +336,7 @@ extension MemberShareSnapshotStore {
             }
         }
         for (pollID, poll) in pollsByID where canonicalPolls[pollID] == nil {
-            if isAuthor(localMemberID, of: poll.createdByMemberID) { continue }
-            if preservingMemberIDs.contains(poll.createdByMemberID) { continue }
+            if isPreservedAuthor(poll.createdByMemberID) { continue }
             context.delete(poll)
         }
 
@@ -368,8 +368,7 @@ extension MemberShareSnapshotStore {
             }
         }
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
-            if isAuthor(localMemberID, of: meeting.hostMemberID) { continue }
-            if preservingMemberIDs.contains(meeting.hostMemberID) { continue }
+            if isPreservedAuthor(meeting.hostMemberID) { continue }
             context.delete(meeting)
         }
 
@@ -432,6 +431,7 @@ extension MemberShareSnapshotStore {
                 canonicalPolls: Array(canonicalPolls.values),
                 canonicalMeetings: Array(canonicalMeetings.values),
                 localMemberID: localMemberID,
+                localMemberIDs: club.relatedMemberIDs(to: localMemberID),
                 sinceCapturedAt: baseline
             )
         } else {
@@ -519,7 +519,7 @@ extension MemberShareSnapshotStore {
         for payload in canonical.values {
             canonicalByParent[canonicalParentKey(payload), default: []].append(payload)
         }
-        let localPersonKey = memberKey(localMemberID)
+        let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
         for parent in parents {
             let canonicalForParent = canonicalByParent[parentKey(parent)] ?? []
             let canonicalByKey = Dictionary(
@@ -537,8 +537,10 @@ extension MemberShareSnapshotStore {
                 }
 
                 guard let payload = canonicalByKey[key] else {
-                    if existingMemberID(keeper) != localMemberID,
-                       !preservedPersonKeys.contains(memberKey(existingMemberID(keeper))) {
+                    let keeperMemberID = existingMemberID(keeper)
+                    let keeperKey = memberKey(keeperMemberID)
+                    let isLocalPerson = !keeperMemberID.isEmpty && keeperKey == localPersonKey
+                    if !isLocalPerson, !preservedPersonKeys.contains(keeperKey) {
                         context.delete(keeper)
                     }
                     continue
