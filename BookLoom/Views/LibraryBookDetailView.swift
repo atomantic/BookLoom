@@ -5,17 +5,27 @@ import SwiftData
 struct LibraryBookDetailView: View {
     @Environment(\.modelContext) private var context
     @Bindable var book: LibraryBook
+    let activeClub: BookClub?
+    let onAddToClub: () -> ShelfClubAddOutcome
     let onDelete: () -> Void
 
     @State private var priceText: String
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var mutationError: LibraryMutationError?
+    @State private var clubAddOutcome: ShelfClubAddOutcome?
 
     private var editor: LibraryBookEditor { LibraryBookEditor(book) }
 
-    init(book: LibraryBook, onDelete: @escaping () -> Void) {
+    init(
+        book: LibraryBook,
+        activeClub: BookClub?,
+        onAddToClub: @escaping () -> ShelfClubAddOutcome,
+        onDelete: @escaping () -> Void
+    ) {
         self.book = book
+        self.activeClub = activeClub
+        self.onAddToClub = onAddToClub
         self.onDelete = onDelete
         _priceText = State(initialValue: LibraryBookEditor.priceText(for: book))
     }
@@ -25,6 +35,8 @@ struct LibraryBookDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 LibraryBookHero(
                     book: book,
+                    activeClub: activeClub,
+                    onAddToClub: { clubAddOutcome = onAddToClub() },
                     onFindMetadata: { showingMetadataSearch = true },
                     onViewCover: { showingCoverZoom = true },
                     onDelete: onDelete,
@@ -63,6 +75,7 @@ struct LibraryBookDetailView: View {
         } message: {
             Text(mutationError?.localizedDescription ?? "The book couldn't be saved.")
         }
+        .shelfClubAddAlert($clubAddOutcome)
     }
 
     private var detailsCard: some View {
@@ -253,6 +266,8 @@ struct LibraryBookDetailView: View {
 
 private struct LibraryBookHero: View {
     @Bindable var book: LibraryBook
+    let activeClub: BookClub?
+    let onAddToClub: () -> Void
     let onFindMetadata: () -> Void
     let onViewCover: () -> Void
     let onDelete: () -> Void
@@ -330,6 +345,13 @@ private struct LibraryBookHero: View {
     }
 
     @ViewBuilder private var heroActions: some View {
+        let isInClub = activeClub?.containsLibraryBook(book) ?? false
+        Button(action: onAddToClub) {
+            ShelfClubAddButtonLabel(activeClub: activeClub, isInClub: isInClub)
+        }
+        .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
+        .disabled(activeClub == nil || isInClub)
+
         Button(action: onFindMetadata) {
             Label("Search for Cover and Details", systemImage: "magnifyingglass")
         }

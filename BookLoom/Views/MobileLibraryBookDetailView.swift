@@ -69,11 +69,7 @@ struct MobileLibraryBookDetailView: View {
                 showingCoverZoom = false
             }
         }
-        .alert(clubAddOutcome?.title ?? "", isPresented: clubAddAlertPresented) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(clubAddOutcome?.message ?? "")
-        }
+        .shelfClubAddAlert($clubAddOutcome)
     }
 
     private var heroCard: some View {
@@ -322,7 +318,7 @@ struct MobileLibraryBookDetailView: View {
             Button {
                 clubAddOutcome = onAddToClub()
             } label: {
-                Label(clubAddButtonTitle, systemImage: clubAddButtonSystemImage)
+                ShelfClubAddButtonLabel(activeClub: activeClub, isInClub: isInActiveClub)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(BookLoomSecondaryButtonStyle())
@@ -360,26 +356,6 @@ struct MobileLibraryBookDetailView: View {
 
     private var isInActiveClub: Bool {
         activeClub?.containsLibraryBook(book) ?? false
-    }
-
-    private var clubAddButtonTitle: String {
-        guard let activeClub else { return "Add to Club" }
-        return isInActiveClub ? "In \(activeClub.name)" : "Add to \(activeClub.name)"
-    }
-
-    private var clubAddButtonSystemImage: String {
-        isInActiveClub ? "checkmark.seal.fill" : "person.2.fill"
-    }
-
-    private var clubAddAlertPresented: Binding<Bool> {
-        Binding(
-            get: { clubAddOutcome != nil },
-            set: { isPresented in
-                if !isPresented {
-                    clubAddOutcome = nil
-                }
-            }
-        )
     }
 
     private var heroLayout: AnyLayout {
