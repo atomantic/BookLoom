@@ -139,6 +139,25 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
     }
 
+    func test_refreshIfNeeded_ignoresBatchWhileAPublishThatStartedDuringTheFetchIsRunning() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        service.duringFetch = {
+            SharedClubSync.publishIfNeeded(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true
+            )
+        }
+
+        // Authorizing the older, empty batch would report the share unavailable.
+        let isAvailable = await refresh(club, context: context, service: service)
+
+        XCTAssertTrue(isAvailable)
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+    }
+
     /// A zone that is gone fails every retry; that must not stop the orphaned
     /// local club from being removed.
     func test_refreshIfNeeded_removesClubWhoseZoneIsGoneDespitePendingPublish() async throws {

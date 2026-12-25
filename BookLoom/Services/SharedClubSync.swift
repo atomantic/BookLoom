@@ -477,9 +477,10 @@ enum SharedClubSync {
             logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return true
         }
-        // A batch that a publish overtook may predate that write, so it only
+        // A batch that overlapped a publish may predate that write, so it only
         // proves the zone exists; the next refresh merges.
         guard club.modelContext != nil,
+              activePublishes[target.zoneName] == nil,
               completedPublishes[target.zoneName] == publishesBeforeFetch else { return true }
         // Other members' changes still merge while a write is unpublished (the
         // merge keeps this device's logs), but its failure must stay visible.
