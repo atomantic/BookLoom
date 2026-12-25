@@ -6,19 +6,32 @@ extension BookCoverCache {
     /// leaves their files alone.
     @MainActor private static var uploading: [String] = []
 
-    /// Call before writing an upload, and `endUpload` once its URL has been
-    /// saved or the upload is abandoned.
+    /// Call before writing an upload, and `endUpload` once its URL is on a
+    /// record or the upload is abandoned.
     @MainActor
     static func beginUpload(identifier: String) {
         uploading.append(manualCoverURL(identifier: identifier).lastPathComponent)
     }
 
+    /// Rechecks the file too: its last reference may have gone while the upload
+    /// was keeping cleanup away from it.
     @MainActor
-    static func endUpload(identifier: String) {
-        let sanitized = manualCoverURL(identifier: identifier).lastPathComponent
-        if let index = uploading.firstIndex(of: sanitized) {
+    static func endUpload(
+        identifier: String,
+        in context: ModelContext,
+        cache: BookCoverCache = .shared,
+        importDefaults: UserDefaults? = SharedImportInbox.defaults
+    ) {
+        let coverURL = manualCoverURL(identifier: identifier)
+        if let index = uploading.firstIndex(of: coverURL.lastPathComponent) {
             uploading.remove(at: index)
         }
+        pruneUnreferencedManualCovers(
+            previously: [coverURL.absoluteString],
+            in: context,
+            cache: cache,
+            importDefaults: importDefaults
+        )
     }
 
     /// The on-disk identifier behind a stored `coverURL` string, or nil when the

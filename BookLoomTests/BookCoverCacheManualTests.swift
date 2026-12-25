@@ -194,19 +194,27 @@ final class BookCoverCacheManualTests: XCTestCase {
         BookCoverCache.beginUpload(identifier: "uploading")
         let stored = await cache.storeManual(data: Data([1]), identifier: "uploading")!
 
-        func prune() async -> Data? {
-            BookCoverCache.pruneUnreferencedManualCovers(
-                previously: [stored.absoluteString], in: context, cache: cache, importDefaults: defaults
-            )
-            return await cache.cachedData(for: stored)
-        }
-
-        var remaining = await prune()
+        BookCoverCache.pruneUnreferencedManualCovers(
+            previously: [stored.absoluteString], in: context, cache: cache, importDefaults: defaults
+        )
+        var remaining = await cache.cachedData(for: stored)
         XCTAssertNotNil(remaining)
 
-        BookCoverCache.endUpload(identifier: "uploading")
-        remaining = await prune()
-        XCTAssertNil(remaining)
+        BookCoverCache.endUpload(identifier: "uploading", in: context, cache: cache, importDefaults: defaults)
+        remaining = await cache.cachedData(for: stored)
+        XCTAssertNil(remaining, "Cleanup skipped during the upload runs when it ends")
+    }
+
+    @MainActor
+    func test_endUpload_keepsCoverNowOnARecord() async throws {
+        let context = try makeContext()
+        BookCoverCache.beginUpload(identifier: "uploaded")
+        let stored = await cache.storeManual(data: Data([1]), identifier: "uploaded")!
+        context.insert(LibraryBook(title: "Piranesi", coverURL: stored.absoluteString))
+
+        BookCoverCache.endUpload(identifier: "uploaded", in: context, cache: cache, importDefaults: makeDefaults())
+        let remaining = await cache.cachedData(for: stored)
+        XCTAssertNotNil(remaining)
     }
 
     @MainActor
