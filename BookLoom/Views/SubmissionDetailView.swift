@@ -406,7 +406,7 @@ private struct SubmissionBookEditCard: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
-        .disabled(submission.title.trimmed.isEmpty && submission.isbn.trimmed.isEmpty)
+        .disabled(!BookMetadataSearchControls.canSearch(title: submission.title, isbn: submission.isbn))
     }
 
     private var saveButton: some View {

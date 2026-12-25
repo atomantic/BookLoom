@@ -79,6 +79,21 @@ final class BookMetadataSelectionTests: XCTestCase {
         XCTAssertEqual(title, "No ISBN Book", "Title is still applied even when ISBN is absent")
     }
 
+    // MARK: - Search enablement
+
+    func test_canSearch_enabledByTitleOrISBN() {
+        XCTAssertTrue(BookMetadataSearchControls.canSearch(title: "Piranesi", isbn: ""))
+        XCTAssertTrue(BookMetadataSearchControls.canSearch(title: "", isbn: "9781635575637"),
+                      "ISBN-only input must enable metadata search")
+        XCTAssertTrue(BookMetadataSearchControls.canSearch(title: "  ", isbn: " 9781635575637 "),
+                      "Whitespace-only title is blank, so the trimmed ISBN alone enables search")
+    }
+
+    func test_canSearch_disabledWhenTitleAndISBNBlank() {
+        XCTAssertFalse(BookMetadataSearchControls.canSearch(title: "", isbn: ""))
+        XCTAssertFalse(BookMetadataSearchControls.canSearch(title: "   ", isbn: "\n\t"))
+    }
+
     // MARK: - Helpers
 
     private func makeCandidate(

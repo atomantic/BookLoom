@@ -185,7 +185,7 @@ struct MobileLibraryBookDetailView: View {
                 Label(metadataButtonTitle, systemImage: "magnifyingglass")
             }
             .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
-            .disabled(book.title.trimmed.isEmpty && book.isbn.trimmed.isEmpty)
+            .disabled(!BookMetadataSearchControls.canSearch(title: book.title, isbn: book.isbn))
 
             Button(role: .destructive) {
                 onDelete()
