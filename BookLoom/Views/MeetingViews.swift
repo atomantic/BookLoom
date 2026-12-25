@@ -253,8 +253,8 @@ struct MeetingDetailView: View {
     @Environment(MemberIdentity.self) private var memberIdentity
     @Bindable var meeting: ClubMeeting
 
-    @State private var selectedStatus: MeetingRSVPStatus = .attending
-    @State private var bringingNote: String = ""
+    @State private var status = SyncedDraft(MeetingRSVPStatus.attending)
+    @State private var bringingNote = SyncedDraft("")
     @State private var showingEditMeeting = false
 
     var body: some View {
@@ -293,14 +293,14 @@ struct MeetingDetailView: View {
 
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    Picker("RSVP", selection: $selectedStatus) {
+                    Picker("RSVP", selection: $status.value) {
                         ForEach(MeetingRSVPStatus.allCases) { status in
                             Text(status.displayName).tag(status)
                         }
                     }
                     .pickerStyle(.segmented)
 
-                    TextField("Bringing, hosting note, or dietary note", text: $bringingNote, axis: .vertical)
+                    TextField("Bringing, hosting note, or dietary note", text: $bringingNote.value, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.roundedBorder)
 
@@ -388,20 +388,27 @@ struct MeetingDetailView: View {
                 ScheduleMeetingView(club: club, currentSubmission: meeting.bookSubmission, meeting: meeting)
             }
         }
-        .onAppear {
-            let ownRSVP = meeting.rsvp(for: memberIdentity.memberID, memberName: memberIdentity.name)
-            selectedStatus = ownRSVP?.status ?? .attending
-            bringingNote = ownRSVP?.bringingNote ?? ""
+        .onChange(of: ownRSVP?.status ?? .attending, initial: true) { _, stored in
+            status.load(stored)
+        }
+        .onChange(of: ownRSVP?.bringingNote ?? "", initial: true) { _, stored in
+            bringingNote.load(stored)
         }
     }
 
+    private var ownRSVP: MeetingRSVP? {
+        meeting.rsvp(for: memberIdentity.memberID, memberName: memberIdentity.name)
+    }
+
     private func saveRSVP() {
-        meeting.upsertRSVP(
+        let saved = meeting.upsertRSVP(
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
-            status: selectedStatus,
-            bringingNote: bringingNote
+            status: status.value,
+            bringingNote: bringingNote.value
         )
+        status.reset(saved.status)
+        bringingNote.reset(saved.bringingNote)
         saveMeetingChanges()
     }
 
