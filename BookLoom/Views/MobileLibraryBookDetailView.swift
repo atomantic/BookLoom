@@ -7,7 +7,8 @@ struct MobileLibraryBookDetailView: View {
     let activeClub: BookClub?
     let onAddToClub: () -> ShelfClubAddOutcome
     let onDelete: () -> Void
-    let onSave: () -> Void
+    let onSave: () -> Bool
+    @Environment(\.modelContext) private var context
     @State private var priceText: String
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
@@ -21,7 +22,7 @@ struct MobileLibraryBookDetailView: View {
         activeClub: BookClub?,
         onAddToClub: @escaping () -> ShelfClubAddOutcome,
         onDelete: @escaping () -> Void,
-        onSave: @escaping () -> Void
+        onSave: @escaping () -> Bool
     ) {
         self.book = book
         self.activeClub = activeClub
@@ -130,9 +131,12 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
+        let previousCoverURL = book.coverURL
         book.coverURL = newCoverURL
         book.updatedAt = .now
-        onSave()
+        if onSave() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private var descriptionCard: some View {
@@ -367,8 +371,11 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        let previousCoverURL = book.coverURL
         book.applyMetadata(candidate)
-        onSave()
+        if onSave() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private func clearPrice() {
@@ -376,17 +383,17 @@ struct MobileLibraryBookDetailView: View {
         book.purchasePriceCents = nil
         book.purchaseSource = ""
         book.updatedAt = .now
-        onSave()
+        _ = onSave()
     }
 
     private func markReturned() {
         editor.clearLoan()
-        onSave()
+        _ = onSave()
     }
 
     private func clearGiftPlan() {
         editor.clearGiftPlan()
-        onSave()
+        _ = onSave()
     }
 }
 

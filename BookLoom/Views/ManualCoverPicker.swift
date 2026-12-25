@@ -163,6 +163,8 @@ struct ManualCoverPicker: View {
             }
             return
         }
+        BookCoverCache.beginUpload(identifier: identifier)
+        defer { BookCoverCache.endUpload(identifier: identifier) }
         let stored = await BookCoverCache.shared.storeManual(data: processed, identifier: identifier)
         await MainActor.run {
             isProcessing = false
@@ -175,12 +177,9 @@ struct ManualCoverPicker: View {
     }
 
     private func resetManualCover() {
-        Task {
-            await BookCoverCache.shared.removeManual(identifier: identifier)
-            await MainActor.run {
-                onCoverChange("")
-                errorMessage = nil
-            }
-        }
+        // The owner removes the file once the change is saved and nothing
+        // else (a club or Shelf copy) still references it.
+        onCoverChange("")
+        errorMessage = nil
     }
 }

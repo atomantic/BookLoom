@@ -20,6 +20,7 @@ struct AddSubmissionView: View {
     }
 
     private func save(_ draft: AddBookDraft, action: AddBookComposerAction) throws {
+        let previousCoverURL = existingLibraryBook(for: draft)?.coverURL
         _ = upsertLibraryBook(from: draft)
 
         switch action {
@@ -40,6 +41,10 @@ struct AddSubmissionView: View {
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             )
+        }
+
+        if let previousCoverURL {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
         }
     }
 
