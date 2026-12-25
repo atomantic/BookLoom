@@ -453,7 +453,7 @@ struct BookMetadataService: Sendable {
                 if isbn == nil, let value = book["isbn"] as? String, !value.isEmpty {
                     isbn = value
                 }
-                if coverURL == nil, let value = book["image"] as? String, let url = URL(string: value) {
+                if coverURL == nil, let value = book["image"] as? String, let url = URL(string: value), BookCoverCache.isAllowedRemoteCoverURL(url) {
                     coverURL = url
                 }
                 if let value = book["description"] as? String, !value.isEmpty {
@@ -479,7 +479,7 @@ struct BookMetadataService: Sendable {
         if title == nil {
             title = metaContent(in: html, property: "og:title")?.htmlDecoded
         }
-        if coverURL == nil, let value = metaContent(in: html, property: "og:image"), let url = URL(string: value) {
+        if coverURL == nil, let value = metaContent(in: html, property: "og:image"), let url = URL(string: value), BookCoverCache.isAllowedRemoteCoverURL(url) {
             coverURL = url
         }
         if description == nil {
