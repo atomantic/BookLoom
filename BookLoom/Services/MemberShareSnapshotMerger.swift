@@ -472,7 +472,10 @@ extension MemberShareSnapshotStore {
         // remote state has durably converged. Never evaluate pruning against
         // `localSnapshot`.
         if preservingMemberIDs.isEmpty, !activeRemoteSnapshots.isEmpty {
-            club.pruneConvergedOverrides(remoteSnapshots: activeRemoteSnapshots)
+            club.reconcileConvergedOverrides(
+                remoteSnapshots: activeRemoteSnapshots,
+                localMemberID: localMemberID
+            )
         }
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)
 

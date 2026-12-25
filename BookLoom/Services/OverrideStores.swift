@@ -61,22 +61,159 @@ extension BookClub {
         SubmissionDeletionStore.append(entry, forZone: cloudZoneName)
     }
 
-    /// Prunes local override entries once remote snapshots confirm durable
-    /// convergence (or supersession by a strictly newer remote override).
-    /// Callers must pass only remote snapshots — never the local unpublished
-    /// overlay — and must skip pruning while any bound participant's snapshot
-    /// is missing.
-    func pruneConvergedOverrides(remoteSnapshots: [MemberShareSnapshot]) {
-        guard !remoteSnapshots.isEmpty else { return }
-        guard !statusOverrideLog.isEmpty
+    /// Reconciles local override caches against remote snapshots: carries
+    /// forward any newer unconverged overrides from the local member's own
+    /// remote snapshot (e.g., published by another device using the same member
+    /// ID), then prunes entries whose remote state has durably converged or
+    /// been superseded. Callers must pass only remote snapshots — never the
+    /// local unpublished overlay — and must skip reconciliation while any bound
+    /// participant's snapshot is missing.
+    func reconcileConvergedOverrides(
+        remoteSnapshots: [MemberShareSnapshot],
+        localMemberID: String
+    ) {
+        guard !cloudZoneName.isEmpty, !remoteSnapshots.isEmpty else { return }
+        let localRemoteSnapshots = localMemberID.isEmpty
+            ? []
+            : remoteSnapshots.filter { $0.authorMemberID == localMemberID }
+        let hasLocalOverrides = !statusOverrideLog.isEmpty
             || !submissionDetailsOverrideLog.isEmpty
-            || !submissionDeletionLog.isEmpty else {
-            return
+            || !submissionDeletionLog.isEmpty
+        let hasLocalRemoteOverrides = localRemoteSnapshots.contains { snapshot in
+            !snapshot.statusOverrides.isEmpty
+                || !(snapshot.detailsOverrides ?? []).isEmpty
+                || !(snapshot.deletedSubmissions ?? []).isEmpty
         }
+        guard hasLocalOverrides || hasLocalRemoteOverrides else { return }
+
         let convergence = RemoteOverrideConvergence(remoteSnapshots: remoteSnapshots)
+        if !localRemoteSnapshots.isEmpty {
+            adoptUnconvergedLocalRemoteOverrides(
+                from: localRemoteSnapshots,
+                localMemberID: localMemberID,
+                convergence: convergence
+            )
+        }
         StatusOverrideStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
         SubmissionDetailsOverrideStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
         SubmissionDeletionStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
+    }
+
+    private func adoptUnconvergedLocalRemoteOverrides(
+        from localRemoteSnapshots: [MemberShareSnapshot],
+        localMemberID: String,
+        convergence: RemoteOverrideConvergence
+    ) {
+        adoptLatestRemoteOverrides(
+            localEntries: statusOverrideLog,
+            remoteItems: localRemoteSnapshots.flatMap(\.statusOverrides),
+            localSelectionID: \.submissionSelectionID,
+            localActorMemberID: \.actorMemberID,
+            localTimestamp: \.occurredAt,
+            remoteSelectionID: \.submissionSelectionID,
+            remoteTimestamp: \.occurredAt,
+            localMemberID: localMemberID,
+            makeEntry: {
+                StatusOverrideEntry(
+                    submissionSelectionID: $0.submissionSelectionID,
+                    statusRaw: $0.statusRaw,
+                    pickedAt: $0.pickedAt,
+                    completedAt: $0.completedAt,
+                    occurredAt: $0.occurredAt,
+                    actorMemberID: localMemberID
+                )
+            },
+            shouldPrune: convergence.shouldPrune,
+            append: { StatusOverrideStore.append($0, forZone: cloudZoneName) }
+        )
+
+        adoptLatestRemoteOverrides(
+            localEntries: submissionDetailsOverrideLog,
+            remoteItems: localRemoteSnapshots.flatMap { $0.detailsOverrides ?? [] },
+            localSelectionID: \.submissionSelectionID,
+            localActorMemberID: \.actorMemberID,
+            localTimestamp: \.updatedAt,
+            remoteSelectionID: \.submissionSelectionID,
+            remoteTimestamp: \.updatedAt,
+            localMemberID: localMemberID,
+            makeEntry: {
+                SubmissionDetailsOverrideEntry(
+                    submissionSelectionID: $0.submissionSelectionID,
+                    title: $0.title,
+                    author: $0.author,
+                    isbn: $0.isbn,
+                    bookDescription: $0.bookDescription,
+                    publishedYear: $0.publishedYear,
+                    coverURL: $0.coverURL,
+                    externalProvider: $0.externalProvider,
+                    externalID: $0.externalID,
+                    updatedAt: $0.updatedAt,
+                    actorMemberID: localMemberID
+                )
+            },
+            shouldPrune: convergence.shouldPrune,
+            append: { SubmissionDetailsOverrideStore.append($0, forZone: cloudZoneName) }
+        )
+
+        adoptLatestRemoteOverrides(
+            localEntries: submissionDeletionLog,
+            remoteItems: localRemoteSnapshots.flatMap { $0.deletedSubmissions ?? [] },
+            localSelectionID: \.submissionSelectionID,
+            localActorMemberID: \.actorMemberID,
+            localTimestamp: \.deletedAt,
+            remoteSelectionID: \.submissionSelectionID,
+            remoteTimestamp: \.deletedAt,
+            localMemberID: localMemberID,
+            makeEntry: {
+                SubmissionDeletionEntry(
+                    submissionSelectionID: $0.submissionSelectionID,
+                    deletedAt: $0.deletedAt,
+                    actorMemberID: localMemberID
+                )
+            },
+            shouldPrune: convergence.shouldPrune,
+            append: { SubmissionDeletionStore.append($0, forZone: cloudZoneName) }
+        )
+    }
+
+    private func adoptLatestRemoteOverrides<Remote, Entry>(
+        localEntries: [Entry],
+        remoteItems: [Remote],
+        localSelectionID: (Entry) -> String,
+        localActorMemberID: (Entry) -> String,
+        localTimestamp: (Entry) -> Date,
+        remoteSelectionID: (Remote) -> String,
+        remoteTimestamp: (Remote) -> Date,
+        localMemberID: String,
+        makeEntry: (Remote) -> Entry,
+        shouldPrune: (Entry) -> Bool,
+        append: (Entry) -> Void
+    ) {
+        let existingByID = Dictionary(
+            localEntries
+                .filter { localActorMemberID($0) == localMemberID }
+                .map { (localSelectionID($0), $0) },
+            uniquingKeysWith: { lhs, rhs in localTimestamp(rhs) > localTimestamp(lhs) ? rhs : lhs }
+        )
+        var latestRemoteByID: [String: Remote] = [:]
+        for item in remoteItems {
+            let selectionID = remoteSelectionID(item)
+            if let existing = latestRemoteByID[selectionID],
+               remoteTimestamp(existing) >= remoteTimestamp(item) {
+                continue
+            }
+            latestRemoteByID[selectionID] = item
+        }
+        for (selectionID, item) in latestRemoteByID {
+            if let existing = existingByID[selectionID],
+               localTimestamp(existing) >= remoteTimestamp(item) {
+                continue
+            }
+            let candidate = makeEntry(item)
+            if !shouldPrune(candidate) {
+                append(candidate)
+            }
+        }
     }
 }
 
