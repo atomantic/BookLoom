@@ -111,11 +111,19 @@ final class GoodreadsImportInbox {
         refresh()
     }
 
+    func isSkippedThisSession(_ url: URL) -> Bool {
+        skippedThisSession.contains(url)
+    }
+
     func existingPendingImport(for url: URL) -> SharedImportInbox.PendingImport? {
         SharedImportInbox.peekAll(defaults: defaults).first { $0.url == url }
     }
 
-    func restorePendingImport(url: URL, previous: SharedImportInbox.PendingImport?) {
+    func restorePendingImport(
+        url: URL,
+        previous: SharedImportInbox.PendingImport?,
+        wasSkippedThisSession: Bool
+    ) {
         if let previous {
             SharedImportInbox.enqueue(previous.url, defaults: defaults, now: previous.enqueuedAt)
             SharedImportInbox.update(previous.url, defaults: defaults) { entry in
@@ -131,6 +139,10 @@ final class GoodreadsImportInbox {
             }
         } else {
             SharedImportInbox.remove(url, defaults: defaults)
+        }
+        if wasSkippedThisSession {
+            skippedThisSession.insert(url)
+        } else {
             skippedThisSession.remove(url)
         }
         refresh()

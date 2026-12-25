@@ -1300,27 +1300,29 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(club.pollOverrideLog.count, 1, "Must retain override when canonical poll has no revision")
 
-        // Once Alex merges and republishes the closed poll with the acknowledged revision, Lena prunes her override.
-        let alexClosedSnapshot = MemberShareSnapshot(
-            capturedAt: Date(timeIntervalSince1970: 3_000),
+        // Merge Lena's snapshot on Alex's device and publish Alex's response through
+        // the production snapshot builder, then verify Lena prunes her override.
+        let alexContext = try makeContext()
+        let alexClub = try makeJoinedClub(zone: "BookClub-PollAlex-\(UUID().uuidString)", in: alexContext)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexOpenSnapshot, lenaSnapshot],
+            into: alexClub,
+            context: alexContext,
+            localMemberID: "member-alex"
+        )
+        let alexClosedSnapshot = MemberShareSnapshotStore.snapshot(
+            from: alexClub,
+            context: alexContext,
             authorMemberID: "member-alex",
             authorName: "Alex",
-            polls: [
-                MemberShareSnapshot.PollPayload(
-                    pollID: "poll-1",
-                    createdByMemberID: "member-alex",
-                    title: "Next Book",
-                    createdAt: Date(timeIntervalSince1970: 1_000),
-                    closesAt: nil,
-                    statusRaw: SelectionPollStatus.closed.rawValue,
-                    isAnonymousResults: true,
-                    candidateIDsRaw: "sel-a,sel-b",
-                    winnerSubmissionID: "sel-a",
-                    statusUpdatedAt: Date(timeIntervalSince1970: 2_500),
-                    statusUpdatedByMemberID: "member-lena"
-                )
-            ]
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_000)
         )
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.statusRaw, SelectionPollStatus.closed.rawValue)
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.winnerSubmissionID, "sel-a")
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.statusUpdatedAt, Date(timeIntervalSince1970: 2_500))
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.statusUpdatedByMemberID, "member-lena")
+
         try MemberShareSnapshotStore.merge(
             snapshots: [alexClosedSnapshot, lenaSnapshot],
             into: club,

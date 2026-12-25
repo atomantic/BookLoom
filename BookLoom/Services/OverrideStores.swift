@@ -335,14 +335,15 @@ extension BookClub {
         }
         let actor: String
         if let claimed = canonical.statusUpdatedByMemberID,
+           !claimed.isEmpty,
            claimed != canonical.createdByMemberID,
-           remoteOverrides.contains(where: {
+           (claimed < canonical.createdByMemberID || remoteOverrides.contains(where: {
                $0.actorMemberID == claimed
                    && $0.updatedAt <= maxRevisionDate
                    && overrideDatesMatch($0.updatedAt, canonicalUpdatedAt)
                    && $0.statusRaw == canonical.statusRaw
                    && $0.winnerSubmissionID == canonical.winnerSubmissionID
-           }) {
+           })) {
             actor = claimed
         } else {
             actor = canonical.createdByMemberID
@@ -361,8 +362,9 @@ extension BookClub {
         }
         let actor: String
         if let claimed = canonical.detailsUpdatedByMemberID,
+           !claimed.isEmpty,
            claimed != canonical.hostMemberID,
-           remoteOverrides.contains(where: {
+           (claimed < canonical.hostMemberID || remoteOverrides.contains(where: {
                guard $0.actorMemberID == claimed,
                      let at = $0.effectiveDetailsUpdatedAt,
                      at <= maxRevisionDate,
@@ -375,7 +377,7 @@ extension BookClub {
                        == ClubMeeting.sanitizedMeetingURLString($0.meetingURL)
                    && canonical.reminderOffsetsRaw == $0.reminderOffsetsRaw
                    && canonical.agenda == $0.agenda
-           }) {
+           })) {
             actor = claimed
         } else {
             actor = canonical.hostMemberID
@@ -394,14 +396,15 @@ extension BookClub {
         }
         let actor: String
         if let claimed = canonical.completionUpdatedByMemberID,
+           !claimed.isEmpty,
            claimed != canonical.hostMemberID,
-           remoteOverrides.contains(where: {
+           (claimed < canonical.hostMemberID || remoteOverrides.contains(where: {
                guard $0.actorMemberID == claimed,
                      let at = $0.effectiveCompletionUpdatedAt,
                      at <= maxRevisionDate,
                      overrideDatesMatch(at, canonicalCompletionAt) else { return false }
                return overrideDatesMatch(canonical.completedAt, $0.completedAt)
-           }) {
+           })) {
             actor = claimed
         } else {
             actor = canonical.hostMemberID
@@ -443,16 +446,25 @@ extension BookClub {
                           winnerSubmissionID: override.winnerSubmissionID,
                           candidateIDsRaw: canonical.candidateIDsRaw
                       ) else { continue }
-                if let existing = latestRemotePollsByID[override.pollID],
-                   existing.updatedAt >= override.updatedAt {
-                    continue
+                if let existing = latestRemotePollsByID[override.pollID] {
+                    if existing.updatedAt > override.updatedAt { continue }
+                    if existing.updatedAt == override.updatedAt,
+                       Self.pollValueKey(statusRaw: existing.statusRaw, winnerSubmissionID: existing.winnerSubmissionID)
+                           >= Self.pollValueKey(statusRaw: override.statusRaw, winnerSubmissionID: override.winnerSubmissionID) {
+                        continue
+                    }
                 }
                 latestRemotePollsByID[override.pollID] = override
             }
         }
         for (pollID, remote) in latestRemotePollsByID {
-            if let local = localPollsByID[pollID], local.updatedAt >= remote.updatedAt {
-                continue
+            if let local = localPollsByID[pollID] {
+                if local.updatedAt > remote.updatedAt { continue }
+                if local.updatedAt == remote.updatedAt,
+                   Self.pollValueKey(statusRaw: local.statusRaw, winnerSubmissionID: local.winnerSubmissionID)
+                       >= Self.pollValueKey(statusRaw: remote.statusRaw, winnerSubmissionID: remote.winnerSubmissionID) {
+                    continue
+                }
             }
             let candidate = PollOverrideEntry(
                 pollID: remote.pollID,
@@ -483,16 +495,23 @@ extension BookClub {
         for snapshot in localRemoteSnapshots {
             for override in snapshot.meetingOverrides ?? [] where override.actorMemberID == localMemberID {
                 if let detailsAt = override.effectiveDetailsUpdatedAt, detailsAt <= maxRevisionDate {
-                    if let existing = remoteDetailsByID[override.meetingID], existing.1 >= detailsAt {
-                        // keep existing
-                    } else {
+                    let shouldTake: Bool = {
+                        guard let existing = remoteDetailsByID[override.meetingID] else { return true }
+                        if existing.1 != detailsAt { return detailsAt > existing.1 }
+                        return Self.meetingDetailsTieBreaker(override) > Self.meetingDetailsTieBreaker(existing.0)
+                    }()
+                    if shouldTake {
                         remoteDetailsByID[override.meetingID] = (override, detailsAt)
                     }
                 }
                 if let completionAt = override.effectiveCompletionUpdatedAt, completionAt <= maxRevisionDate {
-                    if let existing = remoteCompletionByID[override.meetingID], existing.1 >= completionAt {
-                        // keep existing
-                    } else {
+                    let shouldTake: Bool = {
+                        guard let existing = remoteCompletionByID[override.meetingID] else { return true }
+                        if existing.1 != completionAt { return completionAt > existing.1 }
+                        return (override.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                            > (existing.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                    }()
+                    if shouldTake {
                         remoteCompletionByID[override.meetingID] = (override, completionAt)
                     }
                 }
@@ -507,10 +526,15 @@ extension BookClub {
             let remoteCompletion = remoteCompletionByID[meetingID]
 
             let takeRemoteDetails = remoteDetails.map { rd in
-                localDetailsAt == nil || rd.1 > localDetailsAt!
+                guard let localDetailsAt, let local else { return true }
+                if rd.1 != localDetailsAt { return rd.1 > localDetailsAt }
+                return Self.meetingDetailsTieBreaker(rd.0) > Self.meetingDetailsTieBreaker(local)
             } ?? false
             let takeRemoteCompletion = remoteCompletion.map { rc in
-                localCompletionAt == nil || rc.1 > localCompletionAt!
+                guard let localCompletionAt, let local else { return true }
+                if rc.1 != localCompletionAt { return rc.1 > localCompletionAt }
+                return (rc.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                    > (local.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
             } ?? false
             guard takeRemoteDetails || takeRemoteCompletion else { continue }
 
@@ -674,6 +698,66 @@ extension BookClub {
                 maxRevisionDate: maxRevisionDate
             )
         }
+    }
+
+    struct MeetingDetailsSortKey: Equatable, Comparable {
+        let title: String
+        let scheduledAt: TimeInterval
+        let hostName: String
+        let location: String
+        let meetingURL: String
+        let reminderOffsetsRaw: String
+        let agenda: String
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            if lhs.title != rhs.title { return lhs.title < rhs.title }
+            if lhs.scheduledAt != rhs.scheduledAt { return lhs.scheduledAt < rhs.scheduledAt }
+            if lhs.hostName != rhs.hostName { return lhs.hostName < rhs.hostName }
+            if lhs.location != rhs.location { return lhs.location < rhs.location }
+            if lhs.meetingURL != rhs.meetingURL { return lhs.meetingURL < rhs.meetingURL }
+            if lhs.reminderOffsetsRaw != rhs.reminderOffsetsRaw { return lhs.reminderOffsetsRaw < rhs.reminderOffsetsRaw }
+            return lhs.agenda < rhs.agenda
+        }
+    }
+
+    static func pollValueKey(statusRaw: String, winnerSubmissionID: String) -> (String, String) {
+        (statusRaw, winnerSubmissionID)
+    }
+
+    static func meetingDetailsTieBreaker(_ override: MemberShareSnapshot.MeetingOverride) -> MeetingDetailsSortKey {
+        MeetingDetailsSortKey(
+            title: override.title,
+            scheduledAt: override.scheduledAt.timeIntervalSinceReferenceDate,
+            hostName: override.hostName,
+            location: override.location,
+            meetingURL: ClubMeeting.sanitizedMeetingURLString(override.meetingURL),
+            reminderOffsetsRaw: override.reminderOffsetsRaw,
+            agenda: override.agenda
+        )
+    }
+
+    static func meetingDetailsTieBreaker(_ entry: MeetingOverrideEntry) -> MeetingDetailsSortKey {
+        MeetingDetailsSortKey(
+            title: entry.title,
+            scheduledAt: entry.scheduledAt.timeIntervalSinceReferenceDate,
+            hostName: entry.hostName,
+            location: entry.location,
+            meetingURL: ClubMeeting.sanitizedMeetingURLString(entry.meetingURL),
+            reminderOffsetsRaw: entry.reminderOffsetsRaw,
+            agenda: entry.agenda
+        )
+    }
+
+    static func meetingDetailsTieBreaker(_ meeting: ClubMeeting) -> MeetingDetailsSortKey {
+        MeetingDetailsSortKey(
+            title: meeting.title,
+            scheduledAt: meeting.scheduledAt.timeIntervalSinceReferenceDate,
+            hostName: meeting.hostName,
+            location: meeting.location,
+            meetingURL: ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL),
+            reminderOffsetsRaw: meeting.reminderOffsetsRaw,
+            agenda: meeting.agenda
+        )
     }
 
     static func isValidPollState(

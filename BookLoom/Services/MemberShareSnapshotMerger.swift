@@ -360,20 +360,29 @@ extension MemberShareSnapshotStore {
             poll.createdAt = payload.createdAt
             poll.closesAt = payload.closesAt
             poll.isAnonymousResults = payload.isAnonymousResults
-            poll.candidateIDsRaw = payload.candidateIDsRaw
             // Preserve accepted versioned state over unversioned legacy payloads
-            // or rejected future-dated/invalid canonical states.
+            // or rejected future-dated/invalid canonical states. When retaining
+            // a newer closed state, only update candidateIDsRaw if the incoming
+            // candidate list still contains the retained winner.
             if !payloadHasFutureRevision && payloadStateIsValid,
                existingRevision == nil || (payloadRevision != nil && payloadRevision! >= existingRevision!) {
+                poll.candidateIDsRaw = payload.candidateIDsRaw
                 poll.statusRaw = payload.statusRaw
                 poll.winnerSubmissionID = payload.winnerSubmissionID
                 poll.statusUpdatedAt = payloadRevision?.updatedAt
                 poll.statusUpdatedByMemberID = payloadRevision?.actorMemberID
             } else if isNewPoll {
+                poll.candidateIDsRaw = payload.candidateIDsRaw
                 poll.statusRaw = SelectionPollStatus.open.rawValue
                 poll.winnerSubmissionID = ""
                 poll.statusUpdatedAt = nil
                 poll.statusUpdatedByMemberID = nil
+            } else if BookClub.isValidPollState(
+                statusRaw: poll.statusRaw,
+                winnerSubmissionID: poll.winnerSubmissionID,
+                candidateIDsRaw: payload.candidateIDsRaw
+            ) {
+                poll.candidateIDsRaw = payload.candidateIDsRaw
             }
             if poll.bookClub?.persistentModelID != clubID {
                 club.addSelectionPoll(poll)
@@ -778,12 +787,12 @@ extension MemberShareSnapshotStore {
         )
     }
 
-    private static func meetingDetailsTieBreaker(_ override: MemberShareSnapshot.MeetingOverride) -> String {
-        "\(override.title)|\(override.scheduledAt.timeIntervalSinceReferenceDate)|\(override.hostName)|\(override.location)|\(ClubMeeting.sanitizedMeetingURLString(override.meetingURL))|\(override.reminderOffsetsRaw)|\(override.agenda)"
+    private static func meetingDetailsTieBreaker(_ override: MemberShareSnapshot.MeetingOverride) -> BookClub.MeetingDetailsSortKey {
+        BookClub.meetingDetailsTieBreaker(override)
     }
 
-    private static func meetingDetailsTieBreaker(_ meeting: ClubMeeting) -> String {
-        "\(meeting.title)|\(meeting.scheduledAt.timeIntervalSinceReferenceDate)|\(meeting.hostName)|\(meeting.location)|\(ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL))|\(meeting.reminderOffsetsRaw)|\(meeting.agenda)"
+    private static func meetingDetailsTieBreaker(_ meeting: ClubMeeting) -> BookClub.MeetingDetailsSortKey {
+        BookClub.meetingDetailsTieBreaker(meeting)
     }
 
     /// Reconcile a per-parent collection (ratings on submissions, votes on

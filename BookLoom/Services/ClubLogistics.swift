@@ -279,6 +279,7 @@ enum BookSubmissionDetailsEditor {
             $0.submissionSelectionID == selectionID && $0.actorMemberID == actorMemberID
         }
         let previousPendingImport = inbox.existingPendingImport(for: staged.url)
+        let wasSkippedThisSession = inbox.isSkippedThisSession(staged.url)
         let entry = SubmissionDeletionEntry(
             submissionSelectionID: selectionID,
             deletedAt: deletedAt,
@@ -330,7 +331,11 @@ enum BookSubmissionDetailsEditor {
             if !useIsolated {
                 context.rollback()
             }
-            inbox.restorePendingImport(url: staged.url, previous: previousPendingImport)
+            inbox.restorePendingImport(
+                url: staged.url,
+                previous: previousPendingImport,
+                wasSkippedThisSession: wasSkippedThisSession
+            )
             SubmissionDeletionStore.pruneEntries(forZone: club.cloudZoneName) {
                 $0.submissionSelectionID == entry.submissionSelectionID && $0.actorMemberID == entry.actorMemberID
             }
