@@ -5,9 +5,15 @@ import XCTest
 
 @MainActor
 final class DeterministicFailureSeamTests: XCTestCase {
-    override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: PendingPublishStore.key)
-        super.tearDown()
+    // The hosted app shares this defaults domain: restore its markers.
+    private var savedPendingZones: [String]?
+
+    override func setUp() async throws {
+        savedPendingZones = UserDefaults.standard.stringArray(forKey: PendingPublishStore.key)
+    }
+
+    override func tearDown() async throws {
+        UserDefaults.standard.set(savedPendingZones, forKey: PendingPublishStore.key)
     }
 
     func test_snapshotQueryDiscardsFirstPageWhenLaterPageFails() async {

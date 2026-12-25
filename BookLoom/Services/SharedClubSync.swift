@@ -441,6 +441,9 @@ enum SharedClubSync {
         }
         await waitForPendingPublishes(zoneName: target.zoneName)
         guard club.modelContext != nil else { return true }
+        // A batch fetched while a write is unpublished only proves the zone
+        // exists, even if a newer publish succeeds before the fetch returns.
+        let fetchedWhilePending = PendingPublishStore.contains(target.zoneName)
 
         let remoteBatch: MemberSnapshotBatch
         do {
@@ -479,9 +482,10 @@ enum SharedClubSync {
             return true
         }
         // Never merge over unpublished changes: the merge would acknowledge
-        // their override logs and hide the publish failure. The fetch above
-        // still runs so a removed or revoked zone is detected.
-        guard club.modelContext != nil, !PendingPublishStore.contains(target.zoneName) else { return true }
+        // their override logs and hide the publish failure.
+        guard club.modelContext != nil,
+              !fetchedWhilePending,
+              !PendingPublishStore.contains(target.zoneName) else { return true }
         SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
         if club.shareAwaitingInitialSync {
             club.shareAwaitingInitialSync = false

@@ -23,14 +23,16 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
     // UUID per `BookClub`), so a recorded failure can never collide with
     // another test's zone — no shared-singleton reset is needed between tests.
 
-    override func setUp() {
-        super.setUp()
+    // The hosted app shares this defaults domain: restore its markers.
+    private var savedPendingZones: [String]?
+
+    override func setUp() async throws {
+        savedPendingZones = UserDefaults.standard.stringArray(forKey: PendingPublishStore.key)
         UserDefaults.standard.removeObject(forKey: PendingPublishStore.key)
     }
 
-    override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: PendingPublishStore.key)
-        super.tearDown()
+    override func tearDown() async throws {
+        UserDefaults.standard.set(savedPendingZones, forKey: PendingPublishStore.key)
     }
 
     // MARK: - Pending publish retry
@@ -78,6 +80,22 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         await refresh(club, context: context, service: service)
 
         XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
+    }
+
+    func test_refreshIfNeeded_ignoresBatchFetchedBeforeAConcurrentPublishSucceeded() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        await publish(club, context: context, service: service)
+        service.duringFetch = { [unowned self] in
+            service.publishError = nil
+            await publish(club, context: context, service: service)
+        }
+
+        await refresh(club, context: context, service: service)
+
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+        // Merging the older, empty batch would report untrusted Club data.
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
     }
 
     /// A zone that is gone fails every retry; that must not stop the orphaned
@@ -650,10 +668,12 @@ private final class UntrustedBatchSnapshotService: MemberSnapshotSyncing {
     func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 0 }
 }
 
+@MainActor
 private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
     var publishError: Error? = CKError(.networkUnavailable)
     var fetchError: Error?
     var events: [String] = []
+    var duringFetch: (() async -> Void)?
     private var accepted: [ProvenancedMemberSnapshot] = []
 
     func publishMemberSnapshot(
@@ -677,7 +697,9 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
         events.append("fetch")
         if let fetchError { throw fetchError }
-        return MemberSnapshotBatch(ownerUserRecordName: "owner-user", approvedParticipantUserRecordNames: ["owner-user"], snapshots: accepted)
+        let batch = MemberSnapshotBatch(ownerUserRecordName: "owner-user", approvedParticipantUserRecordNames: ["owner-user"], snapshots: accepted)
+        await duringFetch?()
+        return batch
     }
 
     func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 2 }
