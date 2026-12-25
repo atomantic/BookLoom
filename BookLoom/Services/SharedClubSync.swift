@@ -827,14 +827,20 @@ enum ClubAdminService {
         guard club.isOwner || club.isAdmin(memberID: localMemberID),
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
-        if club.isOwner {
-            club.nameProposalBaseUpdatedAt = nil
-        } else if club.nameProposalBaseUpdatedAt == nil {
-            club.nameProposalBaseUpdatedAt = club.nameUpdatedAt
-        }
         club.name = trimmed
-        club.advanceNameUpdatedAt()
-        if club.isOwner { club.advanceClubMetaUpdatedAt() }
+        if club.isOwner {
+            club.clearPendingNameProposal()
+            club.advanceNameUpdatedAt()
+            club.advanceClubMetaUpdatedAt()
+        } else {
+            let ownerVersion = club.ownerPublishedNameUpdatedAt ?? club.nameUpdatedAt
+            if club.pendingNameProposalBaseUpdatedAt == nil {
+                club.pendingNameProposalBaseUpdatedAt = ownerVersion
+            }
+            club.pendingNameProposalName = trimmed
+            let previousDraftAt = club.pendingNameProposalUpdatedAt ?? .distantPast
+            club.pendingNameProposalUpdatedAt = max(Date.now, previousDraftAt.addingTimeInterval(0.001))
+        }
         try SharedClubSync.saveAndPublish(
             context: context,
             club: club,
