@@ -117,7 +117,7 @@ extension MemberShareSnapshotStore {
             if isAuthor(localMemberID, of: recordedMemberID) { return true }
             let key = memberKey(recordedMemberID)
             if preservedPersonKeys.contains(key) { return true }
-            guard key == localPersonKey else { return false }
+            guard key == localPersonKey, !removedPersonKeys.contains(key) else { return false }
             // A sibling device's mirrored row is unpublished if no remote
             // snapshot from that device exists yet, or if its latest remote
             // snapshot was captured at or before the row's own timestamp.
@@ -556,7 +556,9 @@ extension MemberShareSnapshotStore {
                 }
 
                 guard let payload = canonicalByKey[key] else {
-                    if !isPreservedAuthor(existingMemberID(keeper), existingTimestamp(keeper)) {
+                    let keeperMemberID = existingMemberID(keeper)
+                    if keeperMemberID != localMemberID,
+                       !isPreservedAuthor(keeperMemberID, existingTimestamp(keeper)) {
                         context.delete(keeper)
                     }
                     continue

@@ -4007,6 +4007,59 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<MeetingRSVP>()).isEmpty)
     }
 
+    func test_mergeDoesNotPreserveSiblingDeviceRowsWhenLocalAccountIsRemoved() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-RemovedLocalSibling"
+        club.ownerUserRecordName = "cloud-owner"
+        club.creatorMemberID = "member-owner"
+        club.memberIdentityBindings = [
+            "member-owner": "cloud-owner",
+            "member-eve-phone": "cloud-eve",
+            "member-eve-mac": "cloud-eve"
+        ]
+        club.removedMemberIDs = ["member-eve-phone"]
+        club.shareIsActive = true
+        context.insert(club)
+
+        let siblingSubmission = BookSubmission(
+            title: "Removed Sibling Book",
+            author: "Author",
+            submittedBy: "Eve",
+            submittedByMemberID: "member-eve-phone"
+        )
+        siblingSubmission.selectionID = "sel-eve-removed"
+        context.insert(siblingSubmission)
+        club.addSubmission(siblingSubmission)
+        try context.save()
+
+        let ownerSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-RemovedLocalSibling",
+                shareParticipantCount: 1,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: [],
+                removedMemberIDs: ["member-eve-phone"],
+                inviteURLString: nil,
+                nameUpdatedAt: nil
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-eve-mac"
+        )
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+    }
+
     func test_notificationsEmptyLocalMemberIDSuppressesEmptyAuthorActivity() {
         let events = BookLoomNotificationEvent.events(
             clubName: "Sunday Pages",

@@ -873,6 +873,8 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
         let ownerAccepted = try XCTUnwrap(
             ownerResult.snapshots.first { $0.authorMemberID == "member-sam-mac" }
         )
+        XCTAssertEqual(ownerResult.bindings["member-sam-mac"], "cloud-sam")
+        XCTAssertTrue(ownerResult.bindingsChanged)
         XCTAssertEqual(ownerAccepted.nameProposal?.name, "Renamed From Mac")
     }
 
@@ -893,6 +895,7 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
 
         let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
         let accepted = try XCTUnwrap(result.snapshots.first { $0.authorMemberID == "member-owner-mac" })
+        XCTAssertEqual(result.bindings["member-owner-mac"], "cloud-owner")
         XCTAssertEqual(accepted.nameProposal?.name, "Owner Mac Rename")
     }
 
