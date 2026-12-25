@@ -670,7 +670,8 @@ final class LibraryMutationServiceTests: XCTestCase {
 
         XCTAssertEqual(try persisted(LibraryBook.self, in: writableContainer).count, 1)
         XCTAssertEqual(try persisted(BookSubmission.self, in: writableContainer).count, 1)
-        XCTAssertEqual((writableClub.submissions ?? []).count, 1)
+        let persistedClubs = try persisted(BookClub.self, in: writableContainer)
+        XCTAssertEqual((persistedClubs.first?.submissions ?? []).count, 1)
     }
 
     func test_goodreadsImportAsReadRecordsStatusOverrideForExistingProposal() throws {
@@ -712,8 +713,9 @@ final class LibraryMutationServiceTests: XCTestCase {
             now: now
         )
 
-        XCTAssertEqual(existingSubmission.status, .completed)
-        XCTAssertEqual(existingSubmission.completedAt, now)
+        let persistedSubmission = try XCTUnwrap(try persisted(BookSubmission.self, in: container).first)
+        XCTAssertEqual(persistedSubmission.status, .completed)
+        XCTAssertEqual(persistedSubmission.completedAt, now)
         let overrides = club.statusOverrideLog
         XCTAssertEqual(overrides.count, 1)
         XCTAssertEqual(overrides.first?.submissionSelectionID, existingSubmission.selectionID)
@@ -775,5 +777,147 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(allBooks.count, 3)
         XCTAssertEqual(firstSaved?.id, secondSaved?.id)
         XCTAssertEqual(secondSaved?.didRead, true)
+    }
+
+    func test_addBookClubProposedWithPersistedClubPreservesConcurrentSubmissions() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Tuesday")
+        context.insert(club)
+        try context.save()
+        // Preload the caller's cached submissions before another context writes.
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+
+        let otherContext = ModelContext(container)
+        otherContext.autosaveEnabled = false
+        let otherClub = try XCTUnwrap(otherContext.model(for: club.persistentModelID) as? BookClub)
+        let concurrentSubmission = BookSubmission(
+            title: "Jonathan Strange",
+            author: "Susanna Clarke",
+            submittedBy: "Sam",
+            submittedByMemberID: "member-2"
+        )
+        otherClub.addSubmission(concurrentSubmission)
+        otherContext.insert(concurrentSubmission)
+        try otherContext.save()
+
+        let book = try addBook(.clubProposed, club: club, context: context)
+
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).map(\.libraryID), [book.libraryID])
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
+        let persistedClubs = try persisted(BookClub.self, in: container)
+        XCTAssertEqual(
+            Set((persistedClubs.first?.submissions ?? []).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
+    }
+
+    func test_addToClubWithPersistedClubPreservesConcurrentSubmissions() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Tuesday")
+        let book = LibraryBook(title: "Piranesi", author: "Susanna Clarke")
+        context.insert(club)
+        context.insert(book)
+        try context.save()
+        // Preload the caller's cached submissions before another context writes.
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+
+        let otherContext = ModelContext(container)
+        otherContext.autosaveEnabled = false
+        let otherClub = try XCTUnwrap(otherContext.model(for: club.persistentModelID) as? BookClub)
+        let concurrentSubmission = BookSubmission(
+            title: "Jonathan Strange",
+            author: "Susanna Clarke",
+            submittedBy: "Sam",
+            submittedByMemberID: "member-2"
+        )
+        otherClub.addSubmission(concurrentSubmission)
+        otherContext.insert(concurrentSubmission)
+        try otherContext.save()
+
+        try LibraryMutationService.addToClub(
+            book,
+            club: club,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
+        let persistedClubs = try persisted(BookClub.self, in: container)
+        XCTAssertEqual(
+            Set((persistedClubs.first?.submissions ?? []).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
+    }
+
+    func test_failedPendingImportRollsBackTheBook() throws {
+        let container = try makeReadOnlyContainer { _ in }
+        let context = ModelContext(container)
+        var item = SharedImportInbox.PendingImport(
+            url: try XCTUnwrap(URL(string: "https://www.goodreads.com/book/show/50202953")),
+            enqueuedAt: .now
+        )
+        item.title = "Piranesi"
+
+        assertRollsBack("save this import to your Shelf", context: context) {
+            _ = try LibraryMutationService.savePendingImport(item, context: context)
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+    }
+
+    func test_failedAddToClubRollsBackTheSubmission() throws {
+        let container = try makeReadOnlyContainer {
+            $0.insert(BookClub(name: "Tuesday"))
+            $0.insert(LibraryBook(title: "Piranesi", author: "Susanna Clarke"))
+        }
+        let context = ModelContext(container)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let book = try XCTUnwrap(context.fetch(FetchDescriptor<LibraryBook>()).first)
+
+        assertRollsBack("add this book to the club", context: context) {
+            try LibraryMutationService.addToClub(
+                book,
+                club: club,
+                memberID: "member-1",
+                memberName: "Alex",
+                context: context
+            )
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+    }
+
+    func test_addToDeletedClubReturnsRecoverableErrorWithoutInserting() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let club = BookClub(name: "Deleted Club")
+        context.insert(club)
+        try context.save()
+
+        let deleter = ModelContext(container)
+        deleter.autosaveEnabled = false
+        let persistedClub = try XCTUnwrap(deleter.fetch(FetchDescriptor<BookClub>()).first)
+        deleter.delete(persistedClub)
+        try deleter.save()
+
+        assertRollsBack("save this book and update the club", context: context) {
+            _ = try addBook(.clubProposed, club: club, context: context)
+        }
+
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+        XCTAssertTrue(try persisted(BookSubmission.self, in: container).isEmpty)
     }
 }

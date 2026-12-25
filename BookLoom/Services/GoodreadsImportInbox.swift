@@ -66,6 +66,88 @@ final class GoodreadsImportInbox {
         presentedItem = next
     }
 
+    struct StagedShelfImport: Sendable {
+        let url: URL
+        let title: String?
+        let author: String?
+        let coverURLString: String?
+        let bookDescription: String?
+        let publishedYear: Int?
+        let isbn: String?
+        let externalProvider: String?
+        let externalID: String?
+    }
+
+    static func stageSubmissionForShelf(_ submission: BookSubmission) -> StagedShelfImport? {
+        guard let url = goodreadsURL(for: submission) else { return nil }
+        return StagedShelfImport(
+            url: url,
+            title: submission.title.isEmpty ? nil : submission.title,
+            author: submission.author.isEmpty ? nil : submission.author,
+            coverURLString: submission.coverURL.isEmpty ? nil : submission.coverURL,
+            bookDescription: submission.bookDescription.isEmpty ? nil : submission.bookDescription,
+            publishedYear: submission.publishedYear,
+            isbn: submission.isbn.isEmpty ? nil : submission.isbn,
+            externalProvider: submission.externalProvider.isEmpty ? nil : submission.externalProvider,
+            externalID: submission.externalID.isEmpty ? nil : submission.externalID
+        )
+    }
+
+    func commitStagedShelfImport(_ staged: StagedShelfImport, now: Date = .now) {
+        let enqueueDate = now.addingTimeInterval(-Self.autoPresentMaxAge - 1)
+        SharedImportInbox.enqueue(staged.url, defaults: defaults, now: enqueueDate)
+        SharedImportInbox.update(staged.url, defaults: defaults, now: now) { entry in
+            entry.title = staged.title
+            entry.author = staged.author
+            entry.coverURLString = staged.coverURLString
+            entry.bookDescription = staged.bookDescription
+            entry.publishedYear = staged.publishedYear
+            entry.isbn = staged.isbn
+            entry.externalProvider = staged.externalProvider
+            entry.externalID = staged.externalID
+            entry.metadataFetchedAt = now
+        }
+        skippedThisSession.insert(staged.url)
+        refresh()
+    }
+
+    func isSkippedThisSession(_ url: URL) -> Bool {
+        skippedThisSession.contains(url)
+    }
+
+    func existingPendingImport(for url: URL) -> SharedImportInbox.PendingImport? {
+        SharedImportInbox.peekAll(defaults: defaults).first { $0.url == url }
+    }
+
+    func restorePendingImport(
+        url: URL,
+        previous: SharedImportInbox.PendingImport?,
+        wasSkippedThisSession: Bool
+    ) {
+        if let previous {
+            SharedImportInbox.enqueue(previous.url, defaults: defaults, now: previous.enqueuedAt)
+            SharedImportInbox.update(previous.url, defaults: defaults) { entry in
+                entry.title = previous.title
+                entry.author = previous.author
+                entry.coverURLString = previous.coverURLString
+                entry.bookDescription = previous.bookDescription
+                entry.publishedYear = previous.publishedYear
+                entry.isbn = previous.isbn
+                entry.externalProvider = previous.externalProvider
+                entry.externalID = previous.externalID
+                entry.metadataFetchedAt = previous.metadataFetchedAt
+            }
+        } else {
+            SharedImportInbox.remove(url, defaults: defaults)
+        }
+        if wasSkippedThisSession {
+            skippedThisSession.insert(url)
+        } else {
+            skippedThisSession.remove(url)
+        }
+        refresh()
+    }
+
     /// Pull a club submission back to Imports. Removes the submission from
     /// the club's SwiftData store and re-enqueues a `PendingImport` with the
     /// submission's metadata pre-populated. The new entry's `enqueuedAt` is
@@ -80,23 +162,9 @@ final class GoodreadsImportInbox {
         context: ModelContext,
         now: Date = .now
     ) -> Bool {
-        guard let url = Self.goodreadsURL(for: submission) else { return false }
-        let enqueueDate = now.addingTimeInterval(-Self.autoPresentMaxAge - 1)
-        SharedImportInbox.enqueue(url, defaults: defaults, now: enqueueDate)
-        SharedImportInbox.update(url, defaults: defaults, now: now) { entry in
-            entry.title = submission.title.isEmpty ? nil : submission.title
-            entry.author = submission.author.isEmpty ? nil : submission.author
-            entry.coverURLString = submission.coverURL.isEmpty ? nil : submission.coverURL
-            entry.bookDescription = submission.bookDescription.isEmpty ? nil : submission.bookDescription
-            entry.publishedYear = submission.publishedYear
-            entry.isbn = submission.isbn.isEmpty ? nil : submission.isbn
-            entry.externalProvider = submission.externalProvider.isEmpty ? nil : submission.externalProvider
-            entry.externalID = submission.externalID.isEmpty ? nil : submission.externalID
-            entry.metadataFetchedAt = now
-        }
-        skippedThisSession.insert(url)
+        guard let staged = Self.stageSubmissionForShelf(submission) else { return false }
+        commitStagedShelfImport(staged, now: now)
         context.delete(submission)
-        refresh()
         return true
     }
 

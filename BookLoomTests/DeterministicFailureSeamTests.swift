@@ -452,7 +452,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             "net.shadowpuppet.PlotLoom.memberName",
             "net.shadowpuppet.PlotLoom.memberID",
             "net.shadowpuppet.BookLoom.activeClubZoneName",
-            RapidReaderProgressStore.storageKey
+            RapidReaderProgressStore.storageKey,
+            PollOverrideStore.prefix + "BookClub-TestZone",
+            MeetingOverrideStore.prefix + "BookClub-TestZone"
         ]
         for key in keysToClear {
             defaults.set("value-\(key)", forKey: key)

@@ -29,8 +29,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
     let notes: [NotePayload]
     let prompts: [PromptPayload]
     let polls: [PollPayload]
+    let pollOverrides: [PollOverride]?
     let votes: [VotePayload]
     let meetings: [MeetingPayload]
+    let meetingOverrides: [MeetingOverride]?
     let rsvps: [RSVPPayload]
 
     init(
@@ -48,8 +50,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         notes: [NotePayload] = [],
         prompts: [PromptPayload] = [],
         polls: [PollPayload] = [],
+        pollOverrides: [PollOverride] = [],
         votes: [VotePayload] = [],
         meetings: [MeetingPayload] = [],
+        meetingOverrides: [MeetingOverride] = [],
         rsvps: [RSVPPayload] = []
     ) {
         self.schemaVersion = schemaVersion
@@ -66,8 +70,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         self.notes = notes
         self.prompts = prompts
         self.polls = polls
+        self.pollOverrides = pollOverrides
         self.votes = votes
         self.meetings = meetings
+        self.meetingOverrides = meetingOverrides
         self.rsvps = rsvps
     }
 
@@ -254,6 +260,42 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let isAnonymousResults: Bool
         let candidateIDsRaw: String
         let winnerSubmissionID: String
+        let statusUpdatedAt: Date?
+        let statusUpdatedByMemberID: String?
+
+        init(
+            pollID: String,
+            createdByMemberID: String,
+            title: String,
+            createdAt: Date,
+            closesAt: Date?,
+            statusRaw: String,
+            isAnonymousResults: Bool,
+            candidateIDsRaw: String,
+            winnerSubmissionID: String,
+            statusUpdatedAt: Date? = nil,
+            statusUpdatedByMemberID: String? = nil
+        ) {
+            self.pollID = pollID
+            self.createdByMemberID = createdByMemberID
+            self.title = title
+            self.createdAt = createdAt
+            self.closesAt = closesAt
+            self.statusRaw = statusRaw
+            self.isAnonymousResults = isAnonymousResults
+            self.candidateIDsRaw = candidateIDsRaw
+            self.winnerSubmissionID = winnerSubmissionID
+            self.statusUpdatedAt = statusUpdatedAt
+            self.statusUpdatedByMemberID = statusUpdatedByMemberID
+        }
+    }
+
+    struct PollOverride: Codable, Equatable, Sendable {
+        let pollID: String
+        let statusRaw: String
+        let winnerSubmissionID: String
+        let updatedAt: Date
+        let actorMemberID: String
     }
 
     struct VotePayload: Codable, Equatable, Sendable {
@@ -277,6 +319,100 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let createdAt: Date
         let completedAt: Date?
         let submissionSelectionID: String?
+        let detailsUpdatedAt: Date?
+        let detailsUpdatedByMemberID: String?
+        let completionUpdatedAt: Date?
+        let completionUpdatedByMemberID: String?
+
+        init(
+            meetingID: String,
+            title: String,
+            scheduledAt: Date,
+            hostName: String,
+            hostMemberID: String,
+            location: String,
+            meetingURL: String,
+            reminderOffsetsRaw: String,
+            agenda: String,
+            createdAt: Date,
+            completedAt: Date?,
+            submissionSelectionID: String?,
+            detailsUpdatedAt: Date? = nil,
+            detailsUpdatedByMemberID: String? = nil,
+            completionUpdatedAt: Date? = nil,
+            completionUpdatedByMemberID: String? = nil
+        ) {
+            self.meetingID = meetingID
+            self.title = title
+            self.scheduledAt = scheduledAt
+            self.hostName = hostName
+            self.hostMemberID = hostMemberID
+            self.location = location
+            self.meetingURL = meetingURL
+            self.reminderOffsetsRaw = reminderOffsetsRaw
+            self.agenda = agenda
+            self.createdAt = createdAt
+            self.completedAt = completedAt
+            self.submissionSelectionID = submissionSelectionID
+            self.detailsUpdatedAt = detailsUpdatedAt
+            self.detailsUpdatedByMemberID = detailsUpdatedByMemberID
+            self.completionUpdatedAt = completionUpdatedAt
+            self.completionUpdatedByMemberID = completionUpdatedByMemberID
+        }
+    }
+
+    struct MeetingOverride: Codable, Equatable, Sendable {
+        let meetingID: String
+        let title: String
+        let scheduledAt: Date
+        let hostName: String
+        let location: String
+        let meetingURL: String
+        let reminderOffsetsRaw: String
+        let agenda: String
+        let completedAt: Date?
+        let updatedAt: Date
+        let actorMemberID: String
+        let detailsUpdatedAt: Date?
+        let completionUpdatedAt: Date?
+
+        init(
+            meetingID: String,
+            title: String,
+            scheduledAt: Date,
+            hostName: String,
+            location: String,
+            meetingURL: String,
+            reminderOffsetsRaw: String,
+            agenda: String,
+            completedAt: Date?,
+            updatedAt: Date,
+            actorMemberID: String,
+            detailsUpdatedAt: Date? = nil,
+            completionUpdatedAt: Date? = nil
+        ) {
+            self.meetingID = meetingID
+            self.title = title
+            self.scheduledAt = scheduledAt
+            self.hostName = hostName
+            self.location = location
+            self.meetingURL = meetingURL
+            self.reminderOffsetsRaw = reminderOffsetsRaw
+            self.agenda = agenda
+            self.completedAt = completedAt
+            self.updatedAt = updatedAt
+            self.actorMemberID = actorMemberID
+            self.detailsUpdatedAt = detailsUpdatedAt
+            self.completionUpdatedAt = completionUpdatedAt
+        }
+
+        var effectiveDetailsUpdatedAt: Date? {
+            detailsUpdatedAt ?? (completionUpdatedAt == nil ? updatedAt : nil)
+        }
+
+        var effectiveCompletionUpdatedAt: Date? {
+            completionUpdatedAt ?? (detailsUpdatedAt == nil ? updatedAt : nil)
+        }
     }
 
     struct RSVPPayload: Codable, Equatable, Sendable {
