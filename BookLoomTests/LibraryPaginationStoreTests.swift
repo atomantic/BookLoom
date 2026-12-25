@@ -34,7 +34,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
     }
 
     private func makeStore(books: [LibraryBook], pageSize: Int) -> LibraryPaginationStore {
-        LibraryPaginationStore(pageSize: pageSize) { offset, limit in
+        LibraryPaginationStore(pageSize: pageSize) { _, offset, limit in
             guard offset < books.count else { return [] }
             return Array(books[offset..<min(offset + limit, books.count)])
         }
@@ -90,7 +90,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
         XCTAssertEqual(store.books.count, 1)
     }
 
-    func test_reset_clearsAndReloadsFirstPage() {
+    func test_apply_reloadsFirstPageOnlyWhenQueryChanges() {
         let books = makeBooks(5)
         let store = makeStore(books: books, pageSize: 2)
 
@@ -98,34 +98,187 @@ final class LibraryPaginationStoreTests: XCTestCase {
         store.loadMore()
         XCTAssertEqual(store.books.count, 4)
 
-        store.reset()
+        store.apply(LibraryShelfQuery(searchText: "  "))
+        XCTAssertEqual(store.books.count, 4)
+
+        store.apply(LibraryShelfQuery(searchText: "Book"))
         XCTAssertEqual(store.books.count, 2)
         XCTAssertTrue(store.canLoadMore)
     }
 
-    func test_remove_signalsBackfillOnlyWhenEmptiedWithMoreAvailable() {
-        let books = makeBooks(3)
-        let store = makeStore(books: books, pageSize: 2)
-        store.loadMore()
-        XCTAssertEqual(store.books.count, 2)
+    // MARK: - SwiftData queries
 
-        // Removing one of two loaded books leaves a non-empty page: no backfill.
-        XCTAssertFalse(store.remove(id: books[0].persistentModelID))
-        XCTAssertEqual(store.books.count, 1)
+    private var context: ModelContext { container.mainContext }
 
-        // Removing the last loaded book while more pages remain: backfill.
-        XCTAssertTrue(store.remove(id: books[1].persistentModelID))
-        XCTAssertTrue(store.books.isEmpty)
+    /// Inserts `count` plain books that are newer than anything `insertOld` adds,
+    /// so the old ones sort past the first page.
+    private func insertNewer(_ count: Int) {
+        for index in 0..<count {
+            context.insert(LibraryBook(title: "Filler \(index)", addedAt: Date(timeIntervalSince1970: 10_000)))
+        }
     }
 
-    func test_remove_doesNotSignalBackfillWhenNoMorePages() {
-        let books = makeBooks(1)
-        let store = makeStore(books: books, pageSize: 10)
-        store.loadMore()
-        XCTAssertFalse(store.canLoadMore)
+    @discardableResult
+    private func insertOld(_ title: String, configure: (LibraryBook) -> Void = { _ in }) -> LibraryBook {
+        let book = LibraryBook(title: title, addedAt: Date(timeIntervalSince1970: 1_000))
+        configure(book)
+        context.insert(book)
+        return book
+    }
 
-        // Emptied but no further pages: caller should not loadMore.
-        XCTAssertFalse(store.remove(id: books[0].persistentModelID))
+    private func loadedStore(pageSize: Int = 3) -> LibraryPaginationStore {
+        let store = LibraryPaginationStore(context: context, pageSize: pageSize)
+        store.refresh()
+        return store
+    }
+
+    private func titles(_ store: LibraryPaginationStore) -> Set<String> {
+        Set(store.books.map(\.title))
+    }
+
+    func test_search_findsEveryFieldBeyondTheFirstPage() throws {
+        insertNewer(5)
+        insertOld("Needle title")
+        insertOld("B") { $0.author = "a needle" }
+        insertOld("C") { $0.isbn = "NEEDLE" }
+        insertOld("D") { $0.shelfLocation = "needle room" }
+        insertOld("E") { $0.loanedTo = "Needle" }
+        insertOld("F") { $0.intendedRecipient = "Néedle" }
+        insertOld("G") { $0.privateNotes = "needle" }
+        try context.save()
+        let store = loadedStore()
+
+        store.apply(LibraryShelfQuery(searchText: " needle "))
+        XCTAssertEqual(store.counts.matching, 6)
+        while store.canLoadMore { store.loadMore() }
+        XCTAssertEqual(titles(store), ["Needle title", "B", "C", "D", "E", "F"])
+    }
+
+    func test_search_untitledFindsBooksWithoutATitle() throws {
+        insertNewer(5)
+        insertOld("")
+        try context.save()
+        let store = loadedStore()
+
+        store.apply(LibraryShelfQuery(searchText: "untitled"))
+        XCTAssertEqual(store.books.map(\.title), [""])
+    }
+
+    func test_filtersAndCounts_coverTheWholeStore() throws {
+        insertNewer(5)
+        insertOld("Wish") { $0.setWishlist(true); $0.updatedAt = .distantPast }
+        insertOld("Loan") { $0.isOnLoan = true }
+        insertOld("Heard") { $0.didListenToAudiobook = true; $0.isOwned = false }
+        insertOld("Read") { $0.didRead = true }
+        try context.save()
+        let store = loadedStore()
+
+        XCTAssertEqual(store.books.count, 3)
+        XCTAssertEqual(store.counts.matching, 9)
+        XCTAssertEqual(store.counts.owned, 7)
+        XCTAssertEqual(store.counts.read, 2)
+        XCTAssertEqual(store.counts.wishlist, 1)
+        XCTAssertEqual(store.counts.loaned, 1)
+
+        store.apply(LibraryShelfQuery(filter: .wishlist))
+        XCTAssertEqual(store.books.map(\.title), ["Wish"])
+        XCTAssertEqual(store.counts.matching, 1)
+
+        store.apply(LibraryShelfQuery(filter: .loaned))
+        XCTAssertEqual(store.books.map(\.title), ["Loan"])
+
+        store.apply(LibraryShelfQuery(filter: .owned))
+        XCTAssertEqual(store.counts.matching, 7)
+        while store.canLoadMore { store.loadMore() }
+        XCTAssertEqual(store.books.count, 7)
+        XCTAssertFalse(titles(store).contains("Wish"))
+        XCTAssertFalse(titles(store).contains("Heard"))
+
+        // Filter and search apply together.
+        for (filter, title) in [(LibraryBookFilter.owned, "Loan"), (.loaned, "Loan"), (.wishlist, "Wish")] {
+            store.apply(LibraryShelfQuery(filter: filter, searchText: title))
+            XCTAssertEqual(store.books.map(\.title), [title])
+        }
+        store.apply(LibraryShelfQuery(filter: .wishlist, searchText: "Loan"))
         XCTAssertTrue(store.books.isEmpty)
+        XCTAssertEqual(store.counts.matching, 0)
+    }
+
+    func test_paging_neitherSkipsNorRepeatsTiedTimestamps() throws {
+        insertNewer(11)
+        try context.save()
+        let store = loadedStore()
+
+        while store.canLoadMore { store.loadMore() }
+        XCTAssertEqual(store.books.count, 11)
+        XCTAssertEqual(titles(store).count, 11)
+    }
+
+    func test_refresh_updatesCountsAndKeepsLoadedDepthAfterDeleteAndAdd() throws {
+        insertNewer(10)
+        try context.save()
+        let store = loadedStore()
+        store.loadMore()
+        XCTAssertEqual(store.books.count, 6)
+
+        context.delete(store.books[0])
+        try context.save()
+        store.refresh()
+        XCTAssertEqual(store.books.count, 6)
+        XCTAssertEqual(store.counts.matching, 9)
+        while store.canLoadMore { store.loadMore() }
+        XCTAssertEqual(titles(store).count, 9)
+        XCTAssertEqual(store.books.count, 9)
+
+        insertOld("Added") { $0.isOnLoan = true }
+        try context.save()
+        store.refresh()
+        XCTAssertEqual(store.counts.matching, 10)
+        XCTAssertEqual(store.counts.loaned, 1)
+    }
+
+    // MARK: - Pending import deduplication
+
+    private func pendingImport(
+        _ url: String = "https://www.goodreads.com/book/show/1",
+        provider: String? = nil,
+        externalID: String? = nil
+    ) throws -> SharedImportInbox.PendingImport {
+        SharedImportInbox.PendingImport(
+            url: try XCTUnwrap(URL(string: url)),
+            enqueuedAt: .now,
+            externalProvider: provider,
+            externalID: externalID
+        )
+    }
+
+    func test_existingBook_matchesUnloadedBooksBySourceURLOrExternalID() throws {
+        insertNewer(5)
+        insertOld("By URL") { $0.sourceURLString = "https://www.goodreads.com/book/show/1" }
+        insertOld("By ID") {
+            $0.externalProvider = "goodreads"
+            $0.externalID = "2"
+        }
+        try context.save()
+        XCTAssertFalse(titles(loadedStore()).contains("By URL"))
+
+        let byURL = try pendingImport()
+        XCTAssertEqual(try LibraryMutationService.existingBook(matching: byURL, context: context)?.title, "By URL")
+
+        let byID = try pendingImport("https://example.com/other", provider: " goodreads ", externalID: "2")
+        XCTAssertEqual(try LibraryMutationService.existingBook(matching: byID, context: context)?.title, "By ID")
+    }
+
+    func test_existingBook_neverMatchesOnEmptyValues() throws {
+        insertNewer(5)
+        try context.save()
+
+        for item in [
+            try pendingImport(provider: "", externalID: ""),
+            try pendingImport(provider: "  ", externalID: "  "),
+            try pendingImport()
+        ] {
+            XCTAssertNil(try LibraryMutationService.existingBook(matching: item, context: context))
+        }
     }
 }

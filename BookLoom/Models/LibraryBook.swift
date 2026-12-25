@@ -249,7 +249,7 @@ extension LibraryBook {
     }
 
     func matchesPendingImport(_ item: SharedImportInbox.PendingImport) -> Bool {
-        if sourceURLString == item.url.absoluteString { return true }
+        if !sourceURLString.isEmpty, sourceURLString == item.url.absoluteString { return true }
         guard let provider = item.externalProvider?.trimmedOrNil,
               let externalID = item.externalID?.trimmedOrNil else {
             return false

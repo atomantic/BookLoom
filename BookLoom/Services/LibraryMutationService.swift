@@ -16,6 +16,29 @@ struct LibraryMutationError: LocalizedError, Identifiable {
 /// never leave optimistic inserts, deletes, or club changes on screen.
 @MainActor
 enum LibraryMutationService {
+    /// The Shelf book a pending import would duplicate, searched across the
+    /// whole store. Mirrors `LibraryBook.matchesPendingImport`.
+    static func existingBook(
+        matching item: SharedImportInbox.PendingImport,
+        context: ModelContext
+    ) throws -> LibraryBook? {
+        func first(_ predicate: Predicate<LibraryBook>) throws -> LibraryBook? {
+            var descriptor = FetchDescriptor<LibraryBook>(predicate: predicate)
+            descriptor.fetchLimit = 1
+            return try context.fetch(descriptor).first
+        }
+
+        let url = item.url.absoluteString
+        if !url.isEmpty, let match = try first(#Predicate { $0.sourceURLString == url }) {
+            return match
+        }
+        guard let provider = item.externalProvider?.trimmedOrNil,
+              let externalID = item.externalID?.trimmedOrNil else {
+            return nil
+        }
+        return try first(#Predicate { $0.externalProvider == provider && $0.externalID == externalID })
+    }
+
     static func savePendingImport(
         _ item: SharedImportInbox.PendingImport,
         context: ModelContext
