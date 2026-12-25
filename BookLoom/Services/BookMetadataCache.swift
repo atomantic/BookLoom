@@ -89,6 +89,24 @@ actor BookMetadataCache {
     }
 }
 
+/// Cancels any cover redirect that leaves the allowed HTTPS hosts.
+private final class CoverRedirectGuard: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, BookCoverCache.isAllowedCoverRedirectURL(url) else {
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 actor BookCoverCache {
     static let shared = BookCoverCache()
 
@@ -134,22 +152,96 @@ actor BookCoverCache {
             return cached
         }
 
-        // Manual covers never network-fetch. If the bytes aren't on disk
-        // (e.g. the user uploaded on another device), render the placeholder.
-        if Self.isManualCoverURL(url) {
-            return nil
-        }
-
-        guard let (data, response) = try? await urlSession.data(from: url),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              data.count <= maxCoverBytes else {
+        // Cover URLs arrive from other club members and third-party pages, so
+        // only allowlisted hosts are fetched. This also keeps manual covers off
+        // the network: if their bytes aren't on disk (e.g. the user uploaded on
+        // another device), render the placeholder.
+        guard Self.isAllowedRemoteCoverURL(url),
+              let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession) else {
             return nil
         }
 
         try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         try? data.write(to: Self.cacheFileURL(for: url, in: rootURL), options: [.atomic])
         return data
+    }
+
+    /// Stream the body so an oversized response is abandoned at `limit` rather
+    /// than buffered whole. Nonisolated to keep the per-byte loop off the actor.
+    private nonisolated static func download(_ url: URL, limit: Int, urlSession: URLSession) async -> Data? {
+        guard let (bytes, response) = try? await urlSession.bytes(from: url, delegate: CoverRedirectGuard()) else {
+            return nil
+        }
+        // Stops the transfer on every early return; a no-op once it completed.
+        defer { bytes.task.cancel() }
+
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let finalURL = http.url,
+              isAllowedCoverRedirectURL(finalURL),
+              http.expectedContentLength <= limit else {
+            return nil
+        }
+
+        var data = Data()
+        data.reserveCapacity(max(Int(http.expectedContentLength), 0))
+        do {
+            for try await byte in bytes {
+                guard data.count < limit else { return nil }
+                data.append(byte)
+            }
+        } catch {
+            return nil
+        }
+        return data
+    }
+
+    /// Hosts a `coverURL` may name: the CDNs behind Open Library, Google Books
+    /// and Goodreads covers.
+    private static let coverHosts = [
+        "covers.openlibrary.org",
+        "books.google.com",
+        "googleusercontent.com",
+        "gr-assets.com",
+        "images-na.ssl-images-amazon.com",
+        "m.media-amazon.com",
+        "goodreads.com"
+    ]
+
+    /// Open Library covers redirect to the Internet Archive. It serves arbitrary
+    /// user uploads, so it is trusted only as a redirect target.
+    private static let redirectOnlyCoverHosts = ["archive.org"]
+
+    nonisolated static func isAllowedRemoteCoverURL(_ url: URL) -> Bool {
+        isSecureURL(url, onAnyOf: coverHosts)
+    }
+
+    nonisolated static func isAllowedCoverRedirectURL(_ url: URL) -> Bool {
+        isSecureURL(url, onAnyOf: coverHosts + redirectOnlyCoverHosts)
+    }
+
+    /// The URL to render for a stored cover string: a manual upload or an
+    /// allowed remote cover, otherwise nil.
+    nonisolated static func displayableCoverURL(from value: String) -> URL? {
+        guard let url = URL(string: value.trimmed),
+              isManualCoverURL(url) || isAllowedRemoteCoverURL(url) else {
+            return nil
+        }
+        return url
+    }
+
+    /// HTTPS, no userinfo, and a host equal to or a subdomain of one of
+    /// `domains`. IP literals, `localhost` and `.local` names never match.
+    private nonisolated static func isSecureURL(_ url: URL, onAnyOf domains: [String]) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              let host = url.host?.lowercased(),
+              // Refuse escapes and other oddities that could be re-parsed as a different host.
+              host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+            return false
+        }
+        return domains.contains { host == $0 || host.hasSuffix(".\($0)") }
     }
 
     /// Persist a user-uploaded cover under a stable identifier. Returns the

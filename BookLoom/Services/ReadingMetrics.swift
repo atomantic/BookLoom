@@ -192,7 +192,7 @@ extension BookSubmission {
     }
 
     var coverImageURL: URL? {
-        URL(string: coverURL.trimmed)
+        BookCoverCache.displayableCoverURL(from: coverURL)
     }
 
     var displayDescription: String {
