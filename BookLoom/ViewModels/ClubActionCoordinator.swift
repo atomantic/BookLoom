@@ -50,20 +50,23 @@ final class ClubActionCoordinator {
         assignCurrent(pick, in: club)
     }
 
-    func assignCurrent(_ submission: BookSubmission, in club: BookClub) {
+    @discardableResult
+    func assignCurrent(_ submission: BookSubmission, in club: BookClub) -> Bool {
         SelectionPollCoordinator.promoteWinner(submission, in: club, actorMemberID: localMemberID)
         DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
-        saveClubChanges(club)
+        return saveClubChanges(club)
     }
 
-    func markComplete(_ submission: BookSubmission, in club: BookClub) {
+    @discardableResult
+    func markComplete(_ submission: BookSubmission, in club: BookClub) -> Bool {
         BookSubmissionStatusEditor.markComplete(submission, in: club, actorMemberID: localMemberID)
-        saveClubChanges(club)
+        return saveClubChanges(club)
     }
 
-    func moveCurrentToProposals(_ submission: BookSubmission, in club: BookClub) {
+    @discardableResult
+    func moveCurrentToProposals(_ submission: BookSubmission, in club: BookClub) -> Bool {
         BookSubmissionStatusEditor.moveToProposals(submission, in: club, actorMemberID: localMemberID)
-        saveClubChanges(club)
+        return saveClubChanges(club)
     }
 
     // MARK: - Polls
@@ -102,7 +105,8 @@ final class ClubActionCoordinator {
         }
     }
 
-    func delete(_ submission: BookSubmission, in club: BookClub, shouldSave: Bool = true) {
+    @discardableResult
+    func delete(_ submission: BookSubmission, in club: BookClub, shouldSave: Bool = true) -> Bool {
         BookSubmissionDetailsEditor.recordDeletion(
             submission,
             in: club,
@@ -110,32 +114,34 @@ final class ClubActionCoordinator {
         )
         let coverURL = submission.coverURL
         context.delete(submission)
-        if shouldSave, saveClubChanges(club) {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
-        }
+        guard shouldSave else { return true }
+        guard saveClubChanges(club) else { return false }
+        BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
+        return true
     }
 
     /// Moves a club proposal into the shared import inbox. Returns `true` when
-    /// the move succeeded so the view can switch tabs.
+    /// the move succeeded so the view can switch tabs or dismiss.
     func moveSubmissionToImports(_ submission: BookSubmission, inbox: GoodreadsImportInbox, in club: BookClub) -> Bool {
+        mutationError = nil
         guard inbox.moveSubmissionToShelf(submission, context: context) else { return false }
         return saveClubChanges(club)
     }
 
     // MARK: - Personal library
 
-    func saveToPersonalLibrary(_ submission: BookSubmission) {
+    @discardableResult
+    func saveToPersonalLibrary(_ submission: BookSubmission) -> Bool {
         if let existing = existingLibraryBook(matching: submission) {
             existing.didRead = true
             existing.updatedAt = .now
-            savePersonalLibraryChanges()
-            return
+            return savePersonalLibraryChanges()
         }
 
         let book = LibraryBook.fromSubmission(submission)
         book.didRead = true
         context.insert(book)
-        savePersonalLibraryChanges()
+        return savePersonalLibraryChanges()
     }
 
     /// True when the submission already has a Shelf copy, so the view can skip
@@ -144,19 +150,11 @@ final class ClubActionCoordinator {
         existingLibraryBook(matching: submission) != nil
     }
 
-    /// Targeted lookup for the Shelf copy of a submission instead of querying
-    /// the whole `LibraryBook` table just to run a `contains` scan. A match
-    /// requires the submission to carry external identifiers (see
-    /// `LibraryBook.matchesSubmission`), so bail early when it has none.
+    /// Matches the way Submission Detail does, so manually entered books
+    /// (no external identifiers) are found by ISBN or title/author too.
     private func existingLibraryBook(matching submission: BookSubmission) -> LibraryBook? {
-        let provider = submission.externalProvider
-        let externalID = submission.externalID
-        guard !provider.isEmpty, !externalID.isEmpty else { return nil }
-
-        let descriptor = FetchDescriptor<LibraryBook>(
-            predicate: #Predicate { $0.externalProvider == provider && $0.externalID == externalID }
-        )
-        return try? context.fetch(descriptor).first
+        let descriptor = FetchDescriptor<LibraryBook>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        return submission.shelfCopy(in: (try? context.fetch(descriptor)) ?? [])
     }
 
     @discardableResult

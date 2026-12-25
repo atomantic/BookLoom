@@ -69,6 +69,12 @@ extension BookClub {
 }
 
 extension BookSubmission {
+    /// The Shelf copy of this submission, preferring an exact provider match
+    /// over the ISBN and title/author fallbacks.
+    func shelfCopy(in books: [LibraryBook]) -> LibraryBook? {
+        books.first { $0.matchesSubmission(self) } ?? books.first { matchesLibraryBook($0) }
+    }
+
     func matchesLibraryBook(_ book: LibraryBook) -> Bool {
         if book.matchesSubmission(self) {
             return true
