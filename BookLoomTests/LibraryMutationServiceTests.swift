@@ -318,4 +318,25 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
         XCTAssertTrue((club.submissions ?? []).isEmpty)
     }
+
+    func test_addToDeletedClubReturnsRecoverableErrorWithoutInserting() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let club = BookClub(name: "Deleted Club")
+        context.insert(club)
+        try context.save()
+
+        let deleter = ModelContext(container)
+        deleter.autosaveEnabled = false
+        let persistedClub = try XCTUnwrap(deleter.fetch(FetchDescriptor<BookClub>()).first)
+        deleter.delete(persistedClub)
+        try deleter.save()
+
+        assertRollsBack("save this book and update the club", context: context) {
+            _ = try addBook(.clubProposed, club: club, context: context)
+        }
+
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+        XCTAssertTrue(try persisted(BookSubmission.self, in: container).isEmpty)
+    }
 }
