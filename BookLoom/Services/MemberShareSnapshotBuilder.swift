@@ -140,7 +140,8 @@ enum MemberShareSnapshotStore {
                   let updatedAt = club.lastAdoptedNameProposalUpdatedAt else { return nil }
             return MemberShareSnapshot.AdoptedNameProposal(
                 proposerMemberID: proposerID,
-                updatedAt: updatedAt
+                updatedAt: updatedAt,
+                baseNameUpdatedAt: club.lastAdoptedNameProposalBaseUpdatedAt
             )
         }()
 

@@ -89,6 +89,7 @@ final class BookClub {
     /// of losing it. Cleared on any direct owner rename.
     var lastAdoptedNameProposalProposerID: String? = nil
     var lastAdoptedNameProposalUpdatedAt: Date? = nil
+    var lastAdoptedNameProposalBaseUpdatedAt: Date? = nil
 
     /// Pending rename draft authored locally by a non-owner admin, persisted
     /// separately from the merged display `name` so incoming merges at the same
@@ -232,6 +233,7 @@ final class BookClub {
     func clearLastAdoptedNameProposal() {
         lastAdoptedNameProposalProposerID = nil
         lastAdoptedNameProposalUpdatedAt = nil
+        lastAdoptedNameProposalBaseUpdatedAt = nil
     }
 
     var removedMemberIDs: Set<String> {

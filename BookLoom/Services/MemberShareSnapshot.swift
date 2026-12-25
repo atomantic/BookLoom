@@ -129,6 +129,17 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
     struct AdoptedNameProposal: Codable, Equatable, Sendable {
         let proposerMemberID: String
         let updatedAt: Date
+        let baseNameUpdatedAt: Date?
+
+        init(
+            proposerMemberID: String,
+            updatedAt: Date,
+            baseNameUpdatedAt: Date? = nil
+        ) {
+            self.proposerMemberID = proposerMemberID
+            self.updatedAt = updatedAt
+            self.baseNameUpdatedAt = baseNameUpdatedAt
+        }
     }
 
     struct MemberIdentityBinding: Codable, Equatable, Sendable {

@@ -30,7 +30,8 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
                 nameUpdatedAt: Date(timeIntervalSince1970: 2_000),
                 adoptedNameProposal: MemberShareSnapshot.AdoptedNameProposal(
                     proposerMemberID: "member-lena",
-                    updatedAt: Date(timeIntervalSince1970: 1_950)
+                    updatedAt: Date(timeIntervalSince1970: 1_950),
+                    baseNameUpdatedAt: Date(timeIntervalSince1970: 1_500)
                 )
             ),
             nameProposal: MemberShareSnapshot.NameProposal(
@@ -189,6 +190,7 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertEqual(decoded.nameProposal?.baseNameUpdatedAt, Date(timeIntervalSince1970: 2_000))
         XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.proposerMemberID, "member-lena")
         XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.updatedAt, Date(timeIntervalSince1970: 1_950))
+        XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.baseNameUpdatedAt, Date(timeIntervalSince1970: 1_500))
         XCTAssertEqual(decoded.votes.first?.rankedSubmissionIDsRaw, "sel-piranesi,sel-other")
         XCTAssertEqual(decoded.rsvps.first?.bringingNote, "Snacks")
     }
