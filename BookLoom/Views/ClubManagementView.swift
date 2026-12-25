@@ -12,7 +12,7 @@ struct ClubManagementView: View {
     @Environment(ActiveClubStore.self) private var activeClubStore
     @Bindable var club: BookClub
 
-    @State private var draftName: String = ""
+    @State private var draftName = SyncedDraft("")
     @State private var nameSaved: Bool = false
     @State private var showingInvite = false
     @State private var showingDeleteConfirmation = false
@@ -34,10 +34,10 @@ struct ClubManagementView: View {
             Section {
                 ClubInfoCard(
                     club: club,
-                    draftName: $draftName,
+                    draftName: $draftName.value,
                     nameSaved: nameSaved,
                     canEditName: canManageClub,
-                    saveDisabled: !canManageClub || draftName.trimmedOrNil.map { $0 == club.name } ?? true,
+                    saveDisabled: !canManageClub || draftName.value.trimmedOrNil.map { $0 == club.name } ?? true,
                     onSaveName: saveName
                 )
             } header: {
@@ -164,8 +164,8 @@ struct ClubManagementView: View {
         } message: { message in
             Text(message)
         }
-        .onAppear {
-            draftName = club.name
+        .onChange(of: club.name, initial: true) { _, name in
+            draftName.load(name)
         }
         .task {
             ClubAdminService.backfillCreatorIfNeeded(club, context: context, localMemberID: memberIdentity.memberID)
@@ -231,11 +231,12 @@ struct ClubManagementView: View {
         do {
             guard try ClubAdminService.rename(
                 club,
-                to: draftName,
+                to: draftName.value,
                 context: context,
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             ) else { return }
+            draftName.reset(club.name)
             nameSaved = true
             Task {
                 try? await Task.sleep(for: .seconds(2))
