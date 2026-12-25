@@ -69,12 +69,26 @@ final class NavigationCoordinator {
     var booksPath = NavigationPath()
     var discussionsPath = NavigationPath()
     var schedulePath = NavigationPath()
+    /// The club whose screens the paths were built against.
+    private var pathsClubZoneName: String?
 
     /// Resets every per-tab navigation stack to its root.
     func resetPaths() {
         booksPath = NavigationPath()
         schedulePath = NavigationPath()
         discussionsPath = NavigationPath()
+    }
+
+    /// Pops every stack when the active club moves away from the one the
+    /// paths were built against. Adopting a first club keeps them, and repeat
+    /// calls for the same club are no-ops, so a destination pushed along with
+    /// a club change survives the view's later change notification.
+    func activeClubDidChange(to zoneName: String?) {
+        guard zoneName != pathsClubZoneName else { return }
+        if pathsClubZoneName != nil {
+            resetPaths()
+        }
+        pathsClubZoneName = zoneName
     }
 
     /// Selects a tab.
@@ -101,22 +115,26 @@ final class NavigationCoordinator {
     ///
     /// - Parameters:
     ///   - route: The route name from the screenshot harness or `bookloom://screenshot/...` URL.
-    ///   - hasClub: Whether a visible club exists to resolve targets against.
+    ///   - clubZoneName: The club the route's targets come from, or `nil` when
+    ///     no visible club exists to resolve them against.
     ///   - presentFirstPendingImport: Invoked for the `import` route.
     ///   - pushCurrentRead: Pushes the current-read target for the `currentRead` route.
     ///   - pushFirstSelectionPoll: Pushes the first selection poll for `poll`/`vote`.
     ///   - pushFirstMeeting: Pushes the first/most-recent meeting for `meeting`/`meetings`.
     func applyScreenshotRoute(
         _ route: ScreenshotRoute,
-        hasClub: Bool,
+        clubZoneName: String?,
         presentFirstPendingImport: () -> Void,
         pushCurrentRead: () -> Void,
         pushFirstSelectionPoll: () -> Void,
         pushFirstMeeting: () -> Void
     ) {
+        // Record the club before pushing so its change notification, which
+        // arrives afterwards, doesn't pop the destination.
+        activeClubDidChange(to: clubZoneName)
         resetPaths()
 
-        guard hasClub else {
+        guard clubZoneName != nil else {
             selectedTab = .books
             return
         }
