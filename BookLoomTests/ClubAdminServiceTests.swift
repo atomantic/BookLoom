@@ -219,6 +219,31 @@ final class ClubAdminServiceTests: XCTestCase {
         XCTAssertTrue(club.isAdmin(memberID: "member-eve"), "The creator always counts as admin and can't be demoted")
     }
 
+    func test_setAdmin_avoidsDuplicateAccountGrantsAndRevokesAllRelatedGrants() throws {
+        let context = try makeContext()
+        let club = makeOwnedActiveClub(creator: "member-eve")
+        club.memberIdentityBindings = [
+            "member-eve": "cloud-eve",
+            "member-sam-phone": "cloud-sam",
+            "member-sam-mac": "cloud-sam"
+        ]
+        context.insert(club)
+        try context.save()
+
+        club.setAdmin(true, memberID: "member-sam-phone")
+        club.setAdmin(true, memberID: "member-sam-mac")
+        XCTAssertEqual(club.adminMemberIDs, ["member-sam-phone"], "Granting a sibling device should not duplicate the account grant")
+        XCTAssertTrue(club.isAdmin(memberID: "member-sam-phone"))
+        XCTAssertTrue(club.isAdmin(memberID: "member-sam-mac"))
+
+        // Even if legacy metadata stored both device IDs, revoking either clears all.
+        club.adminMemberIDs = ["member-sam-phone", "member-sam-mac"]
+        club.setAdmin(false, memberID: "member-sam-mac")
+        XCTAssertTrue(club.adminMemberIDs.isEmpty)
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam-phone"))
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam-mac"))
+    }
+
     func test_setAdmin_participantCannotChangeOwnerPublishedAdminList() throws {
         let context = try makeContext()
         let club = makeOwnedActiveClub(creator: "member-owner")

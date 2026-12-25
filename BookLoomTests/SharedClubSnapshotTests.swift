@@ -3872,6 +3872,224 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(remoteEvents.first?.kind, .proposal)
     }
 
+    func test_mergeDeletesSiblingDeviceRowsOmittedByNewerAuthoritativeSnapshot() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-SiblingAuthoritativeDelete"
+        club.creatorMemberID = "member-eve-phone"
+        club.memberIdentityBindings = [
+            "member-eve-phone": "cloud-eve",
+            "member-eve-mac": "cloud-eve",
+            "member-other": "cloud-other"
+        ]
+        club.shareIsActive = true
+        context.insert(club)
+
+        let sharedSubmission = BookSubmission(
+            title: "Shared Book",
+            author: "Author",
+            submittedBy: "Other",
+            submittedByMemberID: "member-other"
+        )
+        sharedSubmission.selectionID = "sel-shared"
+        context.insert(sharedSubmission)
+        club.addSubmission(sharedSubmission)
+
+        let sharedPoll = SelectionPoll(title: "Shared Poll", candidates: [sharedSubmission])
+        sharedPoll.pollID = "poll-shared"
+        sharedPoll.createdByMemberID = "member-other"
+        context.insert(sharedPoll)
+        club.addSelectionPoll(sharedPoll)
+
+        let sharedMeeting = ClubMeeting(title: "Shared Meeting", hostMemberID: "member-other")
+        sharedMeeting.meetingID = "meeting-shared"
+        context.insert(sharedMeeting)
+        club.addMeeting(sharedMeeting)
+
+        let oldTimestamp = Date(timeIntervalSince1970: 1_500)
+        let siblingRating = Rating(memberID: "member-eve-phone", memberName: "Eve", stars: 4, createdAt: oldTimestamp)
+        siblingRating.submission = sharedSubmission
+        context.insert(siblingRating)
+
+        let siblingNote = BookNote(memberID: "member-eve-phone", memberName: "Eve", text: "Old note", createdAt: oldTimestamp)
+        siblingNote.submission = sharedSubmission
+        context.insert(siblingNote)
+
+        let siblingVote = BookVote(
+            memberID: "member-eve-phone",
+            memberName: "Eve",
+            rankedSubmissionIDs: [sharedSubmission.selectionID],
+            updatedAt: oldTimestamp
+        )
+        siblingVote.poll = sharedPoll
+        context.insert(siblingVote)
+
+        let siblingRSVP = MeetingRSVP(
+            memberID: "member-eve-phone",
+            memberName: "Eve",
+            status: .attending,
+            updatedAt: oldTimestamp
+        )
+        siblingRSVP.meeting = sharedMeeting
+        context.insert(siblingRSVP)
+        try context.save()
+
+        // Eve's phone publishes a newer authoritative snapshot omitting those rows.
+        let newerPhoneSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-eve-phone",
+            authorName: "Eve"
+        )
+        let otherSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-other",
+            authorName: "Other",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-shared",
+                    title: "Shared Book",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Other",
+                    submittedByMemberID: "member-other",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ],
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-shared",
+                    createdByMemberID: "member-other",
+                    title: "Shared Poll",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: false,
+                    candidateIDsRaw: "sel-shared",
+                    winnerSubmissionID: ""
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-shared",
+                    title: "Shared Meeting",
+                    scheduledAt: Date(timeIntervalSince1970: 4_000),
+                    hostName: "Other",
+                    hostMemberID: "member-other",
+                    location: "",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "",
+                    agenda: "",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [newerPhoneSnapshot, otherSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-eve-mac"
+        )
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Rating>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookNote>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookVote>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<MeetingRSVP>()).isEmpty)
+    }
+
+    func test_notificationsEmptyLocalMemberIDSuppressesEmptyAuthorActivity() {
+        let events = BookLoomNotificationEvent.events(
+            clubName: "Sunday Pages",
+            previousSubmissionIDs: [],
+            previousCurrentID: nil,
+            previousPromptIDs: [],
+            previousPollIDs: [],
+            previousMeetingIDs: [],
+            canonicalSubmissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-empty",
+                    title: "Empty Author Book",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "",
+                    submittedByMemberID: "",
+                    submittedAt: Date(timeIntervalSince1970: 2_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ],
+            canonicalStatusOverrides: [],
+            canonicalRatings: [
+                MemberShareSnapshot.RatingPayload(
+                    submissionSelectionID: "sel-empty",
+                    memberID: "",
+                    memberName: "",
+                    stars: 5,
+                    createdAt: Date(timeIntervalSince1970: 2_000)
+                )
+            ],
+            canonicalNotes: [
+                MemberShareSnapshot.NotePayload(
+                    submissionSelectionID: "sel-empty",
+                    memberID: "",
+                    memberName: "",
+                    text: "Note",
+                    createdAt: Date(timeIntervalSince1970: 2_000)
+                )
+            ],
+            canonicalPrompts: [],
+            canonicalPolls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-empty",
+                    createdByMemberID: "",
+                    title: "Empty Poll",
+                    createdAt: Date(timeIntervalSince1970: 2_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: false,
+                    candidateIDsRaw: "",
+                    winnerSubmissionID: ""
+                )
+            ],
+            canonicalMeetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-empty",
+                    title: "Empty Meeting",
+                    scheduledAt: Date(timeIntervalSince1970: 3_000),
+                    hostName: "",
+                    hostMemberID: "",
+                    location: "",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "",
+                    agenda: "",
+                    createdAt: Date(timeIntervalSince1970: 2_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil
+                )
+            ],
+            localMemberID: "",
+            sinceCapturedAt: Date(timeIntervalSince1970: 1_000)
+        )
+
+        XCTAssertTrue(events.isEmpty)
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: BookClub.self,

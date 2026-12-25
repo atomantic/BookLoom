@@ -169,11 +169,14 @@ final class BookClub {
 
     func setAdmin(_ isAdmin: Bool, memberID: String) {
         guard !memberID.isEmpty, !isCreator(memberID: memberID) else { return }
+        let related = relatedMemberIDs(to: memberID)
         var current = adminMemberIDs
         if isAdmin {
-            current.insert(memberID)
+            if current.isDisjoint(with: related) {
+                current.insert(memberID)
+            }
         } else {
-            current.remove(memberID)
+            current.subtract(related)
         }
         adminMemberIDs = current
     }

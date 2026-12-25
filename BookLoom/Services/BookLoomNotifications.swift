@@ -82,9 +82,7 @@ struct BookLoomNotificationEvent {
         guard BookLoomNotificationPreferences.anyEnabled else { return [] }
 
         var ignoredMemberIDs = localMemberIDs ?? []
-        if !localMemberID.isEmpty {
-            ignoredMemberIDs.insert(localMemberID)
-        }
+        ignoredMemberIDs.insert(localMemberID)
 
         var events: [BookLoomNotificationEvent] = []
 
