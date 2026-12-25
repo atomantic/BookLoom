@@ -1,6 +1,44 @@
 import Foundation
 import SwiftUI
 
+/// The "Paid" field's text. Each user edit is written to the book right away,
+/// like the other detail fields, so leaving the screen never drops it. Nothing
+/// is written on dismissal, so a deleted or remotely updated book isn't touched.
+struct ShelfPriceDraft {
+    private(set) var text: String
+    /// Restored while the text is unparseable, so a valid prefix typed on the
+    /// way there (the "12" of "12x") doesn't replace the earlier price.
+    private var fallbackCents: Int?
+
+    init(_ book: LibraryBook) {
+        text = LibraryBookEditor.priceText(for: book)
+        fallbackCents = book.purchasePriceCents
+    }
+
+    /// Applies a user edit, leaving the typed text exactly as entered.
+    mutating func type(_ newText: String, into book: LibraryBook) {
+        // Fields can write their unchanged text back on focus changes.
+        guard newText != text else { return }
+        text = newText
+        if CurrencyTextCodec.parse(newText, currencyCode: book.purchaseCurrencyCode) == .invalid {
+            book.purchasePriceCents = fallbackCents
+        } else {
+            LibraryBookEditor(book).applyPrice(from: newText)
+        }
+    }
+
+    /// Makes the book's current price the one to fall back to.
+    mutating func accept(_ book: LibraryBook) {
+        fallbackCents = book.purchasePriceCents
+    }
+
+    mutating func clear(_ book: LibraryBook) {
+        book.purchasePriceCents = nil
+        text = ""
+        fallbackCents = nil
+    }
+}
+
 /// Shared edit logic for a single `LibraryBook`, used by both the iOS
 /// (`MobileLibraryBookDetailView`) and macOS (`LibraryBookDetailView`) detail
 /// screens. Both platforms previously carried byte-identical copies of the

@@ -115,8 +115,60 @@ final class CurrencyTextCodecTests: XCTestCase {
         editor.applyPrice(from: "malformed")
         XCTAssertEqual(book.purchasePriceCents, 2_800)
 
+        editor.applyPrice(from: "31")
+        XCTAssertEqual(book.purchasePriceCents, 3_100)
+
         editor.applyPrice(from: "")
         XCTAssertNil(book.purchasePriceCents)
+    }
+
+    func test_priceDraftCommitsEachValidEditWithoutReformattingText() {
+        let book = LibraryBook(title: "Piranesi")
+        var draft = ShelfPriceDraft(book)
+
+        for text in ["1", "12", wholeAndSeparator] {
+            draft.type(text, into: book)
+            XCTAssertEqual(draft.text, text)
+        }
+        XCTAssertEqual(book.purchasePriceCents, 1_200)
+
+        draft.type("", into: book)
+        XCTAssertNil(book.purchasePriceCents)
+    }
+
+    func test_priceDraftKeepsEarlierPriceWhileTextIsInvalid() {
+        let book = LibraryBook(title: "Piranesi")
+        book.purchasePriceCents = 2_800
+        var draft = ShelfPriceDraft(book)
+
+        draft.type("1", into: book)
+        draft.type("1x", into: book)
+        XCTAssertEqual(book.purchasePriceCents, 2_800)
+
+        draft.type("30", into: book)
+        draft.accept(book)
+        draft.type("4", into: book)
+        draft.type("4x", into: book)
+        XCTAssertEqual(book.purchasePriceCents, 3_000)
+
+        draft.clear(book)
+        draft.type("x", into: book)
+        XCTAssertNil(book.purchasePriceCents)
+    }
+
+    func test_priceDraftIgnoresUnchangedTextWrittenBack() {
+        let book = LibraryBook(title: "Piranesi")
+        book.purchasePriceCents = 2_800
+        var draft = ShelfPriceDraft(book)
+        book.purchasePriceCents = 3_500
+
+        draft.type(draft.text, into: book)
+
+        XCTAssertEqual(book.purchasePriceCents, 3_500)
+    }
+
+    private var wholeAndSeparator: String {
+        "12" + (Locale.current.decimalSeparator ?? ".")
     }
 
     func test_addDraftPreservesExistingPriceForInvalidText() {
