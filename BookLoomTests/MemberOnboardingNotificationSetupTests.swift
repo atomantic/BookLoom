@@ -1,0 +1,111 @@
+import Foundation
+import XCTest
+@testable import BookLoom
+
+final class MemberOnboardingNotificationSetupTests: XCTestCase {
+    private let keys = [
+        BookLoomNotificationPreferences.proposalKey,
+        BookLoomNotificationPreferences.selectionKey,
+        BookLoomNotificationPreferences.discussionKey,
+        BookLoomNotificationPreferences.wrapKey
+    ]
+    private var savedValues: [String: Any] = [:]
+
+    override func setUp() {
+        super.setUp()
+        let defaults = UserDefaults.standard
+        savedValues = [:]
+        for key in keys {
+            if let value = defaults.object(forKey: key) { savedValues[key] = value }
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    override func tearDown() {
+        let defaults = UserDefaults.standard
+        for key in keys {
+            if let value = savedValues[key] {
+                defaults.set(value, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        super.tearDown()
+    }
+
+    func test_replayWithMixedPreferencesLeavesEveryKeyUnchangedAndSkipsAuthorization() async {
+        let defaults = UserDefaults.standard
+        defaults.set(false, forKey: BookLoomNotificationPreferences.proposalKey)
+        defaults.set(true, forKey: BookLoomNotificationPreferences.selectionKey)
+        defaults.set(false, forKey: BookLoomNotificationPreferences.discussionKey)
+        defaults.set(true, forKey: BookLoomNotificationPreferences.wrapKey)
+
+        var authorizationRequests = 0
+        await MemberOnboardingNotificationSetup.apply(
+            isReplay: true,
+            enableNotifications: true,
+            requestAuthorization: {
+                authorizationRequests += 1
+                return true
+            }
+        )
+
+        XCTAssertEqual(authorizationRequests, 0)
+        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.proposalKey), false)
+        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.selectionKey), true)
+        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.discussionKey), false)
+        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.wrapKey), true)
+    }
+
+    func test_freshOnboardingEnabledAndGrantedWritesAllKeysOn() async {
+        var authorizationRequests = 0
+        await MemberOnboardingNotificationSetup.apply(
+            isReplay: false,
+            enableNotifications: true,
+            requestAuthorization: {
+                authorizationRequests += 1
+                return true
+            }
+        )
+
+        XCTAssertEqual(authorizationRequests, 1)
+        assertAllKeys(equal: true)
+    }
+
+    func test_freshOnboardingEnabledButDeniedWritesAllKeysOff() async {
+        var authorizationRequests = 0
+        await MemberOnboardingNotificationSetup.apply(
+            isReplay: false,
+            enableNotifications: true,
+            requestAuthorization: {
+                authorizationRequests += 1
+                return false
+            }
+        )
+
+        XCTAssertEqual(authorizationRequests, 1)
+        assertAllKeys(equal: false)
+    }
+
+    func test_freshOnboardingDisabledWritesAllKeysOffWithoutAuthorization() async {
+        var authorizationRequests = 0
+        await MemberOnboardingNotificationSetup.apply(
+            isReplay: false,
+            enableNotifications: false,
+            requestAuthorization: {
+                authorizationRequests += 1
+                return true
+            }
+        )
+
+        XCTAssertEqual(authorizationRequests, 0)
+        assertAllKeys(equal: false)
+    }
+
+    private func assertAllKeys(equal expected: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let defaults = UserDefaults.standard
+        for key in keys {
+            XCTAssertEqual(defaults.bool(forKey: key), expected, key, file: file, line: line)
+        }
+    }
+}
