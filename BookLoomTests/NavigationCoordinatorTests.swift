@@ -26,12 +26,13 @@ final class NavigationCoordinatorTests: XCTestCase {
     private func apply(
         _ route: String,
         hasClub: Bool,
+        clubZoneName: String = "zone-a",
         on coordinator: NavigationCoordinator
     ) -> RouteEffects {
         var effects = RouteEffects()
         coordinator.applyScreenshotRoute(
             ScreenshotRoute(rawValueOrBooks: route),
-            hasClub: hasClub,
+            clubZoneName: hasClub ? clubZoneName : nil,
             presentFirstPendingImport: { effects.presentedImport += 1 },
             pushCurrentRead: {
                 effects.pushedCurrentRead += 1
@@ -187,5 +188,58 @@ final class NavigationCoordinatorTests: XCTestCase {
             XCTAssertEqual(coordinator.schedulePath.count, 1, "route \(route)")
             XCTAssertTrue(coordinator.booksPath.isEmpty, "route \(route)")
         }
+    }
+
+    // MARK: - Active club changes
+
+    private func pushOnEveryStack(_ coordinator: NavigationCoordinator) {
+        coordinator.pushBooks(1)
+        coordinator.pushSchedule(2)
+        coordinator.discussionsPath.append(3)
+    }
+
+    private func pathCounts(_ coordinator: NavigationCoordinator) -> [Int] {
+        [coordinator.booksPath.count, coordinator.discussionsPath.count, coordinator.schedulePath.count]
+    }
+
+    func test_switchingClubsPopsEveryStack() {
+        let coordinator = NavigationCoordinator()
+        coordinator.activeClubDidChange(to: "zone-a")
+        pushOnEveryStack(coordinator)
+
+        coordinator.activeClubDidChange(to: "zone-b")
+
+        XCTAssertEqual(pathCounts(coordinator), [0, 0, 0])
+    }
+
+    func test_losingTheActiveClubPopsEveryStack() {
+        let coordinator = NavigationCoordinator()
+        coordinator.activeClubDidChange(to: "zone-a")
+        pushOnEveryStack(coordinator)
+
+        coordinator.activeClubDidChange(to: nil)
+
+        XCTAssertEqual(pathCounts(coordinator), [0, 0, 0])
+    }
+
+    func test_adoptingAFirstClubOrRepeatingItKeepsStacks() {
+        let coordinator = NavigationCoordinator()
+        pushOnEveryStack(coordinator)
+
+        coordinator.activeClubDidChange(to: "zone-a")
+        coordinator.activeClubDidChange(to: "zone-a")
+
+        XCTAssertEqual(pathCounts(coordinator), [1, 1, 1])
+    }
+
+    func test_routeDestinationSurvivesTheClubChangeItCaused() {
+        let coordinator = NavigationCoordinator()
+        coordinator.activeClubDidChange(to: "zone-a")
+
+        apply("currentRead", hasClub: true, clubZoneName: "zone-b", on: coordinator)
+        // The view's change notification lands after the route has pushed.
+        coordinator.activeClubDidChange(to: "zone-b")
+
+        XCTAssertEqual(coordinator.booksPath.count, 1)
     }
 }

@@ -545,9 +545,7 @@ private struct BooksHeader: View {
             metricsLayout {
                 MetricTile(value: "\(sections.proposed.count)", label: "proposed", systemImage: "tray.full.fill", tint: BookLoomStyle.plum)
                 MetricTile(value: "\(sections.completed.count)", label: "read", systemImage: "checkmark.seal.fill", tint: BookLoomStyle.indigo)
-                NavigationLink {
-                    ClubManagementView(club: club)
-                } label: {
+                NavigationLink(value: ClubManagementRoute(clubZoneName: club.cloudZoneName)) {
                     MetricTile(value: "\(memberCount)", label: memberMetricLabel(for: memberCount), systemImage: "person.2.fill", tint: BookLoomStyle.sage)
                         .contentShape(Rectangle())
                 }
