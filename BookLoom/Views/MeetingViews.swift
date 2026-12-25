@@ -1,5 +1,8 @@
+import OSLog
 import SwiftData
 import SwiftUI
+
+private let meetingLogger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "MeetingViews")
 
 struct MeetingRow: View {
     @Environment(\.openURL) private var openURL
@@ -73,6 +76,7 @@ struct ScheduleMeetingView: View {
         MeetingReminderOffset.oneHour.rawValue
     ]
     @State private var didLoadDraft = false
+    @State private var saveErrorMessage: String?
 
     init(club: BookClub, currentSubmission: BookSubmission?, meeting: ClubMeeting? = nil) {
         self.club = club
@@ -134,6 +138,15 @@ struct ScheduleMeetingView: View {
             }
             .onAppear {
                 loadDraftIfNeeded()
+            }
+            .alert(
+                "Couldn't Save Meeting",
+                isPresented: .presence(of: $saveErrorMessage),
+                presenting: saveErrorMessage
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { message in
+                Text(message)
             }
         }
     }
@@ -221,7 +234,10 @@ struct ScheduleMeetingView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            assertionFailure("Failed to save meeting: \(error.localizedDescription)")
+            meetingLogger.error("Failed to save meeting: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            saveErrorMessage = "Your meeting wasn't saved. Please try again."
+            return
         }
         let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
         Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
@@ -249,7 +265,10 @@ struct ScheduleMeetingView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            assertionFailure("Failed to update meeting: \(error.localizedDescription)")
+            meetingLogger.error("Failed to update meeting: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            saveErrorMessage = "Your meeting changes weren't saved. Please try again."
+            return
         }
         let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
         Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule, replacing: staleReminderIdentifiers) }
@@ -266,6 +285,7 @@ struct MeetingDetailView: View {
     @State private var status = SyncedDraft(MeetingRSVPStatus.attending)
     @State private var bringingNote = SyncedDraft("")
     @State private var showingEditMeeting = false
+    @State private var saveErrorMessage: String?
 
     var body: some View {
         List {
@@ -406,6 +426,15 @@ struct MeetingDetailView: View {
         .onChange(of: ownRSVP?.bringingNote ?? "", initial: true) { _, stored in
             bringingNote.load(stored)
         }
+        .alert(
+            "Couldn't Save Changes",
+            isPresented: .presence(of: $saveErrorMessage),
+            presenting: saveErrorMessage
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
     }
 
     private var ownRSVP: MeetingRSVP? {
@@ -419,16 +448,22 @@ struct MeetingDetailView: View {
             status: status.value,
             bringingNote: bringingNote.value
         )
-        status.reset(saved.status)
-        bringingNote.reset(saved.bringingNote)
-        saveMeetingChanges()
+        if saveMeetingChanges() {
+            status.reset(saved.status)
+            bringingNote.reset(saved.bringingNote)
+        }
     }
 
-    private func saveMeetingChanges() {
+    @discardableResult
+    private func saveMeetingChanges() -> Bool {
         do {
             try context.saveAndPublishIfNeeded(club: meeting.bookClub, memberIdentity: memberIdentity)
+            return true
         } catch {
-            assertionFailure("Failed to save meeting changes: \(error.localizedDescription)")
+            meetingLogger.error("Failed to save meeting changes: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            saveErrorMessage = "Your meeting changes weren't saved. Please try again."
+            return false
         }
     }
 }

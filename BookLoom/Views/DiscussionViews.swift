@@ -1,13 +1,18 @@
+import OSLog
 import SwiftData
 import SwiftUI
 
 struct DiscussionPromptCard: View {
+    private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "DiscussionViews")
+
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
 
     @Bindable var submission: BookSubmission
     @Binding var draftPrompt: String
     let onStartDiscussion: () -> Void
+
+    @State private var saveErrorMessage: String?
 
     var body: some View {
         let prompts = submission.activeDiscussionPrompts
@@ -54,6 +59,15 @@ struct DiscussionPromptCard: View {
             }
         }
         .bookLoomCard(padding: 12)
+        .alert(
+            "Couldn't Save Prompt",
+            isPresented: .presence(of: $saveErrorMessage),
+            presenting: saveErrorMessage
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
     }
 
     private func addPrompt() {
@@ -69,15 +83,21 @@ struct DiscussionPromptCard: View {
         context.insert(prompt)
         prompts.append(prompt)
         submission.discussionPrompts = prompts
-        draftPrompt = ""
-        saveDiscussionChanges()
+        if saveDiscussionChanges() {
+            draftPrompt = ""
+        }
     }
 
-    private func saveDiscussionChanges() {
+    @discardableResult
+    private func saveDiscussionChanges() -> Bool {
         do {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
+            return true
         } catch {
-            assertionFailure("Failed to save discussion changes: \(error.localizedDescription)")
+            Self.logger.error("Failed to save discussion changes: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            saveErrorMessage = "Your discussion prompts weren't saved. Please try again."
+            return false
         }
     }
 }

@@ -1,5 +1,8 @@
+import OSLog
 import SwiftData
 import SwiftUI
+
+private let pollLogger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "PollViews")
 
 struct SelectionPollRow: View {
     @Bindable var poll: SelectionPoll
@@ -55,6 +58,7 @@ struct StartPollView: View {
 
     @State private var title: String = "Next Book Vote"
     @State private var hideVoterNames: Bool = true
+    @State private var saveErrorMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -80,6 +84,15 @@ struct StartPollView: View {
                         .disabled(candidates.count < 2)
                 }
             }
+            .alert(
+                "Couldn't Start Poll",
+                isPresented: .presence(of: $saveErrorMessage),
+                presenting: saveErrorMessage
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { message in
+                Text(message)
+            }
         }
     }
 
@@ -100,7 +113,10 @@ struct StartPollView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            assertionFailure("Failed to save poll: \(error.localizedDescription)")
+            pollLogger.error("Failed to save poll: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            saveErrorMessage = "Your poll wasn't started. Please try again."
+            return
         }
         dismiss()
     }
@@ -138,6 +154,7 @@ struct SelectionPollDetailView: View {
     let candidates: [BookSubmission]
 
     @State private var ballot = SyncedDraft(PollBallot())
+    @State private var saveErrorMessage: String?
 
     var body: some View {
         let candidateIDs = poll.candidateIDs
@@ -246,6 +263,15 @@ struct SelectionPollDetailView: View {
         .onChange(of: storedBallot, initial: true) { _, stored in
             ballot.load(stored)
         }
+        .alert(
+            "Couldn't Save Poll Changes",
+            isPresented: .presence(of: $saveErrorMessage),
+            presenting: saveErrorMessage
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
     }
 
     @ViewBuilder
@@ -273,8 +299,9 @@ struct SelectionPollDetailView: View {
             memberName: memberIdentity.name,
             rankedSubmissionIDs: ballot.value.rankedIDs
         )
-        ballot.reset(storedBallot)
-        savePollChanges()
+        if savePollChanges() {
+            ballot.reset(storedBallot)
+        }
     }
 
     private func canPromote(_ tally: SelectionPollTally) -> Bool {
@@ -294,11 +321,16 @@ struct SelectionPollDetailView: View {
         savePollChanges()
     }
 
-    private func savePollChanges() {
+    @discardableResult
+    private func savePollChanges() -> Bool {
         do {
             try context.saveAndPublishIfNeeded(club: poll.bookClub, memberIdentity: memberIdentity)
+            return true
         } catch {
-            assertionFailure("Failed to save poll changes: \(error.localizedDescription)")
+            pollLogger.error("Failed to save poll changes: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            saveErrorMessage = "Your poll changes weren't saved. Please try again."
+            return false
         }
     }
 }
