@@ -31,10 +31,9 @@ extension MemberShareSnapshotStore {
             .filter({ $0.clubMeta != nil })
             .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
            let meta = metaSnapshot.clubMeta {
-            let nextNameUpdatedAt = club.isOwner
-                ? (meta.nameUpdatedAt ?? club.nameUpdatedAt)
-                : (meta.nameUpdatedAt ?? .distantPast)
-            let isStaleOwnerNameVersion = previousOwnerVersion.map { nextNameUpdatedAt < $0 } ?? false
+            let nextNameUpdatedAt = meta.nameUpdatedAt ?? .distantPast
+            let knownOwnerVersion = club.isOwner ? (previousOwnerVersion ?? club.nameUpdatedAt) : previousOwnerVersion
+            let isStaleOwnerNameVersion = knownOwnerVersion.map { nextNameUpdatedAt < $0 } ?? false
             if !isStaleOwnerNameVersion {
                 if previousOwnerVersion == nil,
                    !club.isOwner,

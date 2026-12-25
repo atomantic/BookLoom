@@ -1786,6 +1786,53 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt, "Base is cleared so it does not auto-publish without confirmation")
     }
 
+    func test_ownerIgnoresDelayedClubMetaMissingNameUpdatedAt() throws {
+        let context = try makeContext()
+        let ownerClub = makeClubWithAdminLena()
+        context.insert(ownerClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            ownerClub,
+            to: "Owner New Name",
+            context: context,
+            localMemberID: "member-alex",
+            localMemberName: "Alex"
+        ))
+        let ownerVersion = ownerClub.nameUpdatedAt
+
+        // A delayed legacy owner snapshot arrives with a newer metadataUpdatedAt
+        // but nil nameUpdatedAt (treated as .distantPast). It must not overwrite
+        // the owner's newer name.
+        let delayedLegacyOwner = MemberShareSnapshot(
+            capturedAt: Date.now.addingTimeInterval(60),
+            authorMemberID: "member-alex-old",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Old Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                metadataUpdatedAt: Date.now.addingTimeInterval(60),
+                inviteURLString: nil,
+                nameUpdatedAt: nil
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [delayedLegacyOwner],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date.now.addingTimeInterval(60)
+        )
+
+        XCTAssertEqual(ownerClub.name, "Owner New Name")
+        XCTAssertEqual(ownerClub.nameUpdatedAt, ownerVersion)
+    }
+
     func test_preUpgradeAdminRenameStillEmitsLegacyProposalBeforeFirstPostUpgradeMerge() throws {
         let context = try makeContext()
         let adminClub = makeClubWithAdminLena()
