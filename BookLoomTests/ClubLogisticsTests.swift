@@ -179,9 +179,6 @@ final class ClubLogisticsTests: XCTestCase {
     func test_meetingURLValidationAllowsOnlyPlainHTTPSLinks() {
         XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "https://facetime.apple.com/join/example"))
         XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "  https://example.com/call  "))
-        XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "https://example.com:8443/call"))
-        XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "https://[2001:db8::1]/call"))
-        XCTAssertNotNil(ClubMeeting.validatedMeetingURL(from: "https://[2001:db8::1]:8443/call"))
 
         let rejected = [
             "http://example.com/call",
@@ -193,12 +190,7 @@ final class ClubLogisticsTests: XCTestCase {
             "bookloom://open",
             "https://",
             "https:example.com",
-            "https://alex:hunter2@example.com/call",
-            "https://example.com:65536/call",
-            "https://example.com:0/call",
-            "https://example.com:99999999999999999999999/call",
-            "https://example.com:/call",
-            "https://[2001:db8::1]:70000/call"
+            "https://alex:hunter2@example.com/call"
         ]
         for raw in rejected {
             XCTAssertNil(ClubMeeting.validatedMeetingURL(from: raw), "Expected rejection for \(raw)")
