@@ -105,7 +105,7 @@ struct LibraryTabView: View {
                     }
                 }
             } header: {
-                SectionTitle(title: shelfSectionTitle, detail: "\(counts.matching)")
+                SectionTitle(title: shelfSectionTitle, detail: pagination?.matchingCount.map(String.init) ?? "–")
             }
         }
         .bookLoomListStyle()

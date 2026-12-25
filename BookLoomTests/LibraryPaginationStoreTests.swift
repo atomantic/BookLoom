@@ -149,7 +149,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
         let store = loadedStore()
 
         store.apply(LibraryShelfQuery(searchText: " needle "))
-        XCTAssertEqual(store.counts.matching, 6)
+        XCTAssertEqual(store.matchingCount, 6)
         while store.canLoadMore { store.loadMore() }
         XCTAssertEqual(titles(store), ["Needle title", "B", "C", "D", "E", "F"])
     }
@@ -174,7 +174,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
         let store = loadedStore()
 
         XCTAssertEqual(store.books.count, 3)
-        XCTAssertEqual(store.counts.matching, 9)
+        XCTAssertEqual(store.matchingCount, 9)
         XCTAssertEqual(store.counts.owned, 7)
         XCTAssertEqual(store.counts.read, 2)
         XCTAssertEqual(store.counts.wishlist, 1)
@@ -182,13 +182,13 @@ final class LibraryPaginationStoreTests: XCTestCase {
 
         store.apply(LibraryShelfQuery(filter: .wishlist))
         XCTAssertEqual(store.books.map(\.title), ["Wish"])
-        XCTAssertEqual(store.counts.matching, 1)
+        XCTAssertEqual(store.matchingCount, 1)
 
         store.apply(LibraryShelfQuery(filter: .loaned))
         XCTAssertEqual(store.books.map(\.title), ["Loan"])
 
         store.apply(LibraryShelfQuery(filter: .owned))
-        XCTAssertEqual(store.counts.matching, 7)
+        XCTAssertEqual(store.matchingCount, 7)
         while store.canLoadMore { store.loadMore() }
         XCTAssertEqual(store.books.count, 7)
         XCTAssertFalse(titles(store).contains("Wish"))
@@ -201,7 +201,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
         }
         store.apply(LibraryShelfQuery(filter: .wishlist, searchText: "Loan"))
         XCTAssertTrue(store.books.isEmpty)
-        XCTAssertEqual(store.counts.matching, 0)
+        XCTAssertEqual(store.matchingCount, 0)
     }
 
     func test_paging_neitherSkipsNorRepeatsTiedTimestamps() throws {
@@ -225,7 +225,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
         try context.save()
         store.refresh()
         XCTAssertEqual(store.books.count, 6)
-        XCTAssertEqual(store.counts.matching, 9)
+        XCTAssertEqual(store.matchingCount, 9)
         while store.canLoadMore { store.loadMore() }
         XCTAssertEqual(titles(store).count, 9)
         XCTAssertEqual(store.books.count, 9)
@@ -233,7 +233,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
         insertOld("Added") { $0.isOnLoan = true }
         try context.save()
         store.refresh()
-        XCTAssertEqual(store.counts.matching, 10)
+        XCTAssertEqual(store.matchingCount, 10)
         XCTAssertEqual(store.counts.loaned, 1)
     }
 

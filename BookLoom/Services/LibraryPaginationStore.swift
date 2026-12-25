@@ -15,10 +15,13 @@ final class LibraryPaginationStore {
     /// loaded; `limit` is the page size. Throwing surfaces as a halted load (no
     /// more paging).
     typealias PageLoader = (_ query: LibraryShelfQuery, _ offset: Int, _ limit: Int) throws -> [LibraryBook]
-    typealias CountLoader = (_ query: LibraryShelfQuery) throws -> LibraryShelfCounts
+    typealias CountLoader = () throws -> LibraryShelfCounts
+    typealias MatchCounter = (_ query: LibraryShelfQuery) throws -> Int
 
     private(set) var books: [LibraryBook] = []
     private(set) var counts = LibraryShelfCounts()
+    /// Books matching `query` across the whole store; `nil` if unknown.
+    private(set) var matchingCount: Int?
     private(set) var query = LibraryShelfQuery()
     private(set) var canLoadMore = true
     private(set) var hasLoadedOnce = false
@@ -27,14 +30,17 @@ final class LibraryPaginationStore {
     let pageSize: Int
     private let loadPage: PageLoader
     private let loadCounts: CountLoader
+    private let countMatches: MatchCounter
 
     init(
         pageSize: Int = 80,
-        loadCounts: @escaping CountLoader = { _ in LibraryShelfCounts() },
+        loadCounts: @escaping CountLoader = { LibraryShelfCounts() },
+        countMatches: @escaping MatchCounter = { _ in 0 },
         loadPage: @escaping PageLoader
     ) {
         self.pageSize = pageSize
         self.loadCounts = loadCounts
+        self.countMatches = countMatches
         self.loadPage = loadPage
     }
 
@@ -43,7 +49,8 @@ final class LibraryPaginationStore {
     convenience init(context: ModelContext, pageSize: Int = 80) {
         self.init(
             pageSize: pageSize,
-            loadCounts: { try LibraryShelfCounts(context: context, query: $0) },
+            loadCounts: { try LibraryShelfCounts(context: context) },
+            countMatches: { try context.fetchCount(FetchDescriptor<LibraryBook>(predicate: $0.predicate)) },
             loadPage: { query, offset, limit in
                 var descriptor = FetchDescriptor<LibraryBook>(
                     predicate: query.predicate,
@@ -63,21 +70,31 @@ final class LibraryPaginationStore {
         guard newQuery != query else { return }
         query = newQuery
         books = []
-        refresh()
+        reloadBooks()
     }
 
     /// Re-fetches the counts and every page loaded so far, after books may have
     /// been added, edited, or deleted. Keeping the loaded depth preserves the
     /// reader's scroll position and keeps the next page's offset correct.
     func refresh() {
+        reloadBooks()
+        do {
+            counts = try loadCounts()
+        } catch {
+            assertionFailure("Failed to count library books: \(error.localizedDescription)")
+        }
+    }
+
+    private func reloadBooks() {
         let pageCount = max(1, (books.count + pageSize - 1) / pageSize)
         books = []
         canLoadMore = true
         load(limit: pageCount * pageSize)
         do {
-            counts = try loadCounts(query)
+            matchingCount = try countMatches(query)
         } catch {
-            assertionFailure("Failed to count library books: \(error.localizedDescription)")
+            matchingCount = nil
+            assertionFailure("Failed to count matching library books: \(error.localizedDescription)")
         }
     }
 

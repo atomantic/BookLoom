@@ -101,17 +101,17 @@ struct LibraryShelfQuery: Equatable {
     }
 }
 
-/// Full-store totals shown on the iOS shelf.
+/// Full-store totals for the iOS shelf summary, independent of the active query.
 struct LibraryShelfCounts: Equatable {
     var owned = 0
     var read = 0
     var wishlist = 0
     var loaned = 0
-    /// Books matching the current filter and search.
-    var matching = 0
+
+    init() {}
 
     @MainActor
-    init(context: ModelContext, query: LibraryShelfQuery) throws {
+    init(context: ModelContext) throws {
         func count(_ predicate: Predicate<LibraryBook>?) throws -> Int {
             try context.fetchCount(FetchDescriptor<LibraryBook>(predicate: predicate))
         }
@@ -119,8 +119,5 @@ struct LibraryShelfCounts: Equatable {
         read = try count(#Predicate<LibraryBook> { $0.didRead || $0.didListenToAudiobook })
         wishlist = try count(LibraryShelfQuery(filter: .wishlist).predicate)
         loaned = try count(LibraryShelfQuery(filter: .loaned).predicate)
-        matching = try count(query.predicate)
     }
-
-    init() {}
 }
