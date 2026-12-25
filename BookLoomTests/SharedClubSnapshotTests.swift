@@ -654,6 +654,93 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(club.nameUpdatedAt, Date(timeIntervalSince1970: 5_500))
     }
 
+    func test_futureAdminNameProposalNeverOverridesLaterOwnerRename() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        context.insert(club)
+
+        for future in [Date.now.addingTimeInterval(10 * 365 * 86_400), .distantFuture] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: [lenaProposal("Hijacked", at: future)],
+                into: club,
+                context: context,
+                localMemberID: "member-alex"
+            )
+            XCTAssertEqual(club.name, "Sunday Pages")
+            XCTAssertLessThanOrEqual(club.nameUpdatedAt, Date.now)
+            XCTAssertLessThanOrEqual(club.clubMetaUpdatedAt, Date.now)
+        }
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            club,
+            to: "Owner's Choice",
+            context: context,
+            localMemberID: "member-alex",
+            localMemberName: "Alex"
+        ))
+        let renamedAt = club.nameUpdatedAt
+
+        for offset in [1.0, 3_600, 86_400] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: [lenaProposal("Hijacked", at: .distantFuture)],
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: renamedAt.addingTimeInterval(offset)
+            )
+            XCTAssertEqual(club.name, "Owner's Choice")
+            XCTAssertEqual(club.nameUpdatedAt, renamedAt)
+        }
+    }
+
+    func test_futureAdminNameProposalDoesNotMaskValidProposal() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        club.clubMetaUpdatedAt = Date(timeIntervalSince1970: 9_000)
+        context.insert(club)
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [
+                lenaProposal("Hijacked", at: .distantFuture),
+                lenaProposal("Sunday Mornings", at: Date(timeIntervalSince1970: 5_500))
+            ],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        XCTAssertEqual(club.nameUpdatedAt, Date(timeIntervalSince1970: 5_500))
+        XCTAssertGreaterThan(
+            club.clubMetaUpdatedAt,
+            Date(timeIntervalSince1970: 9_000),
+            "Applying a proposal on an owner device never moves the metadata clock backward"
+        )
+    }
+
+    private func makeClubWithAdminLena() -> BookClub {
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-Test"
+        club.creatorMemberID = "member-alex"
+        club.setAdmin(true, memberID: "member-lena")
+        club.shareIsActive = true
+        return club
+    }
+
+    private func lenaProposal(_ name: String, at date: Date) -> MemberShareSnapshot {
+        MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: name,
+                updatedAt: date,
+                proposerMemberID: "member-lena"
+            )
+        )
+    }
+
     func test_nonAdminNameProposalIsIgnored() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")

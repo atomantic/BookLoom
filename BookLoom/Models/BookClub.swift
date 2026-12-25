@@ -178,6 +178,16 @@ final class BookClub {
         adminMemberIDs = current
     }
 
+    /// Owner mutations must always move the clock forward, even when another
+    /// owner device already published a timestamp ahead of this device's time.
+    func advanceClubMetaUpdatedAt(now: Date = .now) {
+        clubMetaUpdatedAt = max(now, clubMetaUpdatedAt.addingTimeInterval(0.001))
+    }
+
+    func advanceNameUpdatedAt(now: Date = .now) {
+        nameUpdatedAt = max(now, nameUpdatedAt.addingTimeInterval(0.001))
+    }
+
     var removedMemberIDs: Set<String> {
         get { decodeIDSet(removedMemberIDsJSON) }
         set { removedMemberIDsJSON = encodeIDSet(newValue) }
