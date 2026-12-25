@@ -195,7 +195,12 @@ extension BookClub {
                 updatedAt: canonicalUpdatedAt,
                 actorMemberID: canonical.statusUpdatedByMemberID ?? canonical.createdByMemberID
             )
-            return canonicalRevision >= entryRevision
+            if canonicalRevision > entryRevision {
+                return true
+            }
+            return canonicalRevision == entryRevision
+                && canonical.statusRaw == entry.statusRaw
+                && canonical.winnerSubmissionID == entry.winnerSubmissionID
         }
     }
 
@@ -228,7 +233,18 @@ extension BookClub {
                     updatedAt: canonicalDetailsAt,
                     actorMemberID: canonical.detailsUpdatedByMemberID ?? canonical.hostMemberID
                 )
-                return canonicalRevision >= entryRevision
+                if canonicalRevision > entryRevision {
+                    return true
+                }
+                return canonicalRevision == entryRevision
+                    && canonical.title == entry.title
+                    && Self.overrideDatesMatch(canonical.scheduledAt, entry.scheduledAt)
+                    && canonical.hostName == entry.hostName
+                    && canonical.location == entry.location
+                    && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
+                        == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
+                    && canonical.reminderOffsetsRaw == entry.reminderOffsetsRaw
+                    && canonical.agenda == entry.agenda
             }()
 
             let completionConverged: Bool = {
@@ -250,10 +266,25 @@ extension BookClub {
                     updatedAt: canonicalCompletionAt,
                     actorMemberID: canonical.completionUpdatedByMemberID ?? canonical.hostMemberID
                 )
-                return canonicalRevision >= entryRevision
+                if canonicalRevision > entryRevision {
+                    return true
+                }
+                return canonicalRevision == entryRevision
+                    && Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
             }()
 
             return detailsConverged && completionConverged
+        }
+    }
+
+    private static func overrideDatesMatch(_ lhs: Date?, _ rhs: Date?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (l?, r?):
+            return abs(l.timeIntervalSinceReferenceDate - r.timeIntervalSinceReferenceDate) < 0.001
+        default:
+            return false
         }
     }
 }

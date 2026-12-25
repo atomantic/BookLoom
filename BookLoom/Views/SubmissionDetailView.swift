@@ -247,29 +247,19 @@ struct SubmissionDetailView: View {
 
     private func moveToShelf() {
         guard let club = submission.bookClub else { return }
-        let selectionID = submission.selectionID
-        guard goodreadsInbox.moveSubmissionToShelf(submission, context: context) else { return }
-        CoverDataCleanup.clearPersistedCoverData(in: club)
         do {
-            try context.save()
+            guard try BookSubmissionDetailsEditor.moveSubmissionToImports(
+                submission,
+                inbox: goodreadsInbox,
+                in: club,
+                context: context,
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
+            ) else { return }
+            dismiss()
         } catch {
             assertionFailure("Failed to save after moving submission to Shelf: \(error.localizedDescription)")
-            return
         }
-        club.recordSubmissionDeletion(
-            SubmissionDeletionEntry(
-                submissionSelectionID: selectionID,
-                deletedAt: .now,
-                actorMemberID: memberIdentity.memberID
-            )
-        )
-        SharedClubSync.publishIfNeeded(
-            club,
-            context: context,
-            localMemberID: memberIdentity.memberID,
-            localMemberName: memberIdentity.name
-        )
-        dismiss()
     }
 
     @discardableResult

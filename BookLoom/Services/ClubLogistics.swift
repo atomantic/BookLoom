@@ -118,6 +118,55 @@ enum SelectionPollCoordinator {
             )
         )
     }
+
+    @MainActor
+    static func savePollClosure(
+        _ poll: SelectionPoll,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        updatedAt: Date = .now,
+        save: (() throws -> Void)? = nil
+    ) throws {
+        if poll.pollID.isEmpty {
+            poll.pollID = UUID().uuidString
+        }
+        let previousEntry = club.pollOverrideLog.first {
+            $0.pollID == poll.pollID && $0.actorMemberID == actorMemberID
+        }
+        let previousUpdatedAt = poll.statusUpdatedAt
+        let previousUpdatedBy = poll.statusUpdatedByMemberID
+        let entry = PollOverrideEntry(
+            pollID: poll.pollID,
+            statusRaw: poll.statusRaw,
+            winnerSubmissionID: poll.winnerSubmissionID,
+            updatedAt: updatedAt,
+            actorMemberID: actorMemberID
+        )
+        poll.statusUpdatedAt = updatedAt
+        poll.statusUpdatedByMemberID = actorMemberID
+        club.recordPollOverride(entry)
+        do {
+            try (save ?? { try context.save() })()
+        } catch {
+            poll.statusUpdatedAt = previousUpdatedAt
+            poll.statusUpdatedByMemberID = previousUpdatedBy
+            PollOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
+                $0.pollID == entry.pollID && $0.actorMemberID == entry.actorMemberID
+            }
+            if let previousEntry {
+                club.recordPollOverride(previousEntry)
+            }
+            throw error
+        }
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: actorMemberID,
+            localMemberName: actorMemberName
+        )
+    }
 }
 
 enum BookSubmissionStatusEditor {
@@ -201,6 +250,49 @@ enum BookSubmissionDetailsEditor {
             )
         )
     }
+
+    @MainActor
+    static func moveSubmissionToImports(
+        _ submission: BookSubmission,
+        inbox: GoodreadsImportInbox,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        deletedAt: Date = .now,
+        save: (() throws -> Void)? = nil
+    ) throws -> Bool {
+        let selectionID = submission.selectionID
+        guard inbox.moveSubmissionToShelf(submission, context: context) else { return false }
+        let previousEntry = club.submissionDeletionLog.first {
+            $0.submissionSelectionID == selectionID && $0.actorMemberID == actorMemberID
+        }
+        let entry = SubmissionDeletionEntry(
+            submissionSelectionID: selectionID,
+            deletedAt: deletedAt,
+            actorMemberID: actorMemberID
+        )
+        club.recordSubmissionDeletion(entry)
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        do {
+            try (save ?? { try context.save() })()
+        } catch {
+            SubmissionDeletionStore.pruneEntries(forZone: club.cloudZoneName) {
+                $0.submissionSelectionID == entry.submissionSelectionID && $0.actorMemberID == entry.actorMemberID
+            }
+            if let previousEntry {
+                club.recordSubmissionDeletion(previousEntry)
+            }
+            throw error
+        }
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: actorMemberID,
+            localMemberName: actorMemberName
+        )
+        return true
+    }
 }
 
 enum ClubMeetingEditor {
@@ -270,6 +362,82 @@ enum ClubMeetingEditor {
                 detailsUpdatedAt: preservedDetailsAt,
                 completionUpdatedAt: updatedAt
             )
+        )
+    }
+
+    @MainActor
+    static func saveDetailsEdit(
+        _ meeting: ClubMeeting,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        updatedAt: Date = .now,
+        save: (() throws -> Void)? = nil
+    ) throws {
+        let previousEntry = club.meetingOverrideLog.first {
+            $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
+        }
+        let previousDetailsAt = meeting.detailsUpdatedAt
+        let previousDetailsBy = meeting.detailsUpdatedByMemberID
+        recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        do {
+            try (save ?? { try context.save() })()
+        } catch {
+            meeting.detailsUpdatedAt = previousDetailsAt
+            meeting.detailsUpdatedByMemberID = previousDetailsBy
+            MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
+                $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
+            }
+            if let previousEntry {
+                club.recordMeetingOverride(previousEntry)
+            }
+            throw error
+        }
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: actorMemberID,
+            localMemberName: actorMemberName
+        )
+    }
+
+    @MainActor
+    static func saveCompletionToggle(
+        _ meeting: ClubMeeting,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        updatedAt: Date = .now,
+        save: (() throws -> Void)? = nil
+    ) throws {
+        let previousEntry = club.meetingOverrideLog.first {
+            $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
+        }
+        let previousCompletionAt = meeting.completionUpdatedAt
+        let previousCompletionBy = meeting.completionUpdatedByMemberID
+        recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        do {
+            try (save ?? { try context.save() })()
+        } catch {
+            meeting.completionUpdatedAt = previousCompletionAt
+            meeting.completionUpdatedByMemberID = previousCompletionBy
+            MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
+                $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
+            }
+            if let previousEntry {
+                club.recordMeetingOverride(previousEntry)
+            }
+            throw error
+        }
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: actorMemberID,
+            localMemberName: actorMemberName
         )
     }
 }
