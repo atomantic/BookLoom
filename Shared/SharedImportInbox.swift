@@ -158,6 +158,7 @@ enum SharedImportInbox {
             defaults?.synchronize()
             if let resolvedFileURL {
                 try? FileManager.default.removeItem(at: resolvedFileURL)
+                try? FileManager.default.removeItem(at: resolvedFileURL.appendingPathExtension("lock"))
             }
         }
     }

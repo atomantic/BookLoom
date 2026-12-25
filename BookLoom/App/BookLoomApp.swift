@@ -240,6 +240,8 @@ struct BookLoomApp: App {
             } else {
                 SettingsView()
                     .environment(memberIdentity)
+                    .environment(activeClubStore)
+                    .environment(goodreadsInbox)
                     .preferredColorScheme(AppAppearance.resolved(from: appAppearanceRaw).preferredColorScheme)
                     .modelContainer(sharedModelContainer)
             }

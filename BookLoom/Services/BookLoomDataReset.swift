@@ -1,6 +1,18 @@
 import Foundation
 import SwiftData
+import UserNotifications
 import os
+
+enum DataResetError: LocalizedError {
+    case cloudKitDeferred(underlying: Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .cloudKitDeferred(let underlying):
+            return underlying.localizedDescription
+        }
+    }
+}
 
 @MainActor
 protocol DataResetStore {
@@ -40,6 +52,8 @@ extension MemberIdentity: ResetMemberIdentity {}
 struct DataResetSideEffects {
     var cleanupCloudKit: @MainActor ([ClubCleanupTarget], String) async throws -> Void
     var purgeCaches: @MainActor () async -> Void
+    var clearImportInbox: @MainActor () -> Void
+    var clearNotifications: @MainActor () -> Void
     var clearDefaults: @MainActor () -> Void
 
     static var production: DataResetSideEffects {
@@ -52,6 +66,24 @@ struct DataResetSideEffects {
             purgeCaches: {
                 await BookCoverCache.shared.purgeAll()
                 await BookMetadataCache.shared.purgeAll()
+                AccelerandoBookService.purgeCache()
+                URLCache.shared.removeAllCachedResponses()
+                if let cookies = HTTPCookieStorage.shared.cookies {
+                    for cookie in cookies {
+                        HTTPCookieStorage.shared.deleteCookie(cookie)
+                    }
+                }
+            },
+            clearImportInbox: {
+                SharedImportInbox.clear(defaults: SharedImportInbox.defaults)
+                if SharedImportInbox.defaults !== UserDefaults.standard {
+                    SharedImportInbox.clear(defaults: .standard)
+                }
+            },
+            clearNotifications: {
+                let center = UNUserNotificationCenter.current()
+                center.removeAllPendingNotificationRequests()
+                center.removeAllDeliveredNotifications()
             },
             clearDefaults: { BookLoomDataReset.clearOwnedDefaults() }
         )
@@ -64,7 +96,7 @@ struct DataResetSideEffects {
 @MainActor
 enum BookLoomDataReset {
     private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "DataReset")
-    private static let pendingCleanupKey = "net.shadowpuppet.BookLoom.pendingResetCloudKitCleanup"
+    static let pendingCleanupKey = "net.shadowpuppet.BookLoom.pendingResetCloudKitCleanup"
 
     struct PendingCleanup: Codable {
         let targets: [ClubCleanupTarget]
@@ -83,11 +115,19 @@ enum BookLoomDataReset {
     /// UserDefaults keys this app owns. Listed explicitly rather than
     /// prefix-matched so we never accidentally clear unrelated apps' values
     /// (UserDefaults.standard is a shared suite on macOS).
+    /// Deliberately excludes `pendingCleanupKey` so deferred CloudKit retry
+    /// state survives local cleanup.
     private static let ownedDefaultsKeys: [String] = [
         "net.shadowpuppet.BookLoom.appearance",
         "net.shadowpuppet.BookLoom.replayWelcome",
         "net.shadowpuppet.BookLoom.memberName",
         "net.shadowpuppet.BookLoom.memberID",
+        "net.shadowpuppet.PlotLoom.appearance",
+        "net.shadowpuppet.PlotLoom.replayWelcome",
+        "net.shadowpuppet.PlotLoom.memberName",
+        "net.shadowpuppet.PlotLoom.memberID",
+        "net.shadowpuppet.BookLoom.activeClubZoneName",
+        RapidReaderProgressStore.storageKey,
         "net.shadowpuppet.BookLoom.notifications.proposals",
         "net.shadowpuppet.BookLoom.notifications.selection",
         "net.shadowpuppet.BookLoom.notifications.discussion",
@@ -150,18 +190,29 @@ enum BookLoomDataReset {
             throw error
         }
 
-        // The save above is the commit point. External cleanup and identity
-        // replacement happen only after durable deletion succeeds.
+        // The save above is the commit point. Mark the CloudKit cleanup as
+        // committed, then complete all local erasure before CloudKit can fail
+        // (e.g. offline). `pendingCleanupKey` is excluded from `clearOwnedDefaults`
+        // so next-launch retry still finishes remote cleanup if CloudKit throws.
         if persistCleanupRecovery, !cleanupTargets.isEmpty {
             savePendingCleanup(PendingCleanup(targets: cleanupTargets, memberID: memberID, isCommitted: true))
         }
-        try await sideEffects.cleanupCloudKit(cleanupTargets, memberID)
-        if persistCleanupRecovery { clearPendingCleanup() }
+
         await sideEffects.purgeCaches()
+        sideEffects.clearImportInbox()
+        sideEffects.clearNotifications()
         sideEffects.clearDefaults()
 
         memberIdentity.name = ""
         memberIdentity.memberID = UUID().uuidString
+
+        do {
+            try await sideEffects.cleanupCloudKit(cleanupTargets, memberID)
+            if persistCleanupRecovery { clearPendingCleanup() }
+        } catch {
+            logger.error("Local data deleted; iCloud cleanup deferred: \(error.localizedDescription, privacy: .public)")
+            throw DataResetError.cloudKitDeferred(underlying: error)
+        }
 
         logger.info("Reset complete — \(clubs.count) club(s) and \(libraryBooks.count) library book(s) removed")
     }
@@ -202,10 +253,9 @@ enum BookLoomDataReset {
         UserDefaults.standard.removeObject(forKey: pendingCleanupKey)
     }
 
-    static func clearOwnedDefaults() {
+    static func clearOwnedDefaults(defaults: UserDefaults = .standard) {
         // Drop every UserDefaults key we own (including the per-zone club
         // mutation logs, which use known prefixes).
-        let defaults = UserDefaults.standard
         for key in ownedDefaultsKeys {
             defaults.removeObject(forKey: key)
         }

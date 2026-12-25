@@ -424,8 +424,123 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
         XCTAssertEqual(identity.name, "")
         XCTAssertNotEqual(identity.memberID, "old-id")
-        XCTAssertEqual(effects.callCount, 3)
+        XCTAssertEqual(effects.callCount, 5)
+        XCTAssertEqual(
+            effects.events,
+            ["purgeCaches", "clearImportInbox", "clearNotifications", "clearDefaults", "cleanupCloudKit"]
+        )
         XCTAssertEqual(effects.cleanupTargets.map(\.zoneName), ["BookClub-Reset"])
+    }
+
+    func test_clearOwnedDefaultsRemovesLegacyActiveClubAndRapidReaderKeysWhilePreservingPendingCleanup() throws {
+        let suiteName = "BookLoomDataResetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let keysToClear = [
+            "net.shadowpuppet.PlotLoom.appearance",
+            "net.shadowpuppet.PlotLoom.replayWelcome",
+            "net.shadowpuppet.PlotLoom.memberName",
+            "net.shadowpuppet.PlotLoom.memberID",
+            "net.shadowpuppet.BookLoom.activeClubZoneName",
+            RapidReaderProgressStore.storageKey
+        ]
+        for key in keysToClear {
+            defaults.set("value-\(key)", forKey: key)
+        }
+        let pendingData = Data("pending-cleanup".utf8)
+        defaults.set(pendingData, forKey: BookLoomDataReset.pendingCleanupKey)
+        defaults.set("keep-me", forKey: "unrelated.other.app.key")
+
+        BookLoomDataReset.clearOwnedDefaults(defaults: defaults)
+
+        for key in keysToClear {
+            XCTAssertNil(defaults.object(forKey: key), "Expected \(key) to be cleared")
+        }
+        XCTAssertEqual(defaults.data(forKey: BookLoomDataReset.pendingCleanupKey), pendingData)
+        XCTAssertEqual(defaults.string(forKey: "unrelated.other.app.key"), "keep-me")
+    }
+
+    func test_cloudKitFailureAfterSaveStillCompletesLocalErasureAndRetainsPendingCleanup() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Offline Delete")
+        club.cloudZoneName = "BookClub-Offline"
+        context.insert(club)
+        context.insert(LibraryBook(title: "Offline root"))
+        try context.save()
+
+        let previousPending = UserDefaults.standard.data(forKey: BookLoomDataReset.pendingCleanupKey)
+        UserDefaults.standard.removeObject(forKey: BookLoomDataReset.pendingCleanupKey)
+        defer {
+            if let previousPending {
+                UserDefaults.standard.set(previousPending, forKey: BookLoomDataReset.pendingCleanupKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: BookLoomDataReset.pendingCleanupKey)
+            }
+        }
+
+        let identity = StubIdentity(name: "Reader", memberID: "old-id")
+        let effects = ResetEffectsRecorder(cloudKitError: TestFailure.expected)
+
+        do {
+            try await BookLoomDataReset.resetAllData(
+                store: ModelContextDataResetStore(context: context),
+                memberIdentity: identity,
+                sideEffects: effects.sideEffects,
+                persistCleanupRecovery: true
+            )
+            XCTFail("Expected cloudKitDeferred error")
+        } catch DataResetError.cloudKitDeferred(let underlying) {
+            XCTAssertEqual(underlying as? TestFailure, .expected)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
+        XCTAssertEqual(identity.name, "")
+        XCTAssertNotEqual(identity.memberID, "old-id")
+        XCTAssertEqual(
+            effects.events,
+            ["purgeCaches", "clearImportInbox", "clearNotifications", "clearDefaults", "cleanupCloudKit"]
+        )
+        XCTAssertEqual(effects.cleanupTargets.map(\.zoneName), ["BookClub-Offline"])
+
+        let persistedData = try XCTUnwrap(UserDefaults.standard.data(forKey: BookLoomDataReset.pendingCleanupKey))
+        let persisted = try JSONDecoder().decode(BookLoomDataReset.PendingCleanup.self, from: persistedData)
+        XCTAssertTrue(persisted.isCommitted)
+        XCTAssertEqual(persisted.memberID, "old-id")
+        XCTAssertEqual(persisted.targets.map(\.zoneName), ["BookClub-Offline"])
+    }
+
+    func test_accelerandoPurgeCacheAndSharedImportInboxClearRemoveFilesAndLock() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BookLoomResetArtifacts-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cacheFile = tempDir.appendingPathComponent("accelerando.html")
+        try Data("cached".utf8).write(to: cacheFile)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
+        AccelerandoBookService.purgeCache(cacheURL: cacheFile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+
+        let suiteName = "BookLoomResetInbox.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let queueFile = tempDir.appendingPathComponent(SharedImportInbox.queueFileName)
+        let lockFile = queueFile.appendingPathExtension("lock")
+        let url = try XCTUnwrap(URL(string: "https://www.goodreads.com/book/show/12345"))
+
+        SharedImportInbox.enqueue(url, defaults: defaults, fileURL: queueFile)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: queueFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lockFile.path))
+
+        SharedImportInbox.clear(defaults: defaults, fileURL: queueFile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queueFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lockFile.path))
+        XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults, fileURL: queueFile), 0)
     }
 
     private func makeContainer() throws -> ModelContainer {
@@ -658,16 +773,40 @@ private final class StubResetStore: DataResetStore {
 @MainActor
 private final class ResetEffectsRecorder {
     private(set) var callCount = 0
+    private(set) var events: [String] = []
     private(set) var cleanupTargets: [ClubCleanupTarget] = []
+    private let cloudKitError: Error?
+
+    init(cloudKitError: Error? = nil) {
+        self.cloudKitError = cloudKitError
+    }
 
     var sideEffects: DataResetSideEffects {
         DataResetSideEffects(
             cleanupCloudKit: { [weak self] targets, _ in
                 self?.cleanupTargets = targets
+                self?.events.append("cleanupCloudKit")
+                self?.callCount += 1
+                if let error = self?.cloudKitError {
+                    throw error
+                }
+            },
+            purgeCaches: { [weak self] in
+                self?.events.append("purgeCaches")
                 self?.callCount += 1
             },
-            purgeCaches: { [weak self] in self?.callCount += 1 },
-            clearDefaults: { [weak self] in self?.callCount += 1 }
+            clearImportInbox: { [weak self] in
+                self?.events.append("clearImportInbox")
+                self?.callCount += 1
+            },
+            clearNotifications: { [weak self] in
+                self?.events.append("clearNotifications")
+                self?.callCount += 1
+            },
+            clearDefaults: { [weak self] in
+                self?.events.append("clearDefaults")
+                self?.callCount += 1
+            }
         )
     }
 }

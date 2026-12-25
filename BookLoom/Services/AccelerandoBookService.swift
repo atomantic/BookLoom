@@ -197,6 +197,11 @@ struct AccelerandoBookService {
         return decoded
     }
 
+    static func purgeCache(cacheURL: URL? = nil) {
+        let target = cacheURL ?? defaultCacheURL().deletingLastPathComponent()
+        try? FileManager.default.removeItem(at: target)
+    }
+
     private static func defaultCacheURL() -> URL {
         let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
