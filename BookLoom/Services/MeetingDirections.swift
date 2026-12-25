@@ -6,7 +6,7 @@ enum MeetingDirections {
         guard !destination.isEmpty else { return nil }
 
         var components = URLComponents()
-        components.scheme = "http"
+        components.scheme = "https"
         components.host = "maps.apple.com"
         components.queryItems = [
             URLQueryItem(name: "daddr", value: destination),

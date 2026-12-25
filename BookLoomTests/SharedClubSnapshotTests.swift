@@ -603,6 +603,76 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(club.removedMemberIDs, ["member-kim"])
     }
 
+    func test_ownerMergePrunesRetiredAdminIDsAndIgnoresTheirNameProposal() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-RetiredAdmin"
+        club.shareIsActive = true
+        club.creatorMemberID = "member-alex"
+        club.adminMemberIDs = ["member-departed", "member-lena"]
+        context.insert(club)
+        try context.save()
+
+        let owner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: .init(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-RetiredAdmin",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-departed", "member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 1_000)
+            )
+        )
+        let departedProposal = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_000),
+            authorMemberID: "member-departed",
+            authorName: "Departed",
+            nameProposal: .init(
+                name: "Hijacked Name",
+                updatedAt: Date(timeIntervalSince1970: 5_500),
+                proposerMemberID: "member-departed"
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner, departedProposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            retiredAdminMemberIDs: ["member-departed"]
+        )
+
+        XCTAssertEqual(club.adminMemberIDs, ["member-lena"])
+        XCTAssertFalse(club.isAdmin(memberID: "member-departed"))
+        XCTAssertEqual(club.name, "Sunday Pages", "A retired admin's rename proposal must not be adopted")
+    }
+
+    func test_participantMergeCannotPruneOwnerAdminList() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.ownerUserRecordName = "cloud-owner"
+        club.shareIsActive = true
+        club.adminMemberIDs = ["member-lena"]
+        context.insert(club)
+        try context.save()
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [],
+            into: club,
+            context: context,
+            localMemberID: "member-sam",
+            retiredAdminMemberIDs: ["member-lena"]
+        )
+
+        XCTAssertEqual(club.adminMemberIDs, ["member-lena"])
+    }
+
     func test_adminNameProposalAdoptedWhenNewerThanOwnerMeta() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")

@@ -59,6 +59,10 @@ struct MemberSnapshotAuthorizationResult: Equatable, Sendable {
     /// same CloudKit identity has explicitly rejoined the share. Empty on
     /// participant devices so only the share owner can reactivate membership.
     let reactivatedMemberIDs: Set<String>
+    /// Owner-authorized admin designations whose bound CloudKit identity is
+    /// no longer an accepted share participant. Empty on participant devices
+    /// so only the share owner prunes and republishes `adminMemberIDs`.
+    let retiredAdminMemberIDs: Set<String>
     /// Authenticated members whose records are temporarily absent from this
     /// query result. The merge may import verified records that are present,
     /// but must preserve locally cached contributions from these authors until
@@ -125,6 +129,7 @@ enum MemberSnapshotAuthorization {
                 snapshots: [],
                 bindings: isShareOwner ? existingBindings : [:],
                 reactivatedMemberIDs: [],
+                retiredAdminMemberIDs: [],
                 missingMemberIDs: [],
                 rejectedRecordNames: snapshots.map(\.provenance.recordName),
                 bindingsChanged: false,
@@ -158,23 +163,42 @@ enum MemberSnapshotAuthorization {
         }
 
         let creatorMemberID = ownerMeta.creatorMemberID?.trimmedOrNil ?? ownerMemberID
-        let authorizedAdmins = Set(ownerMeta.adminMemberIDs ?? []).union([creatorMemberID])
+        let ownerAdminMemberIDs = Set((ownerMeta.adminMemberIDs ?? []).filter { !$0.isEmpty })
         let removedMemberIDs = Set(ownerMeta.removedMemberIDs ?? [])
+        let isLegacyBindingMigration = ownerMeta.memberIdentityBindings == nil
 
         // A participant who voluntarily left (or was removed directly in the
         // system sharing UI) no longer has authority in this share. Retire that
-        // identity's active bindings. Deliberate in-app removals retain their
-        // tombstone bindings, however, so a future accepted invitation can be
-        // proven to belong to the same CloudKit identity and so every device ID
-        // for that removed person remains suppressed in the meantime.
+        // identity's active bindings and record any admin designations tied to
+        // those departed identities so the owner prunes and republishes them.
+        // Deliberate in-app removals retain their tombstone bindings, however,
+        // so a future accepted invitation can be proven to belong to the same
+        // CloudKit identity and so every device ID for that removed person
+        // remains suppressed in the meantime.
         // The owner binding remains anchored to the provenance-verified share
         // owner even if CloudKit omits the owner from the participant array.
-        bindings = bindings.filter { memberID, userRecordName in
-            removedMemberIDs.contains(memberID)
+        var retiredBindingMemberIDs = Set<String>()
+        var departedAdminMemberIDs = Set<String>()
+        var retainedBindings: [String: String] = [:]
+        retainedBindings.reserveCapacity(bindings.count)
+        for (memberID, userRecordName) in bindings {
+            let isRetained = removedMemberIDs.contains(memberID)
                 || memberID == ownerMemberID
                 || userRecordName == ownerUserRecordName
                 || approvedParticipantUserRecordNames.contains(userRecordName)
+            if isRetained {
+                retainedBindings[memberID] = userRecordName
+            } else {
+                retiredBindingMemberIDs.insert(memberID)
+                if ownerAdminMemberIDs.contains(memberID), memberID != creatorMemberID {
+                    departedAdminMemberIDs.insert(memberID)
+                }
+            }
         }
+        bindings = retainedBindings
+        let authorizedAdmins = ownerAdminMemberIDs
+            .subtracting(departedAdminMemberIDs)
+            .union([creatorMemberID])
 
         // Records left behind by users who are no longer share participants are
         // inert legacy data. Ignoring them lets public-share migration and the
@@ -205,6 +229,12 @@ enum MemberSnapshotAuthorization {
                       approvedParticipantUserRecordNames.contains(creator),
                       envelope.snapshot.clubMeta == nil else { continue }
 
+                // Non-owner participants may never claim the club creator's
+                // member ID or a member ID whose binding was just retired for a
+                // departed participant.
+                guard memberID != creatorMemberID,
+                      !retiredBindingMemberIDs.contains(memberID) else { continue }
+
                 let matchingTombstones = removedMemberIDs.filter { bindings[$0] == creator }
                 let isLegacyRemovedID = removedMemberIDs.contains(memberID) && bindings[memberID] == nil
                 if (!matchingTombstones.isEmpty || isLegacyRemovedID),
@@ -219,8 +249,12 @@ enum MemberSnapshotAuthorization {
 
                 if let boundCreator = bindings[memberID] {
                     guard boundCreator == creator else { continue }
-                } else if removedMemberIDs.contains(memberID) {
-                    bindings[memberID] = creator
+                } else if !isLegacyBindingMigration, ownerAdminMemberIDs.contains(memberID) {
+                    // On schema v5+ shares (where ownerMeta already publishes
+                    // identity bindings), an unbound admin ID cannot be claimed
+                    // by a non-owner participant. Only legacy v1-v4 migration
+                    // may enroll an unbound admin ID for an approved participant.
+                    continue
                 } else {
                     bindings[memberID] = creator
                 }
@@ -286,6 +320,7 @@ enum MemberSnapshotAuthorization {
             snapshots: accepted,
             bindings: bindings,
             reactivatedMemberIDs: reactivatedMemberIDs,
+            retiredAdminMemberIDs: isShareOwner ? departedAdminMemberIDs : [],
             missingMemberIDs: missingMemberIDs,
             rejectedRecordNames: rejected,
             bindingsChanged: bindings != existingBindings,

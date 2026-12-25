@@ -330,11 +330,11 @@ enum ShareAcceptance {
             )
             try context.save()
             importedInitialSync = true
-            logger.info("✅ Accepted share — imported '\(joined.name, privacy: .public)' from \(authorization.snapshots.count) authenticated member snapshot(s)")
+            logger.info("✅ Accepted share — imported '\(joined.name, privacy: .private)' from \(authorization.snapshots.count) authenticated member snapshot(s)")
         } else {
             try context.save()
             importedInitialSync = false
-            logger.info("✅ Accepted share — joined '\(info.title, privacy: .public)' (zone \(info.zoneName, privacy: .public)); waiting for the first authenticated sync")
+            logger.info("✅ Accepted share — joined '\(info.title, privacy: .private)' (zone \(info.zoneName, privacy: .public)); waiting for the first authenticated sync")
         }
 
         // Publish the joining member's empty snapshot so the owner gets

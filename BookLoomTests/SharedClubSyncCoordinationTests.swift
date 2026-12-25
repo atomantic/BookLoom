@@ -359,6 +359,143 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse((publishedMeta.adminMemberIDs ?? []).contains("member-sam-phone"))
     }
 
+    func test_refreshIfNeeded_prunesDepartedAdminAndRepublishesCleanMetadata() async throws {
+        let context = try makeContext()
+        let club = makeActiveSharedClub(name: "Sunday Pages")
+        club.creatorMemberID = "member-owner"
+        club.adminMemberIDs = ["member-departed-phone", "member-departed-mac", "member-active-admin"]
+        club.memberIdentityBindings = [
+            "member-owner": "cloud-owner",
+            "member-departed-phone": "cloud-departed",
+            "member-departed-mac": "cloud-departed",
+            "member-active-admin": "cloud-active-admin"
+        ]
+        club.clubMetaUpdatedAt = Date(timeIntervalSince1970: 2_000)
+        context.insert(club)
+        try context.save()
+
+        let remoteOwner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: .init(
+                name: "Sunday Pages",
+                createdAt: club.createdAt,
+                cloudZoneName: club.cloudZoneName,
+                shareParticipantCount: 3,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: ["member-departed-phone", "member-departed-mac", "member-active-admin"],
+                removedMemberIDs: [],
+                memberIdentityBindings: [
+                    .init(memberID: "member-owner", cloudKitUserRecordName: "cloud-owner"),
+                    .init(memberID: "member-departed-phone", cloudKitUserRecordName: "cloud-departed"),
+                    .init(memberID: "member-departed-mac", cloudKitUserRecordName: "cloud-departed"),
+                    .init(memberID: "member-active-admin", cloudKitUserRecordName: "cloud-active-admin")
+                ],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 3_000),
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 3_000)
+            )
+        )
+        let activeAdmin = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_100),
+            authorMemberID: "member-active-admin",
+            authorName: "Active Admin"
+        )
+        let service = CapturingAuthorizedBatchSnapshotService(
+            batch: MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner", "cloud-active-admin"],
+                snapshots: [
+                    envelope(remoteOwner, creator: "cloud-owner"),
+                    envelope(activeAdmin, creator: "cloud-active-admin")
+                ]
+            )
+        )
+
+        await SharedClubSync.refreshIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-owner",
+            localMemberName: "Owner",
+            service: service,
+            isEnabled: true
+        )
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+
+        XCTAssertEqual(club.adminMemberIDs, ["member-active-admin"])
+        XCTAssertEqual(
+            club.memberIdentityBindings,
+            ["member-owner": "cloud-owner", "member-active-admin": "cloud-active-admin"]
+        )
+        XCTAssertGreaterThan(club.clubMetaUpdatedAt, Date(timeIntervalSince1970: 3_000))
+        let publishedMeta = try XCTUnwrap(service.publishedSnapshots.last?.clubMeta)
+        XCTAssertEqual(Set(publishedMeta.adminMemberIDs ?? []), ["member-active-admin"])
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: (publishedMeta.memberIdentityBindings ?? []).map {
+                ($0.memberID, $0.cloudKitUserRecordName)
+            }),
+            ["member-owner": "cloud-owner", "member-active-admin": "cloud-active-admin"]
+        )
+    }
+
+    func test_refreshIfNeeded_republishesPrunedAdminEvenWhenLocalBindingsAlreadyRetired() async throws {
+        let context = try makeContext()
+        let club = makeActiveSharedClub(name: "Sunday Pages")
+        club.creatorMemberID = "member-owner"
+        club.adminMemberIDs = ["member-departed"]
+        // Local bindings already omit the departed admin, so `bindingsChanged`
+        // is false; `retiredAdminMemberIDs` alone must still trigger a publish.
+        club.memberIdentityBindings = ["member-owner": "cloud-owner"]
+        club.clubMetaUpdatedAt = Date(timeIntervalSince1970: 2_000)
+        context.insert(club)
+        try context.save()
+
+        let remoteOwner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: .init(
+                name: "Sunday Pages",
+                createdAt: club.createdAt,
+                cloudZoneName: club.cloudZoneName,
+                shareParticipantCount: 2,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: ["member-departed"],
+                removedMemberIDs: [],
+                memberIdentityBindings: [
+                    .init(memberID: "member-owner", cloudKitUserRecordName: "cloud-owner"),
+                    .init(memberID: "member-departed", cloudKitUserRecordName: "cloud-departed")
+                ],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 3_000),
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 3_000)
+            )
+        )
+        let service = CapturingAuthorizedBatchSnapshotService(
+            batch: MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner"],
+                snapshots: [envelope(remoteOwner, creator: "cloud-owner")]
+            )
+        )
+
+        await SharedClubSync.refreshIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-owner",
+            localMemberName: "Owner",
+            service: service,
+            isEnabled: true
+        )
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+
+        XCTAssertTrue(club.adminMemberIDs.isEmpty)
+        XCTAssertGreaterThan(club.clubMetaUpdatedAt, Date(timeIntervalSince1970: 3_000))
+        let publishedMeta = try XCTUnwrap(service.publishedSnapshots.last?.clubMeta)
+        XCTAssertTrue((publishedMeta.adminMemberIDs ?? []).isEmpty)
+    }
+
     // MARK: - saveAndPublish synchronous half
 
     /// `saveAndPublish` clears persisted cover bytes and persists before it

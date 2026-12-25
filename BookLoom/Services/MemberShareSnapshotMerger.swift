@@ -13,6 +13,7 @@ extension MemberShareSnapshotStore {
         context: ModelContext,
         localMemberID: String,
         reactivatedMemberIDs: Set<String> = [],
+        retiredAdminMemberIDs: Set<String> = [],
         preservingMemberIDs: Set<String> = [],
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
@@ -60,6 +61,16 @@ extension MemberShareSnapshotStore {
             var nextRemoved = club.removedMemberIDs
             nextRemoved.subtract(reactivatedMemberIDs)
             club.removedMemberIDs = nextRemoved
+        }
+
+        // Only owner-side authorization can prune admin designations for
+        // participants who left the share. Apply this after remote ClubMeta so
+        // the owner's previous snapshot cannot immediately restore the departed
+        // admin before the pruned metadata is republished.
+        if club.isShareOwner, !retiredAdminMemberIDs.isEmpty {
+            var nextAdmins = club.adminMemberIDs
+            nextAdmins.subtract(retiredAdminMemberIDs)
+            club.adminMemberIDs = nextAdmins
         }
 
         let validProposers = club.adminMemberIDs.union(

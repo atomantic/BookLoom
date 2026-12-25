@@ -10,6 +10,25 @@ final class BookMetadataServiceTests: XCTestCase {
         MockURLProtocol.requestHeaders = [:]
     }
 
+    func test_defaultURLSession_disablesCookiesAndDiskURLCache() {
+        let metadataConfig = BookMetadataService().urlSession.configuration
+        XCTAssertFalse(metadataConfig.httpShouldSetCookies)
+        XCTAssertEqual(metadataConfig.httpCookieAcceptPolicy, .never)
+        XCTAssertNil(metadataConfig.httpCookieStorage)
+        XCTAssertNil(metadataConfig.urlCache)
+        XCTAssertEqual(metadataConfig.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertTrue(BookMetadataService().urlSession === URLSession.bookLoomEphemeral)
+        XCTAssertFalse(BookMetadataService().urlSession === URLSession.shared)
+
+        let accelerandoService = AccelerandoBookService()
+        XCTAssertTrue(accelerandoService.urlSession === URLSession.bookLoomEphemeral)
+        XCTAssertFalse(accelerandoService.urlSession.configuration.httpShouldSetCookies)
+        XCTAssertEqual(accelerandoService.urlSession.configuration.httpCookieAcceptPolicy, .never)
+        XCTAssertNil(accelerandoService.urlSession.configuration.httpCookieStorage)
+        XCTAssertNil(accelerandoService.urlSession.configuration.urlCache)
+        XCTAssertEqual(accelerandoService.urlSession.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+    }
+
     func test_searchReturnsRankedOpenLibraryMetadataWithDescriptionAndCover() async throws {
         MockURLProtocol.responses = [
             "https://openlibrary.org/search.json?title=Hyperion&author=Dan%20Simmons&fields=key,title,author_name,first_publish_year,cover_i,isbn&limit=8": """

@@ -4,6 +4,8 @@ import SwiftData
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
+    @Environment(ActiveClubStore.self) private var activeClubStore
+    @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
     @AppStorage(AppAppearance.storageKey) private var appAppearanceRaw = AppAppearance.system.rawValue
     @AppStorage(WelcomeReplay.storageKey) private var replayWelcome = false
     @AppStorage(BookLoomNotificationPreferences.proposalKey) private var proposalNotifications = true
@@ -14,6 +16,7 @@ struct SettingsView: View {
     @State private var nameSaved: Bool = false
     @State private var showingResetConfirmation: Bool = false
     @State private var isResetting: Bool = false
+    @State private var resetAlertTitle: String = "Couldn't delete all data"
     @State private var resetErrorMessage: String?
 
     var body: some View {
@@ -86,7 +89,7 @@ struct SettingsView: View {
         } message: {
             Text("Removes every club, proposal, rating, note, meeting, and poll on this device. Owned clubs are deleted from iCloud; clubs you joined are left. This can't be undone.")
         }
-        .alert("Couldn't delete all data", isPresented: Binding(
+        .alert(resetAlertTitle, isPresented: Binding(
             get: { resetErrorMessage != nil },
             set: { if !$0 { resetErrorMessage = nil } }
         )) {
@@ -129,10 +132,29 @@ struct SettingsView: View {
         isResetting = true
         Task { @MainActor in
             do {
-                try await BookLoomDataReset.resetAllData(context: context, memberIdentity: memberIdentity)
-                draftName = ""
-                replayWelcome = true
+                try await BookLoomDataReset.resetAllData(
+                    context: context,
+                    memberIdentity: memberIdentity,
+                    onLocalErasureComplete: {
+                        activeClubStore.clearActiveClub()
+                        goodreadsInbox.refresh()
+                        draftName = ""
+                        replayWelcome = true
+                    }
+                )
+            } catch DataResetError.cloudKitDeferred(let underlying, let localCleanupError) {
+                if let localCleanupError {
+                    resetAlertTitle = "Cleanup incomplete"
+                    resetErrorMessage = "Your clubs and settings were deleted, but some local cache files could not be removed. iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(localCleanupError.localizedDescription)\n\(underlying.localizedDescription)"
+                } else {
+                    resetAlertTitle = "Local data deleted"
+                    resetErrorMessage = "Local data was deleted; iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(underlying.localizedDescription)"
+                }
+            } catch DataResetError.localCleanupIncomplete(let underlying) {
+                resetAlertTitle = "Local cleanup incomplete"
+                resetErrorMessage = "Your clubs and settings were deleted, but some local cache files could not be removed.\n\n\(underlying.localizedDescription)"
             } catch {
+                resetAlertTitle = "Couldn't delete all data"
                 resetErrorMessage = "BookLoom couldn't finish deleting your saved data. Nothing else will be cleared until the local database can be saved. Try again, then restart the app if the problem continues.\n\n\(error.localizedDescription)"
             }
             isResetting = false

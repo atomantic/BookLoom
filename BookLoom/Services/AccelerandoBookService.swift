@@ -29,7 +29,7 @@ struct AccelerandoBookService {
     let urlSession: URLSession
     let cacheURL: URL
 
-    init(urlSession: URLSession = .shared, cacheURL: URL? = nil) {
+    init(urlSession: URLSession = .bookLoomEphemeral, cacheURL: URL? = nil) {
         self.urlSession = urlSession
         self.cacheURL = cacheURL ?? Self.defaultCacheURL()
     }
@@ -195,6 +195,15 @@ struct AccelerandoBookService {
             decoded.replaceSubrange(entityRange, with: String(scalar))
         }
         return decoded
+    }
+
+    static func purgeCache(cacheURL: URL? = nil) throws {
+        let target = cacheURL ?? defaultCacheURL().deletingLastPathComponent()
+        do {
+            try FileManager.default.removeItem(at: target)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        }
     }
 
     private static func defaultCacheURL() -> URL {

@@ -37,7 +37,7 @@ final class ShareViewController: UIViewController {
 
         SharedImportInbox.enqueue(url)
         let pending = SharedImportInbox.pendingCount()
-        shareLogger.info("📥 Share: queued Goodreads URL \(url.absoluteString, privacy: .public) (\(pending, privacy: .public) pending)")
+        shareLogger.info("📥 Share: queued Goodreads URL \(url.absoluteString, privacy: .private) (\(pending, privacy: .public) pending)")
 
         let detail = SharedImportInbox.shareConfirmationMessage(pendingCount: pending)
         await present(
