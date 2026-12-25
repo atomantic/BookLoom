@@ -150,6 +150,7 @@ enum SelectionPollCoordinator {
         do {
             try (save ?? { try context.save() })()
         } catch {
+            context.rollback()
             poll.statusUpdatedAt = previousUpdatedAt
             poll.statusUpdatedByMemberID = previousUpdatedBy
             PollOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
@@ -262,8 +263,8 @@ enum BookSubmissionDetailsEditor {
         deletedAt: Date = .now,
         save: (() throws -> Void)? = nil
     ) throws -> Bool {
+        guard let staged = GoodreadsImportInbox.stageSubmissionForShelf(submission) else { return false }
         let selectionID = submission.selectionID
-        guard inbox.moveSubmissionToShelf(submission, context: context) else { return false }
         let previousEntry = club.submissionDeletionLog.first {
             $0.submissionSelectionID == selectionID && $0.actorMemberID == actorMemberID
         }
@@ -273,10 +274,12 @@ enum BookSubmissionDetailsEditor {
             actorMemberID: actorMemberID
         )
         club.recordSubmissionDeletion(entry)
+        context.delete(submission)
         CoverDataCleanup.clearPersistedCoverData(in: club)
         do {
             try (save ?? { try context.save() })()
         } catch {
+            context.rollback()
             SubmissionDeletionStore.pruneEntries(forZone: club.cloudZoneName) {
                 $0.submissionSelectionID == entry.submissionSelectionID && $0.actorMemberID == entry.actorMemberID
             }
@@ -285,6 +288,7 @@ enum BookSubmissionDetailsEditor {
             }
             throw error
         }
+        inbox.commitStagedShelfImport(staged)
         SharedClubSync.publishIfNeeded(
             club,
             context: context,
@@ -385,6 +389,7 @@ enum ClubMeetingEditor {
         do {
             try (save ?? { try context.save() })()
         } catch {
+            context.rollback()
             meeting.detailsUpdatedAt = previousDetailsAt
             meeting.detailsUpdatedByMemberID = previousDetailsBy
             MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
@@ -423,6 +428,7 @@ enum ClubMeetingEditor {
         do {
             try (save ?? { try context.save() })()
         } catch {
+            context.rollback()
             meeting.completionUpdatedAt = previousCompletionAt
             meeting.completionUpdatedByMemberID = previousCompletionBy
             MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {

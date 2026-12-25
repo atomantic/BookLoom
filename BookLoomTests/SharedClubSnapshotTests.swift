@@ -2032,12 +2032,10 @@ final class SharedClubSnapshotTests: XCTestCase {
         let club = try makeJoinedClub(zone: zone, in: context)
 
         let poll = SelectionPoll(title: "Next Book")
-        poll.status = .closed
-        poll.winnerSubmissionID = "sel-a"
         context.insert(poll)
         club.addSelectionPoll(poll)
 
-        let meeting = ClubMeeting(title: "Edited Meeting")
+        let meeting = ClubMeeting(title: "Original Meeting")
         context.insert(meeting)
         club.addMeeting(meeting)
 
@@ -2050,6 +2048,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         club.addSubmission(submission)
         try context.save()
 
+        poll.status = .closed
+        poll.winnerSubmissionID = "sel-a"
         XCTAssertThrowsError(
             try SelectionPollCoordinator.savePollClosure(
                 poll,
@@ -2062,7 +2062,9 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertTrue(club.pollOverrideLog.isEmpty)
         XCTAssertNil(poll.statusUpdatedAt)
+        XCTAssertEqual(poll.status, .open, "Failed save must roll back pending poll closure")
 
+        meeting.title = "Edited Meeting"
         XCTAssertThrowsError(
             try ClubMeetingEditor.saveDetailsEdit(
                 meeting,
@@ -2075,6 +2077,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertTrue(club.meetingOverrideLog.isEmpty)
         XCTAssertNil(meeting.detailsUpdatedAt)
+        XCTAssertEqual(meeting.title, "Original Meeting", "Failed save must roll back pending meeting edit")
 
         meeting.completedAt = .now
         XCTAssertThrowsError(
@@ -2089,6 +2092,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertTrue(club.meetingOverrideLog.isEmpty)
         XCTAssertNil(meeting.completionUpdatedAt)
+        XCTAssertNil(meeting.completedAt, "Failed save must roll back pending meeting completion")
 
         let suiteName = "SharedClubSnapshotTests.MoveRollback.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -2107,6 +2111,13 @@ final class SharedClubSnapshotTests: XCTestCase {
             )
         )
         XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+        XCTAssertTrue(inbox.pending.isEmpty, "Failed move must not enqueue into Imports")
+        try context.save()
+        XCTAssertEqual(
+            try context.fetch(FetchDescriptor<BookSubmission>()).count,
+            1,
+            "Subsequent context save after a failed move must preserve the club submission"
+        )
     }
 
     func test_equalRevisionWithMismatchedValuesDoesNotPruneLocalOverride() throws {

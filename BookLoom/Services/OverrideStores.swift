@@ -187,20 +187,32 @@ extension BookClub {
                 return true
             }
             guard let canonical = canonicalPolls[entry.pollID],
+                  Self.isValidPollState(
+                      statusRaw: canonical.statusRaw,
+                      winnerSubmissionID: canonical.winnerSubmissionID,
+                      candidateIDsRaw: canonical.candidateIDsRaw
+                  ),
                   let canonicalUpdatedAt = canonical.statusUpdatedAt,
                   canonicalUpdatedAt <= maxRevisionDate else {
                 return false
             }
+            // Only trust a cross-member actor claim on a canonical payload when
+            // the canonical values match this entry's values; otherwise order
+            // against the canonical payload's own creator identity.
+            let valuesMatch = canonical.statusRaw == entry.statusRaw
+                && canonical.winnerSubmissionID == entry.winnerSubmissionID
+            let claimedActor = canonical.statusUpdatedByMemberID
+            let effectiveCanonicalActor = (claimedActor == entry.actorMemberID && valuesMatch)
+                ? entry.actorMemberID
+                : canonical.createdByMemberID
             let canonicalRevision = OverrideRevision(
                 updatedAt: canonicalUpdatedAt,
-                actorMemberID: canonical.statusUpdatedByMemberID ?? canonical.createdByMemberID
+                actorMemberID: effectiveCanonicalActor
             )
             if canonicalRevision > entryRevision {
                 return true
             }
-            return canonicalRevision == entryRevision
-                && canonical.statusRaw == entry.statusRaw
-                && canonical.winnerSubmissionID == entry.winnerSubmissionID
+            return canonicalRevision == entryRevision && valuesMatch
         }
     }
 
@@ -229,15 +241,7 @@ extension BookClub {
                       canonicalDetailsAt <= maxRevisionDate else {
                     return false
                 }
-                let canonicalRevision = OverrideRevision(
-                    updatedAt: canonicalDetailsAt,
-                    actorMemberID: canonical.detailsUpdatedByMemberID ?? canonical.hostMemberID
-                )
-                if canonicalRevision > entryRevision {
-                    return true
-                }
-                return canonicalRevision == entryRevision
-                    && canonical.title == entry.title
+                let valuesMatch = canonical.title == entry.title
                     && Self.overrideDatesMatch(canonical.scheduledAt, entry.scheduledAt)
                     && canonical.hostName == entry.hostName
                     && canonical.location == entry.location
@@ -245,6 +249,18 @@ extension BookClub {
                         == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
                     && canonical.reminderOffsetsRaw == entry.reminderOffsetsRaw
                     && canonical.agenda == entry.agenda
+                let claimedActor = canonical.detailsUpdatedByMemberID
+                let effectiveCanonicalActor = (claimedActor == entry.actorMemberID && valuesMatch)
+                    ? entry.actorMemberID
+                    : canonical.hostMemberID
+                let canonicalRevision = OverrideRevision(
+                    updatedAt: canonicalDetailsAt,
+                    actorMemberID: effectiveCanonicalActor
+                )
+                if canonicalRevision > entryRevision {
+                    return true
+                }
+                return canonicalRevision == entryRevision && valuesMatch
             }()
 
             let completionConverged: Bool = {
@@ -262,18 +278,39 @@ extension BookClub {
                       canonicalCompletionAt <= maxRevisionDate else {
                     return false
                 }
+                let valuesMatch = Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
+                let claimedActor = canonical.completionUpdatedByMemberID
+                let effectiveCanonicalActor = (claimedActor == entry.actorMemberID && valuesMatch)
+                    ? entry.actorMemberID
+                    : canonical.hostMemberID
                 let canonicalRevision = OverrideRevision(
                     updatedAt: canonicalCompletionAt,
-                    actorMemberID: canonical.completionUpdatedByMemberID ?? canonical.hostMemberID
+                    actorMemberID: effectiveCanonicalActor
                 )
                 if canonicalRevision > entryRevision {
                     return true
                 }
-                return canonicalRevision == entryRevision
-                    && Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
+                return canonicalRevision == entryRevision && valuesMatch
             }()
 
             return detailsConverged && completionConverged
+        }
+    }
+
+    static func isValidPollState(
+        statusRaw: String,
+        winnerSubmissionID: String,
+        candidateIDsRaw: String
+    ) -> Bool {
+        guard let status = SelectionPollStatus(rawValue: statusRaw) else {
+            return false
+        }
+        switch status {
+        case .open:
+            return winnerSubmissionID.isEmpty
+        case .closed:
+            let candidates = Set(SelectionPoll.decodeIDs(candidateIDsRaw))
+            return !winnerSubmissionID.isEmpty && candidates.contains(winnerSubmissionID)
         }
     }
 
