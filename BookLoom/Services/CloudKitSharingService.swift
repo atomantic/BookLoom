@@ -729,14 +729,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         try await database.record(for: CKRecord.ID(recordName: Self.rootRecordName, zoneID: zoneID))
     }
 
-    private func fetchMemberSnapshots(zoneID: CKRecordZone.ID, in database: CKDatabase) async throws -> [MemberShareSnapshot] {
-        try await Self.fetchMemberSnapshots(
-            zoneID: zoneID,
-            query: queryFactory(database),
-            decode: decodeMemberSnapshot
-        )
-    }
-
     private func fetchMemberSnapshotBatch(
         zoneID: CKRecordZone.ID,
         in database: CKDatabase,
@@ -820,23 +812,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         return snapshots
     }
 
-    static func fetchMemberSnapshots(
-        zoneID: CKRecordZone.ID,
-        query: any MemberSnapshotQuerying,
-        decode: (CKRecord) throws -> MemberShareSnapshot
-    ) async throws -> [MemberShareSnapshot] {
-        var snapshots: [MemberShareSnapshot] = []
-        var page = try await query.firstPage(recordType: memberSnapshotRecordType, zoneID: zoneID)
-        while true {
-            for recordResult in page.records {
-                snapshots.append(try decode(recordResult.get()))
-            }
-            guard page.hasMore else { break }
-            page = try await query.nextPage()
-        }
-        return snapshots
-    }
-
     /// Owner-side bootstrap: write the owner's MemberShareSnapshot record
     /// immediately after creating the share so members joining for the first
     /// time have something to import.
@@ -847,6 +822,9 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         ownerName: String,
         parentRootID: CKRecord.ID
     ) async throws {
+        guard !ownerMemberID.isEmpty else {
+            throw SharingError.missingLocalMemberID
+        }
         let snapshot = MemberShareSnapshotStore.snapshot(
             from: club,
             context: context,
@@ -862,12 +840,12 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             record = CKRecord(recordType: Self.memberSnapshotRecordType, recordID: recordID)
         }
         // Tie the per-member record to the share root so it's covered by the
-        // CKShare permissions.
-        if let rootRecord = try? await privateDB.record(for: parentRootID) {
-            record.parent = CKRecord.Reference(record: rootRecord, action: .none)
-        }
+        // CKShare permissions. The caller already holds the root, so reference
+        // it by ID rather than re-fetching it (a swallowed fetch error here
+        // would save the snapshot outside the share).
+        record.parent = CKRecord.Reference(recordID: parentRootID, action: .none)
         try applyMemberSnapshot(snapshot, to: record)
-        try await saveRootRecord(record, in: privateDB)
+        try await saveMemberSnapshot(snapshot, record: record, in: privateDB)
     }
 
     /// Immediately after `container.accept`, the shared zone may not be
@@ -949,6 +927,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             try await saveRootRecord(record, in: database)
         } catch {
             guard let serverRecord = conflictServerRecord(from: error) else { throw error }
+            serverRecord.parent = record.parent
             try applyMemberSnapshot(snapshot, to: serverRecord)
             try await saveRootRecord(serverRecord, in: database)
         }
