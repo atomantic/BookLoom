@@ -533,16 +533,12 @@ enum SharedClubSync {
                 // per-device IDs belonging to one CloudKit participant.
                 club.memberIdentityBindings = authorization.bindings
             }
-            // Keep the authenticated remote snapshot for the local author in
-            // the input as well. The local snapshot comes last and therefore
-            // wins content upserts, while a newer remote owner metadata clock
-            // can still reconcile canonical admin/removal/name state first.
-            let merged = authorization.snapshots + [localSnapshot]
             try MemberShareSnapshotStore.merge(
-                snapshots: merged,
+                snapshots: authorization.snapshots,
                 into: club,
                 context: context,
                 localMemberID: localMemberID,
+                localSnapshot: localSnapshot,
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
                 retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
                 preservingMemberIDs: authorization.missingMemberIDs

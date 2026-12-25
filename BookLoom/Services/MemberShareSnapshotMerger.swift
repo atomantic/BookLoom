@@ -7,12 +7,15 @@ extension MemberShareSnapshotStore {
     /// — they may carry unpublished updates that haven't reached CloudKit yet.
     /// Contributions from `preservingMemberIDs` are likewise retained when a
     /// bound member's remote record is temporarily absent from a complete query.
+    /// `localSnapshot` is this device's current state. It is merged last but
+    /// never counts as acknowledgement of a pending override or deletion.
     static func merge(
         snapshots: [MemberShareSnapshot],
         into club: BookClub,
         context: ModelContext,
         localMemberID: String,
         now: Date = .now,
+        localSnapshot: MemberShareSnapshot? = nil,
         reactivatedMemberIDs: Set<String> = [],
         retiredAdminMemberIDs: Set<String> = [],
         preservingMemberIDs: Set<String> = [],
@@ -21,8 +24,14 @@ extension MemberShareSnapshotStore {
         },
         cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
     ) throws {
+        // The remote snapshot for the local author stays in the input too. The
+        // local one comes last and therefore wins content upserts, while a
+        // newer remote owner metadata clock can still reconcile canonical
+        // admin/removal/name state first.
+        let inputs = snapshots + [localSnapshot].compactMap { $0 }
+
         // 1. Apply club meta from the snapshot that carries it (the owner's).
-        if let metaSnapshot = snapshots
+        if let metaSnapshot = inputs
             .filter({ $0.clubMeta != nil })
             .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
            let meta = metaSnapshot.clubMeta {
@@ -81,7 +90,7 @@ extension MemberShareSnapshotStore {
         // Proposal dates are member-supplied. Ignore future ones (rather than
         // clamping, which would re-date them on every merge) before choosing
         // the latest, so they can neither win nor mask a valid proposal.
-        let latestProposal = snapshots.lazy
+        let latestProposal = inputs.lazy
             .compactMap(\.nameProposal)
             .filter { validProposers.contains($0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
             .max(by: { $0.updatedAt < $1.updatedAt })
@@ -99,9 +108,10 @@ extension MemberShareSnapshotStore {
         let preservedPersonKeys = Set(preservingMemberIDs.map(memberKey))
         let removedAuthors = club.removedMemberIDs
         let removedPersonKeys = Set(removedAuthors.map(memberKey))
-        let activeSnapshots = removedPersonKeys.isEmpty
-            ? snapshots
-            : snapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
+        let isActive: (MemberShareSnapshot) -> Bool = {
+            removedPersonKeys.isEmpty || !removedPersonKeys.contains(memberKey($0.authorMemberID))
+        }
+        let activeSnapshots = inputs.filter(isActive)
 
         // 2. Index existing local rows by stable ID for upsert.
         //
@@ -470,12 +480,10 @@ extension MemberShareSnapshotStore {
 
         // Once a status override has appeared in a remote snapshot, we no
         // longer need to keep echoing it from local cache.
-        let allOverrides = statusOverridesByID.values.flatMap { $0 }
-        club.pruneAcknowledgedStatusOverrides(merged: allOverrides)
-        let allDetailsOverrides = detailsOverridesByID.values.flatMap { $0 }
-        club.pruneAcknowledgedSubmissionDetailsOverrides(merged: allDetailsOverrides)
-        let allDeletions = deletionsByID.values.flatMap { $0 }
-        club.pruneAcknowledgedSubmissionDeletions(merged: allDeletions)
+        let remoteSnapshots = snapshots.filter(isActive)
+        club.pruneAcknowledgedStatusOverrides(merged: remoteSnapshots.flatMap(\.statusOverrides))
+        club.pruneAcknowledgedSubmissionDetailsOverrides(merged: remoteSnapshots.flatMap { $0.detailsOverrides ?? [] })
+        club.pruneAcknowledgedSubmissionDeletions(merged: remoteSnapshots.flatMap { $0.deletedSubmissions ?? [] })
 
         try context.save()
         // Completed rows are read after the save, which gives new ones a permanent ID.

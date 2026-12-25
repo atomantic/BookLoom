@@ -299,6 +299,272 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertNil(existing.ownerUserRecordName)
     }
 
+    func testReacceptingExistingClubKeepsUnpublishedChangesUntilRemoteEchoesThem() async throws {
+        let context = try makeContext()
+        let (club, edited) = try makeJoinedClub(in: context)
+        defer { clearPendingChanges(forZone: club.cloudZoneName) }
+        edited.title = "Local Title"
+        edited.statusRaw = BookSubmissionStatus.completed.rawValue
+        club.recordStatusOverride(StatusOverrideEntry(
+            submissionSelectionID: "edited",
+            statusRaw: BookSubmissionStatus.completed.rawValue,
+            pickedAt: nil,
+            completedAt: Date(timeIntervalSince1970: 6_000),
+            occurredAt: Date(timeIntervalSince1970: 6_000),
+            actorMemberID: "member-eve"
+        ))
+        club.recordSubmissionDetailsOverride(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: "edited",
+            title: "Local Title",
+            author: "",
+            isbn: "",
+            bookDescription: "",
+            publishedYear: nil,
+            coverURL: "",
+            externalProvider: "",
+            externalID: "",
+            updatedAt: Date(timeIntervalSince1970: 6_000),
+            actorMemberID: "member-eve"
+        ))
+        club.recordSubmissionDeletion(SubmissionDeletionEntry(
+            submissionSelectionID: "deleted",
+            deletedAt: Date(timeIntervalSince1970: 6_000),
+            actorMemberID: "member-eve"
+        ))
+        try context.save()
+        let staleOwner = ownerSnapshot(
+            submissions: [submissionPayload("edited"), submissionPayload("deleted")]
+        )
+
+        _ = try await ShareAcceptance.importAcceptedShare(
+            joinedInfo(zoneName: club.cloudZoneName, snapshots: [(staleOwner, "cloud-owner")]),
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve"
+        )
+
+        var submissions = try context.fetch(FetchDescriptor<BookSubmission>())
+        XCTAssertEqual(submissions.map(\.selectionID), ["edited"])
+        XCTAssertEqual(submissions.first?.title, "Local Title")
+        XCTAssertEqual(submissions.first?.statusRaw, BookSubmissionStatus.completed.rawValue)
+        XCTAssertEqual(club.statusOverrideLog.count, 1, "Unpublished changes must survive for the next publish")
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
+
+        let echoed = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-eve",
+            authorName: "Eve",
+            includeClubMeta: false
+        )
+        _ = try await ShareAcceptance.importAcceptedShare(
+            joinedInfo(
+                zoneName: club.cloudZoneName,
+                snapshots: [(staleOwner, "cloud-owner"), (echoed, "cloud-eve")]
+            ),
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve"
+        )
+
+        submissions = try context.fetch(FetchDescriptor<BookSubmission>())
+        XCTAssertEqual(submissions.map(\.selectionID), ["edited"])
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+        XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+    }
+
+    func testExcludedRemovedMemberSnapshotDoesNotAcknowledgePendingDeletion() throws {
+        let context = try makeContext()
+        let (club, _) = try makeJoinedClub(in: context)
+        defer { clearPendingChanges(forZone: club.cloudZoneName) }
+        club.removedMemberIDs = ["member-gone"]
+        let deletedAt = Date(timeIntervalSince1970: 6_000)
+        club.recordSubmissionDeletion(SubmissionDeletionEntry(
+            submissionSelectionID: "edited",
+            deletedAt: deletedAt,
+            actorMemberID: "member-eve"
+        ))
+        let excluded = MemberShareSnapshot(
+            capturedAt: deletedAt,
+            authorMemberID: "member-gone",
+            authorName: "Gone",
+            deletedSubmissions: [.init(submissionSelectionID: "edited", deletedAt: deletedAt, actorMemberID: "member-eve")]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [excluded],
+            into: club,
+            context: context,
+            localMemberID: "member-eve"
+        )
+
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
+    }
+
+    func testReacceptWaitsForPendingPublish() async throws {
+        let context = try makeContext()
+        let (club, _) = try makeJoinedClub(in: context)
+        let service = GatedPublishService()
+        defer { service.gate.continuation.finish() }
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: service,
+            isEnabled: true
+        )
+        let info = joinedInfo(zoneName: club.cloudZoneName, snapshots: [], participantCount: 3)
+
+        var reacceptStarted = false
+        let reaccept = Task { @MainActor in
+            reacceptStarted = true
+            return try await ShareAcceptance.importAcceptedShare(
+                info,
+                context: context,
+                localMemberID: "member-eve",
+                localMemberName: "Eve"
+            )
+        }
+        for _ in 0..<200 where !reacceptStarted {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Everything here shares the main actor, so a started re-accept has
+        // already run up to its first suspension.
+        XCTAssertTrue(reacceptStarted)
+        XCTAssertEqual(club.shareParticipantCount, 2, "Re-accept must not mutate during a publish")
+
+        service.gate.continuation.finish()
+        _ = try await reaccept.value
+        XCTAssertEqual(club.shareParticipantCount, 3)
+    }
+
+    func testRestorationSkipsOnlyZonesWithAnActiveLocalJoinedClub() {
+        func club(zone: String, owner: String?, active: Bool = true) -> BookClub {
+            let club = BookClub(name: zone)
+            club.cloudZoneName = zone
+            club.ownerUserRecordName = owner
+            club.shareIsActive = active
+            return club
+        }
+        let keys = CloudKitSharingService.restorationSkipKeys(for: [
+            club(zone: "BookClub-Joined", owner: "cloud-owner"),
+            club(zone: "BookClub-Inactive", owner: "cloud-owner", active: false),
+            club(zone: "BookClub-Owned", owner: nil),
+            club(zone: "BookClub-Legacy", owner: "")
+        ])
+        func restores(_ zone: String, owner: String = "cloud-owner") -> Bool {
+            CloudKitSharingService.shouldRestore(
+                CKRecordZone.ID(zoneName: zone, ownerName: owner),
+                skippingZoneKeys: keys
+            )
+        }
+
+        XCTAssertFalse(restores("BookClub-Joined"))
+        XCTAssertTrue(restores("BookClub-Joined", owner: "other-owner"))
+        XCTAssertTrue(restores("BookClub-Inactive"))
+        XCTAssertTrue(restores("BookClub-Owned"))
+        XCTAssertTrue(restores("BookClub-Legacy"))
+        XCTAssertTrue(restores("BookClub-Missing"))
+        XCTAssertFalse(restores("Unrelated-Zone"))
+    }
+
+    /// A joined club holding one book submitted by the owner.
+    private func makeJoinedClub(in context: ModelContext) throws -> (BookClub, BookSubmission) {
+        let club = BookClub(name: "Joined Club")
+        club.ownerUserRecordName = "cloud-owner"
+        club.shareIsActive = true
+        club.shareParticipantCount = 2
+        context.insert(club)
+        let edited = BookSubmission(title: "Remote Title", coverURL: "")
+        edited.selectionID = "edited"
+        edited.submittedByMemberID = "member-owner"
+        context.insert(edited)
+        club.addSubmission(edited)
+        try context.save()
+        return (club, edited)
+    }
+
+    private func submissionPayload(_ selectionID: String) -> MemberShareSnapshot.SubmissionPayload {
+        MemberShareSnapshot.SubmissionPayload(
+            selectionID: selectionID,
+            title: "Remote Title",
+            author: "",
+            isbn: "",
+            submittedBy: "Owner",
+            submittedByMemberID: "member-owner",
+            submittedAt: Date(timeIntervalSince1970: 1_000),
+            initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+            initialPickedAt: nil,
+            initialCompletedAt: nil,
+            bookDescription: "",
+            publishedYear: nil,
+            coverURL: "",
+            externalProvider: "",
+            externalID: ""
+        )
+    }
+
+    private func ownerSnapshot(submissions: [MemberShareSnapshot.SubmissionPayload]) -> MemberShareSnapshot {
+        MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: .init(
+                name: "Joined Club",
+                createdAt: Date(timeIntervalSince1970: 500),
+                cloudZoneName: "",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: [],
+                removedMemberIDs: [],
+                memberIdentityBindings: [
+                    .init(memberID: "member-owner", cloudKitUserRecordName: "cloud-owner"),
+                    .init(memberID: "member-eve", cloudKitUserRecordName: "cloud-eve")
+                ],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 5_000),
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 5_000)
+            ),
+            submissions: submissions
+        )
+    }
+
+    private func joinedInfo(
+        zoneName: String,
+        snapshots: [(MemberShareSnapshot, String)],
+        participantCount: Int = 2
+    ) -> AcceptedShareInfo {
+        AcceptedShareInfo(
+            zoneName: zoneName,
+            ownerUserRecordName: "cloud-owner",
+            title: "Joined Club",
+            participantCount: participantCount,
+            memberSnapshotBatch: MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner", "cloud-eve"],
+                snapshots: snapshots.map { snapshot, creator in
+                    ProvenancedMemberSnapshot(
+                        snapshot: snapshot,
+                        provenance: MemberSnapshotProvenance(
+                            recordName: "MemberSnapshot-\(snapshot.authorMemberID)",
+                            creatorUserRecordName: creator,
+                            lastModifiedUserRecordName: creator
+                        )
+                    )
+                }
+            )
+        )
+    }
+
+    private func clearPendingChanges(forZone zone: String) {
+        StatusOverrideStore.clear(forZone: zone)
+        SubmissionDetailsOverrideStore.clear(forZone: zone)
+        SubmissionDeletionStore.clear(forZone: zone)
+    }
+
     func testNativeSharingStateTracksSaveAndStopCallbacks() throws {
         let context = try makeContext()
         let club = BookClub(name: "Callback Club")
@@ -381,4 +647,24 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         )
         return ModelContext(container)
     }
+}
+
+@MainActor
+private final class GatedPublishService: MemberSnapshotSyncing {
+    /// Publishes block until the stream finishes, including ones that start later.
+    let gate = AsyncStream<Void>.makeStream()
+
+    func publishMemberSnapshot(
+        _ snapshot: MemberShareSnapshot,
+        target: MemberSnapshotSyncTarget,
+        localMemberID: String
+    ) async throws {
+        for await _ in gate.stream {}
+    }
+
+    func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
+        MemberSnapshotBatch(ownerUserRecordName: "cloud-owner", approvedParticipantUserRecordNames: [], snapshots: [])
+    }
+
+    func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 2 }
 }
