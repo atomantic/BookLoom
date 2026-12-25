@@ -407,6 +407,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         let context = try makeContext()
         let (club, _) = try makeJoinedClub(in: context)
         let service = GatedPublishService()
+        defer { service.gate.continuation.finish() }
         SharedClubSync.publishIfNeeded(
             club,
             context: context,
@@ -427,7 +428,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
                 localMemberName: "Eve"
             )
         }
-        for _ in 0..<200 where service.release == nil || !reacceptStarted {
+        for _ in 0..<200 where !reacceptStarted {
             try await Task.sleep(for: .milliseconds(5))
         }
         // Everything here shares the main actor, so a started re-accept has
@@ -435,8 +436,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertTrue(reacceptStarted)
         XCTAssertEqual(club.shareParticipantCount, 2, "Re-accept must not mutate during a publish")
 
-        let release = try XCTUnwrap(service.release)
-        release.resume()
+        service.gate.continuation.finish()
         _ = try await reaccept.value
         XCTAssertEqual(club.shareParticipantCount, 3)
     }
@@ -651,14 +651,15 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
 @MainActor
 private final class GatedPublishService: MemberSnapshotSyncing {
-    private(set) var release: CheckedContinuation<Void, Never>?
+    /// Publishes block until the stream finishes, including ones that start later.
+    let gate = AsyncStream<Void>.makeStream()
 
     func publishMemberSnapshot(
         _ snapshot: MemberShareSnapshot,
         target: MemberSnapshotSyncTarget,
         localMemberID: String
     ) async throws {
-        await withCheckedContinuation { release = $0 }
+        for await _ in gate.stream {}
     }
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
