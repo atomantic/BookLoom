@@ -93,6 +93,11 @@ struct ScheduleMeetingView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         #endif
+                    if meetingURLIsInvalid {
+                        Text("Video links must start with https:// and include a host, with no username or password.")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 Section("Reminders") {
@@ -133,8 +138,13 @@ struct ScheduleMeetingView: View {
         }
     }
 
+    private var meetingURLIsInvalid: Bool {
+        guard let trimmedURL = meetingURL.trimmedOrNil else { return false }
+        return ClubMeeting.validatedMeetingURL(from: trimmedURL) == nil
+    }
+
     private var saveDisabled: Bool {
-        meeting == nil && scheduledAt <= .now
+        (meeting == nil && scheduledAt <= .now) || meetingURLIsInvalid
     }
 
     private func loadDraftIfNeeded() {
@@ -276,10 +286,12 @@ struct MeetingDetailView: View {
                             Label("Directions in Maps", systemImage: "map.fill")
                         }
                     }
-                    if let url = meeting.meetingURL.trimmedOrNil.flatMap(URL.init(string:)) {
+                    if let url = ClubMeeting.validatedMeetingURL(from: meeting.meetingURL) {
                         Link(destination: url) {
                             Label("Open meeting link", systemImage: "video.fill")
                         }
+                        Text("Opens \(url.host ?? "")")
+                            .font(.caption)
                     }
                     if let book = meeting.bookSubmission {
                         Label(book.displayTitle, systemImage: "book.closed.fill")

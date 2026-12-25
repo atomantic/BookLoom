@@ -141,14 +141,14 @@ final class BookMetadataServiceTests: XCTestCase {
         let html = """
         <html><head>
         <meta property="og:title" content="Babel: An Arcane History"/>
-        <meta property="og:image" content="https://example.com/og-cover.jpg"/>
+        <meta property="og:image" content="https://m.media-amazon.com/og-cover.jpg"/>
         <meta name="description" content="Falls into a tale of language and empire."/>
         <script type="application/ld+json">
         {
           "@context":"https://schema.org",
           "@type":"Book",
           "name":"Babel: Or the Necessity of Violence",
-          "image":"https://example.com/cover.jpg",
+          "image":"https://m.media-amazon.com/cover.jpg",
           "isbn":"0063021420",
           "datePublished":"2022-08-23",
           "author":[{"@type":"Person","name":"R.F. Kuang"}],
@@ -170,7 +170,7 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertEqual(candidate?.authors, ["R.F. Kuang"])
         XCTAssertEqual(candidate?.isbn, "0063021420")
         XCTAssertEqual(candidate?.publishedYear, 2022)
-        XCTAssertEqual(candidate?.coverURL?.absoluteString, "https://example.com/cover.jpg")
+        XCTAssertEqual(candidate?.coverURL?.absoluteString, "https://m.media-amazon.com/cover.jpg")
         XCTAssertEqual(candidate?.description, "An incandescent novel about translation, power, and revolution.")
     }
 
@@ -178,7 +178,7 @@ final class BookMetadataServiceTests: XCTestCase {
         let html = """
         <html><head>
         <meta property="og:title" content="Some Book Title"/>
-        <meta property="og:image" content="https://example.com/cover.jpg"/>
+        <meta property="og:image" content="https://m.media-amazon.com/cover.jpg"/>
         <meta property="og:description" content="A great read."/>
         <meta property="books:isbn" content="9781234567890"/>
         </head><body></body></html>
@@ -191,7 +191,7 @@ final class BookMetadataServiceTests: XCTestCase {
         )
 
         XCTAssertEqual(candidate?.title, "Some Book Title")
-        XCTAssertEqual(candidate?.coverURL?.absoluteString, "https://example.com/cover.jpg")
+        XCTAssertEqual(candidate?.coverURL?.absoluteString, "https://m.media-amazon.com/cover.jpg")
         XCTAssertEqual(candidate?.isbn, "9781234567890")
         XCTAssertEqual(candidate?.description, "A great read.")
     }
@@ -228,7 +228,7 @@ final class BookMetadataServiceTests: XCTestCase {
           "@context":"https://schema.org",
           "@type":"Book",
           "name":"Imported Book",
-          "image":"https://example.com/cover.jpg",
+          "image":"https://m.media-amazon.com/cover.jpg",
           "isbn":"9780000000001",
           "author":[{"@type":"Person","name":"Author One"}]
         }
@@ -248,7 +248,7 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertEqual(candidate.title, "Imported Book")
         XCTAssertEqual(candidate.authors, ["Author One"])
         XCTAssertEqual(candidate.isbn, "9780000000001")
-        XCTAssertEqual(candidate.coverURL?.absoluteString, "https://example.com/cover.jpg")
+        XCTAssertEqual(candidate.coverURL?.absoluteString, "https://m.media-amazon.com/cover.jpg")
         XCTAssertEqual(candidate.provider, .goodreads)
     }
 

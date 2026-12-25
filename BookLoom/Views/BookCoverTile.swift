@@ -18,7 +18,7 @@ struct BookCoverTile: View {
         ZStack(alignment: .bottomLeading) {
             coverArt
 
-            if cachedCoverData == nil && coverURL == nil {
+            if cachedCoverImage == nil {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(initials)
                         .font(.system(size: width > 80 ? 26 : 18, weight: .bold, design: .serif))
@@ -62,17 +62,6 @@ struct BookCoverTile: View {
             cachedCoverImage
                 .resizable()
                 .scaledToFill()
-        } else if let coverURL {
-            AsyncImage(url: coverURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                default:
-                    placeholder
-                }
-            }
         } else {
             placeholder
         }
@@ -209,21 +198,6 @@ struct BookCoverZoomView: View {
                 width: coverWidth,
                 height: coverHeight
             )
-        } else if let coverURL {
-            AsyncImage(url: coverURL) { phase in
-                switch phase {
-                case .success(let image):
-                    coverFrame(
-                        image
-                            .resizable()
-                            .scaledToFit(),
-                        width: coverWidth,
-                        height: coverHeight
-                    )
-                default:
-                    placeholderCover(width: coverWidth, height: coverHeight)
-                }
-            }
         } else {
             placeholderCover(width: coverWidth, height: coverHeight)
         }

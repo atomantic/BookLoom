@@ -86,6 +86,24 @@ final class ClubMeeting {
 
     var isCompleted: Bool { completedAt != nil }
 
+    /// Returns a URL only for a plain `https://` link with a host and no userinfo.
+    /// Meeting links arrive from other club members' snapshots, so anything else
+    /// (smb:, file:, custom app schemes, tel:, embedded credentials) must not be opened.
+    static func validatedMeetingURL(from raw: String) -> URL? {
+        guard let trimmed = raw.trimmedOrNil,
+              let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil
+        else { return nil }
+        return components.url
+    }
+
+    /// The trimmed link when it passes `validatedMeetingURL`, otherwise an empty string.
+    static func sanitizedMeetingURLString(_ raw: String) -> String {
+        validatedMeetingURL(from: raw) == nil ? "" : raw.trimmed
+    }
+
     var displayTitle: String {
         title.trimmedOrNil ?? bookSubmission?.displayTitle ?? "Book Club Meeting"
     }

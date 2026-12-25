@@ -353,7 +353,9 @@ enum MemberSnapshotAuthorization {
         }
     }
 
-    private static func normalizeCurrentUserAlias(
+    /// Also used by the CloudKit layer, which compares record creators against
+    /// share identities before any payload is decoded.
+    static func normalizeCurrentUserAlias(
         _ recordName: String,
         currentUserRecordName: String?
     ) -> String {

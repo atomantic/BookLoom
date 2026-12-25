@@ -374,8 +374,14 @@ struct BookMetadataSearchControls: View {
                 .minimumScaleFactor(0.82)
                 .frame(maxWidth: fillsAvailableWidth ? .infinity : nil)
         }
-        .disabled(title.trimmed.isEmpty)
+        .disabled(!Self.canSearch(title: title, isbn: isbn))
         .buttonStyle(BookLoomSecondaryButtonStyle(tint: tint))
+    }
+
+    /// Metadata search runs by title, or by ISBN alone when the title is blank
+    /// (`BookMetadataSearchView.search()`).
+    static func canSearch(title: String, isbn: String) -> Bool {
+        !title.trimmed.isEmpty || !isbn.trimmed.isEmpty
     }
 
     private var selection: BookMetadataSelection {

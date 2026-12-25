@@ -528,10 +528,7 @@ enum SharedClubSync {
                 || !authorization.retiredAdminMemberIDs.isEmpty
             if membershipMetadataChanged {
                 if club.isShareOwner {
-                    let now = Date.now
-                    club.clubMetaUpdatedAt = now > club.clubMetaUpdatedAt
-                        ? now
-                        : club.clubMetaUpdatedAt.addingTimeInterval(0.001)
+                    club.advanceClubMetaUpdatedAt()
                 }
             }
             if let acceptedCount = try? await service.fetchAcceptedParticipantCount(target: target),
@@ -776,7 +773,7 @@ enum ClubAdminService {
             try await sideEffects.revokeMember(club, relatedMemberIDs)
         }
         club.removeMembers(memberIDs: relatedMemberIDs)
-        club.clubMetaUpdatedAt = .now
+        club.advanceClubMetaUpdatedAt()
         try SharedClubSync.saveAndPublish(
             context: context,
             club: club,
@@ -809,7 +806,7 @@ enum ClubAdminService {
         for relatedMemberID in club.relatedMemberIDs(to: memberID) {
             club.setAdmin(isAdmin, memberID: relatedMemberID)
         }
-        club.clubMetaUpdatedAt = .now
+        club.advanceClubMetaUpdatedAt()
         try SharedClubSync.saveAndPublish(
             context: context,
             club: club,
@@ -831,8 +828,8 @@ enum ClubAdminService {
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
         club.name = trimmed
-        club.nameUpdatedAt = .now
-        if club.isOwner { club.clubMetaUpdatedAt = club.nameUpdatedAt }
+        club.advanceNameUpdatedAt()
+        if club.isOwner { club.advanceClubMetaUpdatedAt() }
         try SharedClubSync.saveAndPublish(
             context: context,
             club: club,
@@ -852,7 +849,7 @@ enum ClubAdminService {
               !localMemberID.isEmpty
         else { return }
         club.creatorMemberID = localMemberID
-        club.clubMetaUpdatedAt = .now
+        club.advanceClubMetaUpdatedAt()
         do {
             try context.save()
         } catch {

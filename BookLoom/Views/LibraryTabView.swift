@@ -18,6 +18,7 @@ struct LibraryTabView: View {
     @State private var mutationError: LibraryMutationError?
 
     private var books: [LibraryBook] { pagination?.books ?? [] }
+    private var counts: LibraryShelfCounts { pagination?.counts ?? LibraryShelfCounts() }
     private var canLoadMore: Bool { pagination?.canLoadMore ?? true }
     private var hasLoadedOnce: Bool { pagination?.hasLoadedOnce ?? false }
 
@@ -25,10 +26,10 @@ struct LibraryTabView: View {
         List {
             Section {
                 MobileLibrarySummary(
-                    ownedCount: books.filter(\.countsAsOwned).count,
-                    readCount: books.filter(\.isRead).count,
-                    wishlistCount: books.filter(\.isWishlist).count,
-                    loanedCount: books.filter(\.isOnLoan).count,
+                    ownedCount: counts.owned,
+                    readCount: counts.read,
+                    wishlistCount: counts.wishlist,
+                    loanedCount: counts.loaned,
                     importCount: goodreadsInbox.pending.count
                 )
                 .bookLoomListRow(top: 6, bottom: 8)
@@ -67,7 +68,7 @@ struct LibraryTabView: View {
             }
 
             Section {
-                if hasLoadedOnce && visibleBooks.isEmpty {
+                if hasLoadedOnce && books.isEmpty {
                     InlineEmptyState(
                         systemImage: emptyStateSystemImage,
                         title: emptyStateTitle,
@@ -75,7 +76,7 @@ struct LibraryTabView: View {
                     )
                     .bookLoomListRow()
                 } else {
-                    ForEach(visibleBooks) { book in
+                    ForEach(books) { book in
                         Button {
                             selectedBook = book
                         } label: {
@@ -104,7 +105,7 @@ struct LibraryTabView: View {
                     }
                 }
             } header: {
-                SectionTitle(title: shelfSectionTitle, detail: "\(visibleBooks.count)")
+                SectionTitle(title: shelfSectionTitle, detail: pagination?.matchingCount.map(String.init) ?? "–")
             }
         }
         .bookLoomListStyle()
@@ -135,22 +136,28 @@ struct LibraryTabView: View {
         .sheet(isPresented: $showingNewBook) {
             AddBookComposerView(mode: addBookComposerMode) { draft, action in
                 try saveNewBook(draft, action: action)
-                resetAndLoad()
+                refreshBooks()
             }
         }
         .refreshable {
             refreshShelf()
-            resetAndLoad()
+            refreshBooks()
         }
         .task {
             if pagination == nil {
                 pagination = LibraryPaginationStore(context: context)
             }
             refreshShelf()
-            resetAndLoad()
+            // Also runs on return from a detail view or another tab, where
+            // books may have changed.
+            applyShelfQuery()
+            refreshBooks()
         }
-        .onChange(of: searchText) { _, _ in resetAndLoad() }
-        .onChange(of: filter) { _, _ in resetAndLoad() }
+        .onChange(of: searchText) { _, _ in applyShelfQuery() }
+        .onChange(of: filter) { _, _ in applyShelfQuery() }
+        // An import can be saved here or by a sheet presented over this view.
+        // Observing IDs catches a removal coalesced with a new arrival.
+        .onChange(of: goodreadsInbox.pending.map(\.id)) { _, _ in refreshBooks() }
         .confirmationDialog(
             pendingDeleteBook.map { "Delete \($0.displayTitle)?" } ?? "Delete book?",
             isPresented: .presence(of: $pendingDeleteBook),
@@ -181,24 +188,6 @@ struct LibraryTabView: View {
                 }
             }
         )
-    }
-
-    private var visibleBooks: [LibraryBook] {
-        let query = searchText.trimmed
-        return books.filter { book in
-            switch filter {
-            case .all: break
-            case .owned: guard book.countsAsOwned else { return false }
-            case .wishlist: guard book.isWishlist else { return false }
-            case .loaned: guard book.isOnLoan else { return false }
-            }
-
-            guard !query.isEmpty else { return true }
-            return book.displayTitle.localizedCaseInsensitiveContains(query)
-                || book.displayAuthor.localizedCaseInsensitiveContains(query)
-                || book.isbn.localizedCaseInsensitiveContains(query)
-                || book.shelfLocation.localizedCaseInsensitiveContains(query)
-        }
     }
 
     private var activeClub: BookClub? {
@@ -248,15 +237,16 @@ struct LibraryTabView: View {
         }
     }
 
-    private func resetAndLoad() {
-        pagination?.reset()
+    private func applyShelfQuery() {
+        pagination?.apply(LibraryShelfQuery(filter: filter, searchText: searchText))
     }
 
-    /// Loads the next page when `book` is the last book in the filtered list.
-    /// The guard compares against `visibleBooks` (the searched/filtered subset),
-    /// which is view state the pagination store does not own.
+    private func refreshBooks() {
+        pagination?.refresh()
+    }
+
     private func loadMoreIfNeeded(after book: LibraryBook) {
-        guard visibleBooks.last?.persistentModelID == book.persistentModelID else { return }
+        guard books.last?.persistentModelID == book.persistentModelID else { return }
         pagination?.loadMore()
     }
 
@@ -266,14 +256,12 @@ struct LibraryTabView: View {
     }
 
     private func savePendingImportToShelf(_ item: SharedImportInbox.PendingImport) {
-        if books.contains(where: { $0.matchesPendingImport(item) }) {
-            goodreadsInbox.remove(item.url)
-            return
-        }
         do {
-            _ = try LibraryMutationService.savePendingImport(item, context: context)
+            if try LibraryMutationService.existingBook(matching: item, context: context) == nil {
+                _ = try LibraryMutationService.savePendingImport(item, context: context)
+            }
+            // The inbox change refreshes the shelf.
             goodreadsInbox.remove(item.url)
-            resetAndLoad()
         } catch {
             presentMutationError(error)
         }
@@ -292,14 +280,10 @@ struct LibraryTabView: View {
         }
         do {
             try LibraryMutationService.delete([book], context: context)
-            let shouldBackfill = pagination?.remove(id: deletedID) ?? false
-            if shouldBackfill {
-                pagination?.loadMore()
-            }
         } catch {
             presentMutationError(error)
-            resetAndLoad()
         }
+        refreshBooks()
     }
 
     private func addToClub(_ book: LibraryBook) -> ShelfClubAddOutcome {
@@ -332,6 +316,7 @@ struct LibraryTabView: View {
             presentMutationError(error)
             return false
         }
+        refreshBooks()
     }
 
     private func presentMutationError(_ error: Error) {

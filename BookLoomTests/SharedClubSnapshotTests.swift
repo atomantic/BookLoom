@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import SwiftData
 import XCTest
@@ -24,6 +25,135 @@ final class SharedClubSnapshotTests: XCTestCase {
             defaults.removeObject(forKey: key)
         }
         super.tearDown()
+    }
+
+    // MARK: - Snapshot fetch and revocation by record creator
+
+    func test_fetchIgnoresMalformedSnapshotsFromNonParticipants() async throws {
+        let creators = [
+            "owner": "cloud-owner",
+            "sam": "cloud-sam",
+            "mine": CKCurrentUserDefaultName,
+            "removed": "cloud-removed"
+        ]
+        let query = StubSnapshotQuery(
+            first: MemberSnapshotQueryPage(records: [record("removed"), record("owner")], hasMore: true),
+            next: MemberSnapshotQueryPage(records: [record("sam"), record("mine")], hasMore: false)
+        )
+
+        let snapshots = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
+            zoneID: .default,
+            query: query,
+            ownerUserRecordName: "cloud-owner",
+            currentUserRecordName: "cloud-me",
+            approvedParticipantUserRecordNames: ["cloud-sam", "cloud-me"],
+            creatorUserRecordName: { creators[$0.recordID.recordName] },
+            decode: { record in
+                let name = record.recordID.recordName
+                if name == "removed" { throw SharingError.malformedMemberSnapshot(name) }
+                return MemberShareSnapshot(authorMemberID: name, authorName: "Reader")
+            }
+        )
+
+        XCTAssertEqual(snapshots.map(\.provenance.recordName), ["owner", "sam", "mine"])
+    }
+
+    func test_fetchFailsClosedOnMalformedSnapshotFromActiveOrUnknownCreator() async {
+        // The last case is a record whose creator metadata is missing.
+        for creator in ["cloud-owner", "cloud-sam", CKCurrentUserDefaultName, nil] {
+            do {
+                _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
+                    zoneID: .default,
+                    query: StubSnapshotQuery(
+                        first: MemberSnapshotQueryPage(records: [record("bad")], hasMore: false)
+                    ),
+                    ownerUserRecordName: "cloud-owner",
+                    currentUserRecordName: "cloud-me",
+                    approvedParticipantUserRecordNames: ["cloud-sam", "cloud-me"],
+                    creatorUserRecordName: { _ in creator },
+                    decode: { throw SharingError.malformedMemberSnapshot($0.recordID.recordName) }
+                )
+                XCTFail("Expected a malformed snapshot to abort the fetch for \(creator ?? "no creator")")
+            } catch {
+                guard case SharingError.malformedMemberSnapshot("bad") = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+            }
+        }
+    }
+
+    func test_revocationSelectsEveryRecordCreatedByRemovedUserAcrossPages() async throws {
+        let creators = [
+            "bound": "cloud-sam",
+            "extra": "cloud-sam",
+            "owner": CKCurrentUserDefaultName,
+            "other": "cloud-alex"
+        ]
+        let query = StubSnapshotQuery(
+            first: MemberSnapshotQueryPage(records: [record("bound"), record("owner")], hasMore: true),
+            next: MemberSnapshotQueryPage(records: [record("other"), record("extra")], hasMore: false)
+        )
+
+        let recordIDs = try await CloudKitSharingService.memberSnapshotRecordIDs(
+            createdBy: "cloud-sam",
+            currentUserRecordName: "cloud-owner",
+            zoneID: .default,
+            query: query,
+            creatorUserRecordName: { creators[$0.recordID.recordName] }
+        )
+        XCTAssertEqual(recordIDs.map(\.recordName), ["bound", "extra"])
+
+        let ownerRecordIDs = try await CloudKitSharingService.memberSnapshotRecordIDs(
+            createdBy: CKCurrentUserDefaultName,
+            currentUserRecordName: "cloud-owner",
+            zoneID: .default,
+            query: query,
+            creatorUserRecordName: { creators[$0.recordID.recordName] }
+        )
+        XCTAssertEqual(ownerRecordIDs, [], "The owner's records are never swept")
+    }
+
+    func test_revocationQueryPropagatesFailuresButAcceptsConfirmedRemoval() async throws {
+        let firstPage = MemberSnapshotQueryPage(records: [record("extra")], hasMore: true)
+        let failingQueries = [
+            StubSnapshotQuery(first: firstPage, firstError: CKError(.networkUnavailable)),
+            StubSnapshotQuery(first: firstPage, nextError: CKError(.networkUnavailable)),
+            StubSnapshotQuery(
+                first: MemberSnapshotQueryPage(
+                    records: [.failure(CKError(.serviceUnavailable))],
+                    hasMore: false
+                )
+            )
+        ]
+        for query in failingQueries {
+            do {
+                _ = try await CloudKitSharingService.memberSnapshotRecordIDs(
+                    createdBy: "cloud-sam",
+                    currentUserRecordName: "cloud-owner",
+                    zoneID: .default,
+                    query: query,
+                    creatorUserRecordName: { _ in "cloud-sam" }
+                )
+                XCTFail("Expected an incomplete query to throw")
+            } catch {
+                XCTAssertTrue(error is CKError)
+            }
+        }
+
+        let removedZone = try await CloudKitSharingService.memberSnapshotRecordIDs(
+            createdBy: "cloud-sam",
+            currentUserRecordName: "cloud-owner",
+            zoneID: .default,
+            query: StubSnapshotQuery(first: firstPage, firstError: CKError(.zoneNotFound))
+        )
+        XCTAssertEqual(removedZone, [])
+    }
+
+    private func record(_ name: String) -> Result<CKRecord, Error> {
+        .success(CKRecord(
+            recordType: CloudKitSharingService.memberSnapshotRecordType,
+            recordID: CKRecord.ID(recordName: name)
+        ))
     }
 
     func test_perAuthorSnapshotCapturesOnlyOwnContributions() throws {
@@ -722,6 +852,93 @@ final class SharedClubSnapshotTests: XCTestCase {
 
         XCTAssertEqual(club.name, "Sunday Mornings", "Admin's later rename proposal should override owner's stale name")
         XCTAssertEqual(club.nameUpdatedAt, Date(timeIntervalSince1970: 5_500))
+    }
+
+    func test_futureAdminNameProposalNeverOverridesLaterOwnerRename() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        context.insert(club)
+
+        for future in [Date.now.addingTimeInterval(10 * 365 * 86_400), .distantFuture] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: [lenaProposal("Hijacked", at: future)],
+                into: club,
+                context: context,
+                localMemberID: "member-alex"
+            )
+            XCTAssertEqual(club.name, "Sunday Pages")
+            XCTAssertLessThanOrEqual(club.nameUpdatedAt, Date.now)
+            XCTAssertLessThanOrEqual(club.clubMetaUpdatedAt, Date.now)
+        }
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            club,
+            to: "Owner's Choice",
+            context: context,
+            localMemberID: "member-alex",
+            localMemberName: "Alex"
+        ))
+        let renamedAt = club.nameUpdatedAt
+
+        for offset in [1.0, 3_600, 86_400] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: [lenaProposal("Hijacked", at: .distantFuture)],
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: renamedAt.addingTimeInterval(offset)
+            )
+            XCTAssertEqual(club.name, "Owner's Choice")
+            XCTAssertEqual(club.nameUpdatedAt, renamedAt)
+        }
+    }
+
+    func test_futureAdminNameProposalDoesNotMaskValidProposal() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        club.clubMetaUpdatedAt = Date(timeIntervalSince1970: 9_000)
+        context.insert(club)
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [
+                lenaProposal("Hijacked", at: .distantFuture),
+                lenaProposal("Sunday Mornings", at: Date(timeIntervalSince1970: 5_500))
+            ],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        XCTAssertEqual(club.nameUpdatedAt, Date(timeIntervalSince1970: 5_500))
+        XCTAssertGreaterThan(
+            club.clubMetaUpdatedAt,
+            Date(timeIntervalSince1970: 9_000),
+            "Applying a proposal on an owner device never moves the metadata clock backward"
+        )
+    }
+
+    private func makeClubWithAdminLena() -> BookClub {
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-Test"
+        club.creatorMemberID = "member-alex"
+        club.setAdmin(true, memberID: "member-lena")
+        club.shareIsActive = true
+        return club
+    }
+
+    private func lenaProposal(_ name: String, at date: Date) -> MemberShareSnapshot {
+        MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: name,
+                updatedAt: date,
+                proposerMemberID: "member-lena"
+            )
+        )
     }
 
     func test_nonAdminNameProposalIsIgnored() throws {
