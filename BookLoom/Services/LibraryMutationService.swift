@@ -13,10 +13,22 @@ struct LibraryMutationError: LocalizedError, Identifiable {
 
 private enum LibraryMutationFailure: LocalizedError {
     case clubUnavailable
+    case shelfMatchChanged
 
     var errorDescription: String? {
-        "This club is no longer available."
+        switch self {
+        case .clubUnavailable:
+            "This club is no longer available."
+        case .shelfMatchChanged:
+            "Your Shelf changed. Try saving again to check for a match."
+        }
     }
+}
+
+enum AddBookShelfChoice {
+    case addNew
+    case keep(PersistentIdentifier)
+    case update(PersistentIdentifier)
 }
 
 /// Owns the persistence boundary for Shelf mutations shared by the iOS and
@@ -342,55 +354,87 @@ enum LibraryMutationService {
         BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
     }
 
+    /// Provider identity takes precedence over ISBN. Title and author alone
+    /// cannot distinguish editions.
+    static func existingShelfBook(matching draft: AddBookDraft, context: ModelContext) throws -> LibraryBook? {
+        if let metadata = draft.selectedMetadata, let externalID = metadata.externalID.trimmedOrNil,
+           let match = try existingBook(
+               sourceURLString: "",
+               provider: metadata.provider.rawValue,
+               externalID: externalID,
+               context: context
+           ) {
+            return match
+        }
+        guard let suppliedISBN = draft.suppliedISBN,
+              let isbn = BookMetadataService.normalizedISBN(suppliedISBN) else { return nil }
+
+        let shelf = try books(#Predicate { !$0.isbn.isEmpty }, context: context)
+        return shelf.first { BookMetadataService.normalizedISBN($0.isbn) == isbn }
+    }
+
     static func addBook(
         from draft: AddBookDraft,
         action: AddBookComposerAction,
         activeClub: BookClub?,
         memberID: String,
         memberName: String,
-        context: ModelContext
+        context: ModelContext,
+        existingChoice: AddBookShelfChoice? = nil
     ) throws -> LibraryBook {
-        guard action != .libraryOnly, let activeClub else {
-            if let isolated = makeIsolatedContextIfSafe(from: context) {
-                let book = draft.makeLibraryBook()
-                isolated.insert(book)
-                try commit("save this book", context: isolated)
-                return (try? fetchModel(LibraryBook.self, id: book.persistentModelID, in: context)) ?? book
-            }
-            let book = draft.makeLibraryBook()
-            context.insert(book)
-            try commit("save this book", context: context)
-            return book
-        }
-
-        let status: BookSubmissionStatus = action == .clubCompleted ? .completed : .proposed
-        if let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: [activeClub]) {
-            let operation = "save this book and update the club"
-            guard let isolatedClub = try fetchModel(BookClub.self, id: activeClub.persistentModelID, in: isolated) else {
+        let club = action == .libraryOnly ? nil : activeClub
+        let operation = club == nil ? "save this book" : "save this book and update the club"
+        let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: club.map { [$0] } ?? [])
+        let saveContext = isolated ?? context
+        var destination = club
+        if let isolated, let club {
+            guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
                 throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
             }
-            let book = draft.makeLibraryBook()
-            isolated.insert(book)
-            let submission = draft.makeSubmission(memberID: memberID, memberName: memberName, status: status)
-            isolatedClub.addSubmission(submission)
-            isolated.insert(submission)
-            CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
-            try commit(operation, context: isolated)
-            SharedClubSync.publishIfNeeded(
-                isolatedClub,
-                context: isolated,
-                localMemberID: memberID,
-                localMemberName: memberName
-            )
-            return (try? fetchModel(LibraryBook.self, id: book.persistentModelID, in: context)) ?? book
+            destination = isolatedClub
         }
 
-        let book = draft.makeLibraryBook()
-        context.insert(book)
-        let submission = draft.makeSubmission(memberID: memberID, memberName: memberName, status: status)
-        activeClub.addSubmission(submission)
-        context.insert(submission)
-        try commitClub("save this book and update the club", club: activeClub, memberID: memberID, memberName: memberName, context: context)
+        let existing = try existingShelfBook(matching: draft, context: saveContext)
+        let book: LibraryBook
+        var previousCoverURL: String?
+
+        switch existingChoice {
+        case .keep(let id), .update(let id):
+            guard let existing, existing.persistentModelID == id else {
+                throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.shelfMatchChanged)
+            }
+            book = existing
+            if case .update = existingChoice {
+                previousCoverURL = book.coverURL
+                draft.applyEnteredFields(to: book)
+            }
+        case .addNew where existing != nil:
+            throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.shelfMatchChanged)
+        case .addNew, nil:
+            if let existing {
+                book = existing
+            } else {
+                book = draft.makeLibraryBook()
+                saveContext.insert(book)
+            }
+        }
+
+        if let destination {
+            let status: BookSubmissionStatus = action == .clubCompleted ? .completed : .proposed
+            let submission = draft.makeSubmission(memberID: memberID, memberName: memberName, status: status)
+            destination.addSubmission(submission)
+            saveContext.insert(submission)
+            try commitClub(operation, club: destination, memberID: memberID, memberName: memberName, context: saveContext)
+        } else {
+            try commit(operation, context: saveContext)
+        }
+
+        if let previousCoverURL, previousCoverURL != book.coverURL {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: saveContext)
+        }
+        if isolated != nil {
+            return (try? fetchModel(LibraryBook.self, id: book.persistentModelID, in: context)) ?? book
+        }
         return book
     }
 

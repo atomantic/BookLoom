@@ -134,8 +134,8 @@ struct LibraryTabView: View {
             }
         }
         .sheet(isPresented: $showingNewBook) {
-            AddBookComposerView(mode: addBookComposerMode) { draft, action in
-                try saveNewBook(draft, action: action)
+            AddBookComposerView(mode: addBookComposerMode) { draft, action, choice in
+                try saveNewBook(draft, action: action, choice: choice)
                 refreshBooks()
             }
         }
@@ -296,14 +296,19 @@ struct LibraryTabView: View {
         )
     }
 
-    private func saveNewBook(_ draft: AddBookDraft, action: AddBookComposerAction) throws {
+    private func saveNewBook(
+        _ draft: AddBookDraft,
+        action: AddBookComposerAction,
+        choice: AddBookShelfChoice
+    ) throws {
         _ = try LibraryMutationService.addBook(
             from: draft,
             action: action,
             activeClub: activeClub,
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
-            context: context
+            context: context,
+            existingChoice: choice
         )
     }
 

@@ -225,7 +225,7 @@ final class CurrencyTextCodecTests: XCTestCase {
         var draft = AddBookDraft()
         draft.priceText = "28.OO"
 
-        draft.applyLibraryFields(to: book, preservingExistingTracking: true)
+        draft.applyEnteredFields(to: book)
 
         XCTAssertEqual(book.purchasePriceCents, 2_800)
     }
