@@ -56,6 +56,8 @@ enum LibraryMutationService {
         BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
     }
 
+    /// The one save path for Add Book drafts, from the Shelf or a club. A draft
+    /// for a book already on the Shelf reuses that book without changing it.
     static func addBook(
         from draft: AddBookDraft,
         action: AddBookComposerAction,
@@ -64,8 +66,14 @@ enum LibraryMutationService {
         memberName: String,
         context: ModelContext
     ) throws -> LibraryBook {
-        let book = draft.makeLibraryBook()
-        context.insert(book)
+        let candidate = draft.makeLibraryBook()
+        let book: LibraryBook
+        if let existing = try existingShelfBook(sharingIdentityWith: candidate, context: context) {
+            book = existing
+        } else {
+            context.insert(candidate)
+            book = candidate
+        }
 
         guard action != .libraryOnly, let activeClub else {
             try commit("save this book", context: context)
@@ -78,6 +86,30 @@ enum LibraryMutationService {
         context.insert(submission)
         try commitClub("save this book and update the club", club: activeClub, memberID: memberID, memberName: memberName, context: context)
         return book
+    }
+
+    /// Searches the whole store by provider and external ID, then by ISBN
+    /// ignoring punctuation. Blank values never match, and neither does a title
+    /// and author alone.
+    private static func existingShelfBook(
+        sharingIdentityWith candidate: LibraryBook,
+        context: ModelContext
+    ) throws -> LibraryBook? {
+        let provider = candidate.externalProvider.trimmed
+        let externalID = candidate.externalID.trimmed
+        let hasExternalIdentity = !provider.isEmpty && !externalID.isEmpty
+        let isbn = BookMetadataService.normalizedISBN(candidate.isbn)
+        guard hasExternalIdentity || isbn != nil else { return nil }
+
+        let shelf = try context.fetch(
+            FetchDescriptor<LibraryBook>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        )
+        if hasExternalIdentity,
+           let match = shelf.first(where: { $0.externalProvider == provider && $0.externalID == externalID }) {
+            return match
+        }
+        guard let isbn else { return nil }
+        return shelf.first { BookMetadataService.normalizedISBN($0.isbn) == isbn }
     }
 
     static func addToClub(
