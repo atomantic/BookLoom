@@ -17,6 +17,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
+                ownerUserRecordName: "cloud-owner",
+                currentUserRecordName: "cloud-me",
+                approvedParticipantUserRecordNames: ["cloud-me"],
                 decode: { record in
                     decodedRecordNames.append(record.recordID.recordName)
                     return MemberShareSnapshot(authorMemberID: "member", authorName: "Reader")
@@ -44,6 +47,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
+                ownerUserRecordName: "cloud-owner",
+                currentUserRecordName: "cloud-me",
+                approvedParticipantUserRecordNames: ["cloud-me"],
                 decode: { _ in MemberShareSnapshot(authorMemberID: "member", authorName: "Reader") }
             )
             XCTFail("Expected an individual record failure to abort the snapshot set")
@@ -64,6 +70,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
+                ownerUserRecordName: "cloud-owner",
+                currentUserRecordName: "cloud-me",
+                approvedParticipantUserRecordNames: ["cloud-me"],
                 decode: { record in
                     decodedCount += 1
                     if record.recordID == invalid.recordID { throw TestFailure.expected }
@@ -443,7 +452,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             "net.shadowpuppet.PlotLoom.memberName",
             "net.shadowpuppet.PlotLoom.memberID",
             "net.shadowpuppet.BookLoom.activeClubZoneName",
-            RapidReaderProgressStore.storageKey
+            RapidReaderProgressStore.storageKey,
+            PollOverrideStore.prefix + "BookClub-TestZone",
+            MeetingOverrideStore.prefix + "BookClub-TestZone"
         ]
         for key in keysToClear {
             defaults.set("value-\(key)", forKey: key)

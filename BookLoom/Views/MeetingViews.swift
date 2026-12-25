@@ -240,6 +240,11 @@ struct ScheduleMeetingView: View {
         meeting.meetingURL = meetingURL.trimmed
         meeting.reminderOffsets = Array(selectedReminderOffsets)
         meeting.agenda = agenda.trimmed
+        ClubMeetingEditor.recordOverride(
+            meeting,
+            in: club,
+            actorMemberID: memberIdentity.memberID
+        )
 
         do {
             try SharedClubSync.saveAndPublish(
@@ -389,6 +394,13 @@ struct MeetingDetailView: View {
 
                 Button {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
+                    if let club = meeting.bookClub {
+                        ClubMeetingEditor.recordOverride(
+                            meeting,
+                            in: club,
+                            actorMemberID: memberIdentity.memberID
+                        )
+                    }
                     saveMeetingChanges()
                 } label: {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")

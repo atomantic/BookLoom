@@ -195,6 +195,117 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
         XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-member-sam"])
     }
 
+    func test_rejectsPollOverrideWithSpoofedActorMemberID() {
+        let forged = MemberShareSnapshot(
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            pollOverrides: [
+                .init(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "selection-1",
+                    updatedAt: .now,
+                    actorMemberID: "member-owner"
+                )
+            ]
+        )
+        let batch = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-sam", "cloud-sam")
+            ],
+            additional: [envelope(forged, creator: "cloud-sam")]
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
+
+        XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner"])
+        XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-member-sam"])
+    }
+
+    func test_rejectsMeetingOverrideWithSpoofedActorMemberID() {
+        let forged = MemberShareSnapshot(
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            meetingOverrides: [
+                .init(
+                    meetingID: "meeting-1",
+                    title: "Spoofed Meeting",
+                    scheduledAt: Date(timeIntervalSince1970: 5_000),
+                    hostName: "Owner",
+                    location: "Elsewhere",
+                    meetingURL: "https://example.com/call",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: .now,
+                    actorMemberID: "member-owner"
+                )
+            ]
+        )
+        let batch = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-sam", "cloud-sam")
+            ],
+            additional: [envelope(forged, creator: "cloud-sam")]
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
+
+        XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner"])
+        XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-member-sam"])
+    }
+
+    func test_preservesSelfAttributedPollAndMeetingOverridesWhenStrippingUnauthorizedRename() {
+        let pollOverride = MemberShareSnapshot.PollOverride(
+            pollID: "poll-1",
+            statusRaw: SelectionPollStatus.closed.rawValue,
+            winnerSubmissionID: "selection-1",
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            actorMemberID: "member-sam"
+        )
+        let meetingOverride = MemberShareSnapshot.MeetingOverride(
+            meetingID: "meeting-1",
+            title: "Updated Meeting",
+            scheduledAt: Date(timeIntervalSince1970: 6_000),
+            hostName: "Sam",
+            location: "Park",
+            meetingURL: "https://example.com/meet",
+            reminderOffsetsRaw: "60",
+            agenda: "Chapters 1-3",
+            completedAt: Date(timeIntervalSince1970: 7_000),
+            updatedAt: Date(timeIntervalSince1970: 2_600),
+            actorMemberID: "member-sam"
+        )
+        let member = MemberShareSnapshot(
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            nameProposal: .init(
+                name: "Unauthorized Rename",
+                updatedAt: Date(timeIntervalSince1970: 2_400),
+                proposerMemberID: "member-sam"
+            ),
+            pollOverrides: [pollOverride],
+            meetingOverrides: [meetingOverride]
+        )
+        let batch = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-sam", "cloud-sam")
+            ],
+            additional: [envelope(member, creator: "cloud-sam")]
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
+
+        XCTAssertTrue(result.rejectedRecordNames.isEmpty)
+        let authorizedSam = result.snapshots.first { $0.authorMemberID == "member-sam" }
+        XCTAssertNil(authorizedSam?.nameProposal)
+        XCTAssertEqual(authorizedSam?.pollOverrides, [pollOverride])
+        XCTAssertEqual(authorizedSam?.meetingOverrides, [meetingOverride])
+    }
+
     func test_ownerMigratesPristineLegacyMemberBinding() {
         let batch = batch(
             ownerBindings: nil,

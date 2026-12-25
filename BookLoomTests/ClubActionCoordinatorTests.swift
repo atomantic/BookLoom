@@ -159,6 +159,108 @@ final class ClubActionCoordinatorTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    func test_moveSubmissionToImportsRecordsDeletionTombstoneAndPreventsResurrection() throws {
+        let context = try makeContext()
+        let zone = "BookClub-MoveToImports-\(UUID().uuidString)"
+        defer { SubmissionDeletionStore.clear(forZone: zone) }
+
+        let suiteName = "ClubActionCoordinatorTests.Imports.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+
+        let club = BookClub(name: "Tuesday")
+        club.cloudZoneName = zone
+        let submission = BookSubmission(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953",
+            submittedBy: "Other Member",
+            submittedByMemberID: "member-other",
+            status: .proposed
+        )
+        let selectionID = submission.selectionID
+        club.addSubmission(submission)
+        context.insert(club)
+        try context.save()
+
+        let coordinator = makeCoordinator(context: context)
+        XCTAssertTrue(coordinator.moveSubmissionToImports(submission, inbox: inbox, in: club))
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertEqual(inbox.pending.count, 1)
+        XCTAssertEqual(club.submissionDeletionLog.map(\.submissionSelectionID), [selectionID])
+        XCTAssertEqual(club.submissionDeletionLog.map(\.actorMemberID), ["member-1"])
+
+        // Merging the original submitter's snapshot alongside the mover's snapshot must not resurrect the book.
+        let moverSnapshot = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-1",
+            authorName: "Alex",
+            includeClubMeta: false
+        )
+        let originalSubmitterSnapshot = MemberShareSnapshot(
+            authorMemberID: "member-other",
+            authorName: "Other Member",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: selectionID,
+                    title: "Piranesi",
+                    author: "Susanna Clarke",
+                    isbn: "",
+                    submittedBy: "Other Member",
+                    submittedByMemberID: "member-other",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: BookMetadataProvider.goodreads.rawValue,
+                    externalID: "50202953"
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [originalSubmitterSnapshot, moverSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-1"
+        )
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+    }
+
+    func test_moveSubmissionToImportsDoesNotRecordTombstoneForNonGoodreadsSubmission() throws {
+        let context = try makeContext()
+        let zone = "BookClub-MoveToImports-NonGR-\(UUID().uuidString)"
+        defer { SubmissionDeletionStore.clear(forZone: zone) }
+
+        let suiteName = "ClubActionCoordinatorTests.NonGR.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+
+        let club = BookClub(name: "Tuesday")
+        club.cloudZoneName = zone
+        let submission = BookSubmission(
+            title: "Manual Book",
+            externalProvider: BookMetadataProvider.openLibrary.rawValue,
+            externalID: "OL123",
+            status: .proposed
+        )
+        club.addSubmission(submission)
+        context.insert(club)
+        try context.save()
+
+        let coordinator = makeCoordinator(context: context)
+        XCTAssertFalse(coordinator.moveSubmissionToImports(submission, inbox: inbox, in: club))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).count, 1)
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+    }
+
     /// The Club tab reuses one `@State` coordinator across club switches, so a
     /// single coordinator must operate on whichever club the view passes in —
     /// it must not bind to a club captured at construction time.

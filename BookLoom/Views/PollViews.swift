@@ -291,6 +291,11 @@ struct SelectionPollDetailView: View {
         DiscussionPromptLibrary.ensureStarterPrompts(for: winner, context: context)
         poll.status = .closed
         poll.winnerSubmissionID = winner.selectionID
+        SelectionPollCoordinator.recordPollOverride(
+            poll,
+            in: club,
+            actorMemberID: memberIdentity.memberID
+        )
         savePollChanges()
     }
 

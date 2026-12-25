@@ -151,7 +151,9 @@ extension MemberShareSnapshotStore {
         var deletionsByID: [String: [MemberShareSnapshot.SubmissionDeletion]] = [:]
         var canonicalPrompts: [String: MemberShareSnapshot.PromptPayload] = [:]
         var canonicalPolls: [String: MemberShareSnapshot.PollPayload] = [:]
+        var pollOverridesByID: [String: [MemberShareSnapshot.PollOverride]] = [:]
         var canonicalMeetings: [String: MemberShareSnapshot.MeetingPayload] = [:]
+        var meetingOverridesByID: [String: [MemberShareSnapshot.MeetingOverride]] = [:]
         var meetingsBySubmissionID: [String: String] = [:]
         var ratingsByKey: [String: MemberShareSnapshot.RatingPayload] = [:] // "<submissionID>|<person>"
         var notesByKey: [String: MemberShareSnapshot.NotePayload] = [:] // "<submissionID>|<memberID>|<createdAt>"
@@ -177,11 +179,17 @@ extension MemberShareSnapshotStore {
             for poll in snap.polls {
                 canonicalPolls[poll.pollID] = poll
             }
+            for override in snap.pollOverrides ?? [] {
+                pollOverridesByID[override.pollID, default: []].append(override)
+            }
             for meeting in snap.meetings {
                 canonicalMeetings[meeting.meetingID] = meeting
                 if let submissionID = meeting.submissionSelectionID {
                     meetingsBySubmissionID[meeting.meetingID] = submissionID
                 }
+            }
+            for override in snap.meetingOverrides ?? [] {
+                meetingOverridesByID[override.meetingID, default: []].append(override)
             }
             for rating in snap.ratings {
                 let key = "\(rating.submissionSelectionID)|\(memberKey(rating.memberID))"
@@ -331,7 +339,26 @@ extension MemberShareSnapshotStore {
         for (pollID, poll) in pollsByID where canonicalPolls[pollID] == nil {
             if isAuthor(localMemberID, of: poll.createdByMemberID) { continue }
             if preservingMemberIDs.contains(poll.createdByMemberID) { continue }
+            pollsByID.removeValue(forKey: pollID)
             context.delete(poll)
+        }
+        var effectivePollOverridesByID = pollOverridesByID
+        for entry in club.pollOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
+            effectivePollOverridesByID[entry.pollID, default: []].append(
+                MemberShareSnapshot.PollOverride(
+                    pollID: entry.pollID,
+                    statusRaw: entry.statusRaw,
+                    winnerSubmissionID: entry.winnerSubmissionID,
+                    updatedAt: entry.updatedAt,
+                    actorMemberID: entry.actorMemberID
+                )
+            )
+        }
+        for (pollID, poll) in pollsByID {
+            if let latestOverride = effectivePollOverridesByID[pollID]?.max(by: { $0.updatedAt < $1.updatedAt }) {
+                poll.statusRaw = latestOverride.statusRaw
+                poll.winnerSubmissionID = latestOverride.winnerSubmissionID
+            }
         }
 
         // 8. Upsert meetings.
@@ -364,7 +391,38 @@ extension MemberShareSnapshotStore {
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
             if isAuthor(localMemberID, of: meeting.hostMemberID) { continue }
             if preservingMemberIDs.contains(meeting.hostMemberID) { continue }
+            meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
+        }
+        var effectiveMeetingOverridesByID = meetingOverridesByID
+        for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
+            effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: entry.meetingID,
+                    title: entry.title,
+                    scheduledAt: entry.scheduledAt,
+                    hostName: entry.hostName,
+                    location: entry.location,
+                    meetingURL: entry.meetingURL,
+                    reminderOffsetsRaw: entry.reminderOffsetsRaw,
+                    agenda: entry.agenda,
+                    completedAt: entry.completedAt,
+                    updatedAt: entry.updatedAt,
+                    actorMemberID: entry.actorMemberID
+                )
+            )
+        }
+        for (meetingID, meeting) in meetingsByID {
+            if let latestOverride = effectiveMeetingOverridesByID[meetingID]?.max(by: { $0.updatedAt < $1.updatedAt }) {
+                meeting.title = latestOverride.title
+                meeting.scheduledAt = latestOverride.scheduledAt
+                meeting.hostName = latestOverride.hostName
+                meeting.location = latestOverride.location
+                meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(latestOverride.meetingURL)
+                meeting.reminderOffsetsRaw = latestOverride.reminderOffsetsRaw
+                meeting.agenda = latestOverride.agenda
+                meeting.completedAt = latestOverride.completedAt
+            }
         }
 
         // 9. Reconcile per-submission ratings/notes (own ratings/notes are
@@ -468,6 +526,14 @@ extension MemberShareSnapshotStore {
         club.pruneAcknowledgedSubmissionDetailsOverrides(merged: allDetailsOverrides)
         let allDeletions = deletionsByID.values.flatMap { $0 }
         club.pruneAcknowledgedSubmissionDeletions(merged: allDeletions)
+        club.pruneConvergedPollOverrides(
+            canonicalPolls: canonicalPolls,
+            remoteOverridesByID: pollOverridesByID
+        )
+        club.pruneConvergedMeetingOverrides(
+            canonicalMeetings: canonicalMeetings,
+            remoteOverridesByID: meetingOverridesByID
+        )
 
         try context.save()
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)

@@ -29,8 +29,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
     let notes: [NotePayload]
     let prompts: [PromptPayload]
     let polls: [PollPayload]
+    let pollOverrides: [PollOverride]?
     let votes: [VotePayload]
     let meetings: [MeetingPayload]
+    let meetingOverrides: [MeetingOverride]?
     let rsvps: [RSVPPayload]
 
     init(
@@ -48,8 +50,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         notes: [NotePayload] = [],
         prompts: [PromptPayload] = [],
         polls: [PollPayload] = [],
+        pollOverrides: [PollOverride] = [],
         votes: [VotePayload] = [],
         meetings: [MeetingPayload] = [],
+        meetingOverrides: [MeetingOverride] = [],
         rsvps: [RSVPPayload] = []
     ) {
         self.schemaVersion = schemaVersion
@@ -66,8 +70,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         self.notes = notes
         self.prompts = prompts
         self.polls = polls
+        self.pollOverrides = pollOverrides
         self.votes = votes
         self.meetings = meetings
+        self.meetingOverrides = meetingOverrides
         self.rsvps = rsvps
     }
 
@@ -221,6 +227,14 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let winnerSubmissionID: String
     }
 
+    struct PollOverride: Codable, Equatable, Sendable {
+        let pollID: String
+        let statusRaw: String
+        let winnerSubmissionID: String
+        let updatedAt: Date
+        let actorMemberID: String
+    }
+
     struct VotePayload: Codable, Equatable, Sendable {
         let pollID: String
         let memberID: String
@@ -242,6 +256,20 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let createdAt: Date
         let completedAt: Date?
         let submissionSelectionID: String?
+    }
+
+    struct MeetingOverride: Codable, Equatable, Sendable {
+        let meetingID: String
+        let title: String
+        let scheduledAt: Date
+        let hostName: String
+        let location: String
+        let meetingURL: String
+        let reminderOffsetsRaw: String
+        let agenda: String
+        let completedAt: Date?
+        let updatedAt: Date
+        let actorMemberID: String
     }
 
     struct RSVPPayload: Codable, Equatable, Sendable {

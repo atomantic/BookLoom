@@ -96,6 +96,26 @@ enum SelectionPollCoordinator {
             )
         )
     }
+
+    static func recordPollOverride(
+        _ poll: SelectionPoll,
+        in club: BookClub,
+        actorMemberID: String = "",
+        updatedAt: Date = .now
+    ) {
+        if poll.pollID.isEmpty {
+            poll.pollID = UUID().uuidString
+        }
+        club.recordPollOverride(
+            PollOverrideEntry(
+                pollID: poll.pollID,
+                statusRaw: poll.statusRaw,
+                winnerSubmissionID: poll.winnerSubmissionID,
+                updatedAt: updatedAt,
+                actorMemberID: actorMemberID
+            )
+        )
+    }
 }
 
 enum BookSubmissionStatusEditor {
@@ -175,6 +195,34 @@ enum BookSubmissionDetailsEditor {
             SubmissionDeletionEntry(
                 submissionSelectionID: submission.selectionID,
                 deletedAt: deletedAt,
+                actorMemberID: actorMemberID
+            )
+        )
+    }
+}
+
+enum ClubMeetingEditor {
+    static func recordOverride(
+        _ meeting: ClubMeeting,
+        in club: BookClub,
+        actorMemberID: String = "",
+        updatedAt: Date = .now
+    ) {
+        if meeting.meetingID.isEmpty {
+            meeting.meetingID = UUID().uuidString
+        }
+        club.recordMeetingOverride(
+            MeetingOverrideEntry(
+                meetingID: meeting.meetingID,
+                title: meeting.title,
+                scheduledAt: meeting.scheduledAt,
+                hostName: meeting.hostName,
+                location: meeting.location,
+                meetingURL: meeting.meetingURL,
+                reminderOffsetsRaw: meeting.reminderOffsetsRaw,
+                agenda: meeting.agenda,
+                completedAt: meeting.completedAt,
+                updatedAt: updatedAt,
                 actorMemberID: actorMemberID
             )
         )

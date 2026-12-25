@@ -435,8 +435,10 @@ enum MemberSnapshotAuthorization {
             && snapshot.notes.allSatisfy { $0.memberID == author }
             && snapshot.prompts.allSatisfy { $0.createdByMemberID == author }
             && snapshot.polls.allSatisfy { $0.createdByMemberID == author }
+            && (snapshot.pollOverrides ?? []).allSatisfy { $0.actorMemberID == author }
             && snapshot.votes.allSatisfy { $0.memberID == author }
             && snapshot.meetings.allSatisfy { $0.hostMemberID == author }
+            && (snapshot.meetingOverrides ?? []).allSatisfy { $0.actorMemberID == author }
             && snapshot.rsvps.allSatisfy { $0.memberID == author }
             && (snapshot.nameProposal == nil || snapshot.nameProposal?.proposerMemberID == author)
     }
@@ -470,8 +472,10 @@ enum MemberSnapshotAuthorization {
             notes: snapshot.notes,
             prompts: snapshot.prompts,
             polls: snapshot.polls,
+            pollOverrides: snapshot.pollOverrides ?? [],
             votes: snapshot.votes,
             meetings: snapshot.meetings,
+            meetingOverrides: snapshot.meetingOverrides ?? [],
             rsvps: snapshot.rsvps
         )
     }

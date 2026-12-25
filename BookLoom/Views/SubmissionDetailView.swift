@@ -247,6 +247,12 @@ struct SubmissionDetailView: View {
 
     private func moveToShelf() {
         guard let club = submission.bookClub else { return }
+        guard GoodreadsImportInbox.canMoveToShelf(submission) else { return }
+        BookSubmissionDetailsEditor.recordDeletion(
+            submission,
+            in: club,
+            actorMemberID: memberIdentity.memberID
+        )
         guard goodreadsInbox.moveSubmissionToShelf(submission, context: context) else { return }
         do {
             try SharedClubSync.saveAndPublish(

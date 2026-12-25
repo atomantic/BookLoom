@@ -33,6 +33,28 @@ struct SubmissionDeletionEntry: Codable, Equatable {
     let actorMemberID: String
 }
 
+struct PollOverrideEntry: Codable, Equatable {
+    let pollID: String
+    let statusRaw: String
+    let winnerSubmissionID: String
+    let updatedAt: Date
+    let actorMemberID: String
+}
+
+struct MeetingOverrideEntry: Codable, Equatable {
+    let meetingID: String
+    let title: String
+    let scheduledAt: Date
+    let hostName: String
+    let location: String
+    let meetingURL: String
+    let reminderOffsetsRaw: String
+    let agenda: String
+    let completedAt: Date?
+    let updatedAt: Date
+    let actorMemberID: String
+}
+
 extension BookClub {
     /// In-memory cache of recent status overrides that haven't yet been
     /// observed in a remote snapshot for confirmation. Backed by UserDefaults
@@ -49,6 +71,14 @@ extension BookClub {
         SubmissionDeletionStore.entries(forZone: cloudZoneName)
     }
 
+    var pollOverrideLog: [PollOverrideEntry] {
+        PollOverrideStore.entries(forZone: cloudZoneName)
+    }
+
+    var meetingOverrideLog: [MeetingOverrideEntry] {
+        MeetingOverrideStore.entries(forZone: cloudZoneName)
+    }
+
     func recordStatusOverride(_ entry: StatusOverrideEntry) {
         StatusOverrideStore.append(entry, forZone: cloudZoneName)
     }
@@ -59,6 +89,14 @@ extension BookClub {
 
     func recordSubmissionDeletion(_ entry: SubmissionDeletionEntry) {
         SubmissionDeletionStore.append(entry, forZone: cloudZoneName)
+    }
+
+    func recordPollOverride(_ entry: PollOverrideEntry) {
+        PollOverrideStore.append(entry, forZone: cloudZoneName)
+    }
+
+    func recordMeetingOverride(_ entry: MeetingOverrideEntry) {
+        MeetingOverrideStore.append(entry, forZone: cloudZoneName)
     }
 
     func pruneAcknowledgedStatusOverrides(merged: [MemberShareSnapshot.StatusOverride]) {
@@ -80,6 +118,62 @@ extension BookClub {
         SubmissionDeletionStore.pruneEntries(forZone: cloudZoneName, where: { entry in
             keys.contains("\(entry.submissionSelectionID)|\(entry.deletedAt.timeIntervalSince1970)")
         })
+    }
+
+    func pruneConvergedPollOverrides(
+        canonicalPolls: [String: MemberShareSnapshot.PollPayload],
+        remoteOverridesByID: [String: [MemberShareSnapshot.PollOverride]]
+    ) {
+        PollOverrideStore.pruneEntries(forZone: cloudZoneName) { entry in
+            let remoteOverrides = (remoteOverridesByID[entry.pollID] ?? [])
+                .filter { $0.actorMemberID != entry.actorMemberID }
+            if remoteOverrides.contains(where: { $0.updatedAt > entry.updatedAt }) {
+                return true
+            }
+            guard remoteOverrides.isEmpty,
+                  let canonical = canonicalPolls[entry.pollID] else {
+                return false
+            }
+            return canonical.statusRaw == entry.statusRaw
+                && canonical.winnerSubmissionID == entry.winnerSubmissionID
+        }
+    }
+
+    func pruneConvergedMeetingOverrides(
+        canonicalMeetings: [String: MemberShareSnapshot.MeetingPayload],
+        remoteOverridesByID: [String: [MemberShareSnapshot.MeetingOverride]]
+    ) {
+        MeetingOverrideStore.pruneEntries(forZone: cloudZoneName) { entry in
+            let remoteOverrides = (remoteOverridesByID[entry.meetingID] ?? [])
+                .filter { $0.actorMemberID != entry.actorMemberID }
+            if remoteOverrides.contains(where: { $0.updatedAt > entry.updatedAt }) {
+                return true
+            }
+            guard remoteOverrides.isEmpty,
+                  let canonical = canonicalMeetings[entry.meetingID] else {
+                return false
+            }
+            return canonical.title == entry.title
+                && Self.overrideDatesMatch(canonical.scheduledAt, entry.scheduledAt)
+                && canonical.hostName == entry.hostName
+                && canonical.location == entry.location
+                && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
+                    == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
+                && canonical.reminderOffsetsRaw == entry.reminderOffsetsRaw
+                && canonical.agenda == entry.agenda
+                && Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
+        }
+    }
+
+    private static func overrideDatesMatch(_ lhs: Date?, _ rhs: Date?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (l?, r?):
+            return abs(l.timeIntervalSinceReferenceDate - r.timeIntervalSinceReferenceDate) < 0.001
+        default:
+            return false
+        }
     }
 }
 
@@ -176,6 +270,56 @@ enum SubmissionDeletionStore {
     }
 
     static func pruneEntries(forZone zone: String, where shouldRemove: (SubmissionDeletionEntry) -> Bool) {
+        store.pruneEntries(forZone: zone, where: shouldRemove)
+    }
+
+    static func clear(forZone zone: String) {
+        store.clear(forZone: zone)
+    }
+}
+
+enum PollOverrideStore {
+    static let prefix = "net.shadowpuppet.BookLoom.pollOverrides."
+    private static var store: ZoneOverrideStore<PollOverrideEntry> {
+        ZoneOverrideStore(prefix: prefix) {
+            $0.pollID == $1.pollID && $0.actorMemberID == $1.actorMemberID
+        }
+    }
+
+    static func entries(forZone zone: String) -> [PollOverrideEntry] {
+        store.entries(forZone: zone)
+    }
+
+    static func append(_ entry: PollOverrideEntry, forZone zone: String) {
+        store.append(entry, forZone: zone)
+    }
+
+    static func pruneEntries(forZone zone: String, where shouldRemove: (PollOverrideEntry) -> Bool) {
+        store.pruneEntries(forZone: zone, where: shouldRemove)
+    }
+
+    static func clear(forZone zone: String) {
+        store.clear(forZone: zone)
+    }
+}
+
+enum MeetingOverrideStore {
+    static let prefix = "net.shadowpuppet.BookLoom.meetingOverrides."
+    private static var store: ZoneOverrideStore<MeetingOverrideEntry> {
+        ZoneOverrideStore(prefix: prefix) {
+            $0.meetingID == $1.meetingID && $0.actorMemberID == $1.actorMemberID
+        }
+    }
+
+    static func entries(forZone zone: String) -> [MeetingOverrideEntry] {
+        store.entries(forZone: zone)
+    }
+
+    static func append(_ entry: MeetingOverrideEntry, forZone zone: String) {
+        store.append(entry, forZone: zone)
+    }
+
+    static func pruneEntries(forZone zone: String, where shouldRemove: (MeetingOverrideEntry) -> Bool) {
         store.pruneEntries(forZone: zone, where: shouldRemove)
     }
 
