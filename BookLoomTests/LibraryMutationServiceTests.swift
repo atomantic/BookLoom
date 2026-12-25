@@ -208,6 +208,174 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(try persisted(LibraryBook.self, in: container).count, 5)
     }
 
+    func test_matchPrefersProviderIdentityOverISBN() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let isbn = "9781526623290"
+        let provider = BookMetadataProvider.openLibrary
+        let providerMatch = LibraryBook(title: "Provider match", externalProvider: provider.rawValue, externalID: "OL1")
+        context.insert(providerMatch)
+        context.insert(LibraryBook(title: "ISBN match", isbn: isbn))
+        try context.save()
+
+        var draft = makeDraft()
+        draft.apply(BookMetadataCandidate(
+            provider: provider, externalID: "OL1", title: draft.title, authors: [draft.author],
+            publishedYear: nil, isbn: isbn, coverURL: nil, description: nil, sourceURL: nil
+        ))
+
+        let match = try LibraryMutationService.existingShelfBook(matching: draft, context: context)
+        XCTAssertEqual(match?.libraryID, providerMatch.libraryID)
+    }
+
+    func test_keepMatchedShelfCopyLeavesItUnchangedAndProposesTheDraft() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let book = LibraryBook(title: "My copy", isbn: "978-1-5266-2329-0")
+        book.personalRatingStars = 2
+        book.purchasePriceCents = 800
+        let club = BookClub(name: "Tuesday")
+        context.insert(book)
+        context.insert(club)
+        try context.save()
+        let originalUpdatedAt = book.updatedAt
+
+        var draft = makeDraft()
+        draft.isbn = "9781526623290"
+        draft.personalRatingStars = 5
+        draft.isOnLoan = true
+        let match = try XCTUnwrap(LibraryMutationService.existingShelfBook(matching: draft, context: context))
+        let saved = try LibraryMutationService.addBook(
+            from: draft, action: .clubProposed, activeClub: club,
+            memberID: "member-1", memberName: "Alex", context: context,
+            existingChoice: .keep(match.persistentModelID)
+        )
+
+        XCTAssertEqual(saved.libraryID, book.libraryID)
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.map(\.libraryID), [book.libraryID])
+        XCTAssertEqual(books.first?.title, "My copy")
+        XCTAssertEqual(books.first?.personalRatingStars, 2)
+        XCTAssertEqual(books.first?.purchasePriceCents, 800)
+        XCTAssertEqual(books.first?.isOnLoan, false)
+        XCTAssertEqual(books.first?.updatedAt, originalUpdatedAt)
+        let submissions = try persisted(BookSubmission.self, in: container)
+        XCTAssertEqual(submissions.map(\.title), [draft.title])
+        XCTAssertEqual(submissions.map(\.status), [.proposed])
+    }
+
+    func test_updateMatchedShelfCopySavesEnteredFieldsAndCompletedSubmission() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let book = LibraryBook(title: "My copy", author: "Saved author", isbn: "9781526623290")
+        book.format = .paperback
+        book.condition = .veryGood
+        book.isSigned = true
+        book.purchaseCurrencyCode = "USD"
+        book.purchaseSource = "Local bookshop"
+        book.shelfLocation = "Study"
+        book.loanedTo = "Alex"
+        book.isOnLoan = true
+        let dueDate = Date(timeIntervalSince1970: 1_800_000_000)
+        book.loanDueDate = dueDate
+        let club = BookClub(name: "Tuesday")
+        context.insert(book)
+        context.insert(club)
+        try context.save()
+
+        var draft = makeDraft()
+        draft.author = "  "
+        draft.isbn = book.isbn
+        draft.personalRatingStars = 4
+        draft.priceText = CurrencyTextCodec.editableText(for: 1250)
+        draft.isOnLoan = true
+        try LibraryMutationService.addBook(
+            from: draft, action: .clubCompleted, activeClub: club,
+            memberID: "member-1", memberName: "Alex", context: context,
+            existingChoice: .update(book.persistentModelID)
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.map(\.libraryID), [book.libraryID])
+        let copy = try XCTUnwrap(books.first)
+        XCTAssertEqual(copy.title, draft.title)
+        XCTAssertEqual(copy.author, "Saved author")
+        XCTAssertEqual(copy.personalRatingStars, 4)
+        XCTAssertTrue(copy.didRead)
+        XCTAssertEqual(copy.purchasePriceCents, 1250)
+        XCTAssertEqual(copy.purchaseSource, "Local bookshop")
+        XCTAssertEqual(copy.shelfLocation, "Study")
+        XCTAssertEqual(copy.format, .paperback)
+        XCTAssertEqual(copy.condition, .veryGood)
+        XCTAssertTrue(copy.isSigned)
+        XCTAssertTrue(copy.isOnLoan)
+        XCTAssertEqual(copy.loanedTo, "Alex")
+        XCTAssertEqual(copy.loanDueDate, dueDate)
+        let submissions = try persisted(BookSubmission.self, in: container)
+        XCTAssertEqual(submissions.map(\.status), [.completed])
+        XCTAssertNotNil(submissions.first?.completedAt)
+    }
+
+    func test_updateMatchedShelfCopyRollsBackWhenTheClubSaveFails() throws {
+        let container = try makeReadOnlyContainer { context in
+            let book = LibraryBook(title: "My copy", isbn: "9781526623290")
+            book.purchasePriceCents = 800
+            context.insert(book)
+            context.insert(BookClub(name: "Tuesday"))
+        }
+        let context = ModelContext(container)
+        let book = try XCTUnwrap(context.fetch(FetchDescriptor<LibraryBook>()).first)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        var draft = makeDraft()
+        draft.isbn = book.isbn
+        draft.personalRatingStars = 5
+        draft.isOnLoan = true
+        draft.loanedTo = "Morgan"
+
+        assertRollsBack("save this book and update the club", context: context) {
+            try LibraryMutationService.addBook(
+                from: draft, action: .clubProposed, activeClub: club,
+                memberID: "member-1", memberName: "Alex", context: context,
+                existingChoice: .update(book.persistentModelID)
+            )
+        }
+
+        XCTAssertEqual(book.title, "My copy")
+        XCTAssertEqual(book.personalRatingStars, 0)
+        XCTAssertFalse(book.didRead)
+        XCTAssertFalse(book.isOnLoan)
+        XCTAssertEqual(book.loanedTo, "")
+        XCTAssertEqual(book.purchasePriceCents, 800)
+        XCTAssertTrue(try persisted(BookSubmission.self, in: container).isEmpty)
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).map(\.title), ["My copy"])
+    }
+
+    func test_staleShelfChoiceDoesNotUpdateDifferentCopyOrCreateProposal() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let first = LibraryBook(title: "First match", isbn: "9781526623290")
+        let club = BookClub(name: "Tuesday")
+        context.insert(first)
+        context.insert(club)
+        try context.save()
+        let selectedID = first.persistentModelID
+        context.delete(first)
+        context.insert(LibraryBook(title: "Replacement", isbn: "9781526623290"))
+        try context.save()
+
+        var draft = makeDraft()
+        draft.isbn = "9781526623290"
+        XCTAssertThrowsError(try LibraryMutationService.addBook(
+            from: draft, action: .clubProposed, activeClub: club,
+            memberID: "member-1", memberName: "Alex", context: context,
+            existingChoice: .update(selectedID)
+        ))
+
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).map(\.title), ["Replacement"])
+        XCTAssertTrue(try persisted(BookSubmission.self, in: container).isEmpty)
+    }
+
     func test_savePendingImportPersistsBook() throws {
         let container = try makeInMemoryContainer()
         var item = SharedImportInbox.PendingImport(

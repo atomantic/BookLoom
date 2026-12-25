@@ -13,20 +13,17 @@ struct AddSubmissionView: View {
     @Bindable var club: BookClub
 
     var body: some View {
-        AddBookComposerView(mode: .club(name: club.name)) { draft, action in
-            try save(draft, action: action)
+        AddBookComposerView(mode: .club(name: club.name)) { draft, action, choice in
+            _ = try LibraryMutationService.addBook(
+                from: draft,
+                action: action,
+                activeClub: club,
+                memberID: memberIdentity.memberID,
+                memberName: memberIdentity.name,
+                context: context,
+                existingChoice: choice
+            )
         }
-    }
-
-    private func save(_ draft: AddBookDraft, action: AddBookComposerAction) throws {
-        _ = try LibraryMutationService.addBook(
-            from: draft,
-            action: action,
-            activeClub: club,
-            memberID: memberIdentity.memberID,
-            memberName: memberIdentity.name,
-            context: context
-        )
     }
 }
 
