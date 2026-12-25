@@ -3385,6 +3385,117 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(publishedAfterIncompleteRefresh.deletedSubmissions?.map(\.submissionSelectionID), ["sel-missing-alice"])
     }
 
+    func test_localOverlaySubmissionOverridesSurviveRefreshWithOlderConflictingRemoteOverride() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-LocalOverlayConflict", in: context)
+
+        let bobBook = BookSubmission(
+            title: "Bob's Revised Title",
+            author: "Bob Author",
+            submittedBy: "Bob",
+            submittedByMemberID: "member-bob",
+            submittedAt: Date(timeIntervalSince1970: 1_000),
+            status: .completed
+        )
+        bobBook.selectionID = "sel-bob-local"
+        bobBook.completedAt = Date(timeIntervalSince1970: 3_000)
+        club.addSubmission(bobBook)
+        context.insert(bobBook)
+
+        let bobOverrideAt = Date(timeIntervalSince1970: 3_000)
+        BookSubmissionStatusEditor.markComplete(
+            bobBook,
+            in: club,
+            actorMemberID: "member-bob",
+            now: bobOverrideAt
+        )
+        BookSubmissionDetailsEditor.recordDetailsOverride(
+            bobBook,
+            in: club,
+            actorMemberID: "member-bob",
+            updatedAt: bobOverrideAt
+        )
+        try context.save()
+
+        let bobLocal = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+
+        // Remote batch lacks `sel-bob-local` (Bob hasn't published it yet),
+        // while Charlie carries older conflicting overrides for that selection ID.
+        let charlieConflicting = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_500),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-bob-local",
+                    statusRaw: BookSubmissionStatus.current.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_000),
+                    completedAt: nil,
+                    occurredAt: Date(timeIntervalSince1970: 2_000)
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-bob-local",
+                    title: "Charlie Stale Title",
+                    author: "Bob Author",
+                    isbn: "",
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: "",
+                    updatedAt: Date(timeIntervalSince1970: 2_000),
+                    actorMemberID: "member-charlie"
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [charlieConflicting],
+            localSnapshot: bobLocal,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        // Bob's newer overrides must remain in his local stores so his next publish
+        // continues to outrank Charlie's older conflicting overrides.
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+
+        let bobPublished = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_200)
+        )
+        XCTAssertEqual(bobPublished.statusOverrides.count, 1)
+        XCTAssertEqual(bobPublished.detailsOverrides?.count, 1)
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [charlieConflicting, bobPublished],
+            localSnapshot: bobPublished,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        let merged = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-bob-local" }
+        )
+        XCTAssertEqual(merged.status, .completed)
+        XCTAssertEqual(merged.title, "Bob's Revised Title")
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: BookClub.self,

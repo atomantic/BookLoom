@@ -474,6 +474,7 @@ extension MemberShareSnapshotStore {
         if !activeRemoteSnapshots.isEmpty {
             club.reconcileConvergedOverrides(
                 remoteSnapshots: activeRemoteSnapshots,
+                localSnapshot: localSnapshot,
                 localMemberID: localMemberID,
                 allowPruning: preservingMemberIDs.isEmpty
             )

@@ -70,6 +70,7 @@ extension BookClub {
     /// overlay.
     func reconcileConvergedOverrides(
         remoteSnapshots: [MemberShareSnapshot],
+        localSnapshot: MemberShareSnapshot?,
         localMemberID: String,
         allowPruning: Bool
     ) {
@@ -87,7 +88,13 @@ extension BookClub {
         }
         guard hasLocalOverrides || hasLocalRemoteOverrides else { return }
 
-        let convergence = allowPruning ? RemoteOverrideConvergence(remoteSnapshots: remoteSnapshots) : nil
+        let localSubmissionIDs = Set((localSnapshot?.submissions ?? []).map(\.selectionID))
+        let convergence = allowPruning
+            ? RemoteOverrideConvergence(
+                remoteSnapshots: remoteSnapshots,
+                localSubmissionIDs: localSubmissionIDs
+            )
+            : nil
         if !localRemoteSnapshots.isEmpty {
             adoptUnconvergedLocalRemoteOverrides(
                 from: localRemoteSnapshots,
@@ -228,8 +235,12 @@ private struct RemoteOverrideConvergence {
     private let submissionsByID: [String: [RemoteSubmission]]
     private let statusOverridesByID: [String: [MemberShareSnapshot.StatusOverride]]
     private let detailsOverridesByID: [String: [MemberShareSnapshot.SubmissionDetailsOverride]]
+    private let localSubmissionIDs: Set<String>
 
-    init(remoteSnapshots: [MemberShareSnapshot]) {
+    init(
+        remoteSnapshots: [MemberShareSnapshot],
+        localSubmissionIDs: Set<String> = []
+    ) {
         var submissionsByID: [String: [RemoteSubmission]] = [:]
         var statusOverridesByID: [String: [MemberShareSnapshot.StatusOverride]] = [:]
         var detailsOverridesByID: [String: [MemberShareSnapshot.SubmissionDetailsOverride]] = [:]
@@ -251,18 +262,22 @@ private struct RemoteOverrideConvergence {
         self.submissionsByID = submissionsByID
         self.statusOverridesByID = statusOverridesByID
         self.detailsOverridesByID = detailsOverridesByID
+        self.localSubmissionIDs = localSubmissionIDs
     }
 
     func shouldPrune(_ entry: SubmissionDeletionEntry) -> Bool {
-        (submissionsByID[entry.submissionSelectionID] ?? []).isEmpty
+        guard !localSubmissionIDs.contains(entry.submissionSelectionID) else { return false }
+        return (submissionsByID[entry.submissionSelectionID] ?? []).isEmpty
     }
 
     func shouldPrune(_ entry: StatusOverrideEntry) -> Bool {
-        let submissions = submissionsByID[entry.submissionSelectionID] ?? []
-        guard !submissions.isEmpty else { return true }
         let remoteOverrides = statusOverridesByID[entry.submissionSelectionID] ?? []
         if remoteOverrides.contains(where: { $0.occurredAt > entry.occurredAt }) {
             return true
+        }
+        let submissions = submissionsByID[entry.submissionSelectionID] ?? []
+        guard !submissions.isEmpty else {
+            return !localSubmissionIDs.contains(entry.submissionSelectionID)
         }
         guard let submission = authoritativeSubmission(from: submissions) else {
             return false
@@ -278,11 +293,13 @@ private struct RemoteOverrideConvergence {
     }
 
     func shouldPrune(_ entry: SubmissionDetailsOverrideEntry) -> Bool {
-        let submissions = submissionsByID[entry.submissionSelectionID] ?? []
-        guard !submissions.isEmpty else { return true }
         let remoteOverrides = detailsOverridesByID[entry.submissionSelectionID] ?? []
         if remoteOverrides.contains(where: { $0.updatedAt > entry.updatedAt }) {
             return true
+        }
+        let submissions = submissionsByID[entry.submissionSelectionID] ?? []
+        guard !submissions.isEmpty else {
+            return !localSubmissionIDs.contains(entry.submissionSelectionID)
         }
         guard let submission = authoritativeSubmission(from: submissions) else {
             return false
