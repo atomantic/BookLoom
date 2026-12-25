@@ -426,6 +426,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertNotEqual(identity.memberID, "old-id")
         XCTAssertEqual(effects.callCount, 3)
         XCTAssertEqual(effects.cleanupTargets.map(\.zoneName), ["BookClub-Reset"])
+        XCTAssertEqual(effects.cancelledReminderMarkers, [MeetingReminderScheduler.identifierPrefix])
     }
 
     private func makeContainer() throws -> ModelContainer {
@@ -659,6 +660,7 @@ private final class StubResetStore: DataResetStore {
 private final class ResetEffectsRecorder {
     private(set) var callCount = 0
     private(set) var cleanupTargets: [ClubCleanupTarget] = []
+    private(set) var cancelledReminderMarkers: [String] = []
 
     var sideEffects: DataResetSideEffects {
         DataResetSideEffects(
@@ -667,7 +669,8 @@ private final class ResetEffectsRecorder {
                 self?.callCount += 1
             },
             purgeCaches: { [weak self] in self?.callCount += 1 },
-            clearDefaults: { [weak self] in self?.callCount += 1 }
+            clearDefaults: { [weak self] in self?.callCount += 1 },
+            cancelMeetingReminders: { [weak self] in self?.cancelledReminderMarkers += $0 }
         )
     }
 }

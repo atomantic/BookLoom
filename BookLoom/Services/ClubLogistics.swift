@@ -308,6 +308,8 @@ enum MeetingReminderPlanner {
 
 struct MeetingReminderSchedule: Sendable {
     let identifiers: [String]
+    /// Picks out the meeting's already-pending requests, which this schedule replaces.
+    let cancellationMarkers: [String]
     let scheduledAt: Date
     let offsetsMinutes: [Int]
     let title: String
@@ -315,20 +317,25 @@ struct MeetingReminderSchedule: Sendable {
 }
 
 enum MeetingReminderScheduler {
+    static let identifierPrefix = "bookloom.meeting."
+
     static func schedule(for meeting: ClubMeeting) -> MeetingReminderSchedule {
         MeetingReminderSchedule(
             identifiers: identifiers(for: meeting),
+            cancellationMarkers: cancellationMarkers(for: [meeting]),
             scheduledAt: meeting.scheduledAt,
-            offsetsMinutes: meeting.reminderOffsets,
+            offsetsMinutes: meeting.isCompleted ? [] : meeting.reminderOffsets,
             title: meeting.displayTitle,
             bookTitle: meeting.bookSubmission?.displayTitle.trimmedOrNil
         )
     }
 
-    static func scheduleReminders(_ schedule: MeetingReminderSchedule, replacing staleIdentifiers: [String] = []) async {
+    static func scheduleReminders(_ schedule: MeetingReminderSchedule) async {
+        await removeReminders(matching: schedule.cancellationMarkers)
+        // A completed meeting, or one without reminders, must not prompt for permission.
+        guard !schedule.offsetsMinutes.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         let activeIdentifiers = schedule.identifiers
-        center.removePendingNotificationRequests(withIdentifiers: Array(Set(staleIdentifiers + activeIdentifiers)))
 
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
@@ -363,8 +370,46 @@ enum MeetingReminderScheduler {
 
     static func identifiers(for meeting: ClubMeeting) -> [String] {
         meeting.reminderOffsets.enumerated().map { index, offset in
-            "bookloom.meeting.\(meeting.persistentModelID).\(offset).\(index)"
+            "\(identifierPrefix)\(meeting.meetingID).\(offset).\(index)"
         }
+    }
+
+    /// Substrings of the pending request identifiers that belong to `meetings`.
+    /// Read these while the rows are still live, before deleting them.
+    static func cancellationMarkers(for meetings: [ClubMeeting]) -> [String] {
+        meetings.flatMap { meeting in
+            var markers: [String] = []
+            if !meeting.meetingID.isEmpty {
+                markers.append("\(identifierPrefix)\(meeting.meetingID).")
+            }
+            // Older builds keyed requests on the description of `persistentModelID`.
+            // It embeds a per-launch memory address, so it can't be rebuilt; only
+            // the store URL inside it is stable.
+            let legacy = String(describing: meeting.persistentModelID)
+            if let url = legacy.range(of: "<x-coredata://[^>]+>", options: .regularExpression) {
+                markers.append(String(legacy[url]))
+            }
+            return markers
+        }
+    }
+
+    static func identifiers(_ pending: [String], matching markers: [String]) -> [String] {
+        pending.filter { identifier in
+            identifier.hasPrefix(identifierPrefix) && markers.contains { identifier.contains($0) }
+        }
+    }
+
+    /// Fire-and-forget removal for deleted or completed meetings.
+    static func cancelReminders(matching markers: [String]) {
+        // Tests must not touch the machine's real notification center.
+        guard !markers.isEmpty, !Features.isRunningTests else { return }
+        Task { await removeReminders(matching: markers) }
+    }
+
+    private static func removeReminders(matching markers: [String]) async {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests().map(\.identifier)
+        center.removePendingNotificationRequests(withIdentifiers: identifiers(pending, matching: markers))
     }
 
     private static func reminderBody(for schedule: MeetingReminderSchedule) -> String {

@@ -41,6 +41,7 @@ struct DataResetSideEffects {
     var cleanupCloudKit: @MainActor ([ClubCleanupTarget], String) async throws -> Void
     var purgeCaches: @MainActor () async -> Void
     var clearDefaults: @MainActor () -> Void
+    var cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
 
     static var production: DataResetSideEffects {
         DataResetSideEffects(
@@ -152,6 +153,8 @@ enum BookLoomDataReset {
 
         // The save above is the commit point. External cleanup and identity
         // replacement happen only after durable deletion succeeds.
+        // Every meeting is gone, so every meeting reminder goes with it.
+        sideEffects.cancelMeetingReminders([MeetingReminderScheduler.identifierPrefix])
         if persistCleanupRecovery, !cleanupTargets.isEmpty {
             savePendingCleanup(PendingCleanup(targets: cleanupTargets, memberID: memberID, isCommitted: true))
         }

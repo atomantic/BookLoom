@@ -153,6 +153,44 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(override.actorMemberID, "member-1")
     }
 
+    @MainActor
+    func test_meetingReminders_areKeyedOnMeetingIDAndStillMatchLegacyRequests() throws {
+        let container = try ModelContainer(
+            for: BookClub.self, BookSubmission.self, ClubMeeting.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = ModelContext(container)
+        let meeting = ClubMeeting(reminderOffsets: [60])
+        meeting.meetingID = "meeting-1"
+        context.insert(meeting)
+        try context.save()
+
+        let stable = MeetingReminderScheduler.identifiers(for: meeting)
+        XCTAssertEqual(stable, ["bookloom.meeting.meeting-1.60.0"])
+
+        let markers = MeetingReminderScheduler.cancellationMarkers(for: [meeting])
+        let storeURL = try XCTUnwrap(markers.first { $0.hasPrefix("<x-coredata://") })
+        // An older build's request: same store URL, different memory address.
+        let legacy = "bookloom.meeting.PersistentIdentifier(managedObjectID(0x1234 \(storeURL))).60.0"
+        let unrelated = [
+            "bookloom.meeting.meeting-10.60.0",
+            "bookloom.meeting.PersistentIdentifier(managedObjectID(0x1234 \(storeURL.dropLast())0>)).60.0",
+            "bookloom.wrap.meeting-1.",
+        ]
+
+        XCTAssertEqual(
+            MeetingReminderScheduler.identifiers(stable + [legacy] + unrelated, matching: markers),
+            stable + [legacy]
+        )
+    }
+
+    func test_meetingReminderSchedule_hasNoRemindersOnceCompleted() {
+        let meeting = ClubMeeting(reminderOffsets: [60])
+        meeting.completedAt = .now
+
+        XCTAssertTrue(MeetingReminderScheduler.schedule(for: meeting).offsetsMinutes.isEmpty)
+    }
+
     func test_discussionPromptLibraryAddsStarterPromptsOnce() throws {
         let container = try ModelContainer(
             for: BookClub.self,

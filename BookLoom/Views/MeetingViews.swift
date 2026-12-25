@@ -219,7 +219,6 @@ struct ScheduleMeetingView: View {
     }
 
     private func update(_ meeting: ClubMeeting) {
-        let staleReminderIdentifiers = MeetingReminderScheduler.identifiers(for: meeting)
         meeting.title = title.trimmed
         meeting.scheduledAt = scheduledAt
         meeting.hostName = hostName.trimmedOrNil ?? memberIdentity.name
@@ -242,7 +241,7 @@ struct ScheduleMeetingView: View {
             assertionFailure("Failed to update meeting: \(error.localizedDescription)")
         }
         let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule, replacing: staleReminderIdentifiers) }
+        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
         dismiss()
     }
 }
@@ -377,7 +376,11 @@ struct MeetingDetailView: View {
 
                 Button {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
-                    saveMeetingChanges()
+                    if saveMeetingChanges() {
+                        // Completing cancels pending reminders; reopening restores future ones.
+                        let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
+                        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
+                    }
                 } label: {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")
                 }
@@ -412,11 +415,14 @@ struct MeetingDetailView: View {
         saveMeetingChanges()
     }
 
-    private func saveMeetingChanges() {
+    @discardableResult
+    private func saveMeetingChanges() -> Bool {
         do {
             try context.saveAndPublishIfNeeded(club: meeting.bookClub, memberIdentity: memberIdentity)
+            return true
         } catch {
             assertionFailure("Failed to save meeting changes: \(error.localizedDescription)")
+            return false
         }
     }
 }

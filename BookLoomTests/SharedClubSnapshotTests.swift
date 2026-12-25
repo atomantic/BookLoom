@@ -959,7 +959,8 @@ final class SharedClubSnapshotTests: XCTestCase {
     /// by tests that only care about the meeting's child RSVPs.
     private func emptyMeetingPayload(
         meetingID: String = "meeting-1",
-        title: String = "Meeting"
+        title: String = "Meeting",
+        completedAt: Date? = nil
     ) -> MemberShareSnapshot.MeetingPayload {
         MemberShareSnapshot.MeetingPayload(
             meetingID: meetingID,
@@ -972,7 +973,7 @@ final class SharedClubSnapshotTests: XCTestCase {
             reminderOffsetsRaw: "",
             agenda: "",
             createdAt: Date(timeIntervalSince1970: 4_000),
-            completedAt: nil,
+            completedAt: completedAt,
             submissionSelectionID: nil
         )
     }
@@ -1109,6 +1110,11 @@ final class SharedClubSnapshotTests: XCTestCase {
         meeting.meetingID = "meeting-stale"
         context.insert(meeting)
         club.addMeeting(meeting)
+        // A second remote meeting that the owner marks complete.
+        let finished = ClubMeeting(title: "Finished", hostMemberID: "member-alex")
+        finished.meetingID = "meeting-1"
+        context.insert(finished)
+        club.addMeeting(finished)
         try context.save()
 
         // Owner's snapshot no longer carries that meeting; no other snapshot
@@ -1117,19 +1123,23 @@ final class SharedClubSnapshotTests: XCTestCase {
             capturedAt: Date(timeIntervalSince1970: 5_000),
             authorMemberID: "member-alex",
             authorName: "Alex",
-            meetings: []
+            meetings: [emptyMeetingPayload(completedAt: Date(timeIntervalSince1970: 9_000))]
         )
+        var cancelled: [String] = []
 
         try MemberShareSnapshotStore.merge(
             snapshots: [owner],
             into: club,
             context: context,
-            localMemberID: "member-eve"
+            localMemberID: "member-eve",
+            cancelMeetingReminders: { cancelled += $0 }
         )
 
         let meetings = (try context.fetch(FetchDescriptor<ClubMeeting>()))
             .filter { $0.bookClub?.persistentModelID == club.persistentModelID }
-        XCTAssertTrue(meetings.isEmpty, "A remote meeting absent from canonical must be deleted")
+        XCTAssertEqual(meetings.map(\.meetingID), ["meeting-1"], "A remote meeting absent from canonical must be deleted")
+        XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-stale."))
+        XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-1."), "Remote completion cancels reminders too")
     }
 
     func test_mergeKeepsLocallyHostedMeetingAbsentFromCanonical() throws {
