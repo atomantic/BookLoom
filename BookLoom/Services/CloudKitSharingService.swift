@@ -117,6 +117,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// 1 MB (1024 * 1024) per-record limit so the encoded record — which also
     /// carries metadata fields and CloudKit's own overhead — stays under it.
     private static let maxSnapshotBytes = 900 * 1024
+    private static let maxRecordsPerModify = 400
 
     /// Lazy so we never construct a CKContainer until a code path that has
     /// already passed the `Features.cloudKitSharing` gate calls a method.
@@ -639,14 +640,19 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
         }
 
-        do {
-            for result in try await deleteRecords(Array(recordIDs)).values {
-                if case .failure(let error) = result, !CKZoneAvailability.confirmsRemoval(error) {
-                    throw error
+        // CloudKit rejects oversized modify requests, which no retry would fix.
+        let pending = Array(recordIDs)
+        for start in stride(from: 0, to: pending.count, by: maxRecordsPerModify) {
+            let batch = Array(pending[start..<min(start + maxRecordsPerModify, pending.count)])
+            do {
+                for result in try await deleteRecords(batch).values {
+                    if case .failure(let error) = result, !CKZoneAvailability.confirmsRemoval(error) {
+                        throw error
+                    }
                 }
+            } catch {
+                guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
             }
-        } catch {
-            guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
         }
         try await deleteZone(zoneID)
     }

@@ -26,6 +26,15 @@ final class LeaveShareCleanupTests: XCTestCase {
         XCTAssertEqual(database.events, ["records", "zone"])
     }
 
+    func test_largeDeleteIsSplitIntoBoundedBatches() async throws {
+        let database = DatabaseRecorder()
+
+        try await leave(memberIDs: Set((0..<401).map(String.init)), database: database)
+
+        XCTAssertEqual(database.events, ["records", "records", "zone"])
+        XCTAssertEqual(database.deletedRecordNames.count, 401)
+    }
+
     func test_queryFailureKeepsShare() async {
         for pages in [
             [[.failure(CKError(.networkFailure))]],
@@ -141,7 +150,7 @@ private final class DatabaseRecorder {
 
     func deleteRecords(_ recordIDs: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>] {
         events.append("records")
-        deletedRecordNames = Set(recordIDs.map(\.recordName))
+        deletedRecordNames.formUnion(recordIDs.map(\.recordName))
         return Dictionary(uniqueKeysWithValues: recordIDs.map { id in
             (id, failure.map { .failure($0) } ?? .success(()))
         })
