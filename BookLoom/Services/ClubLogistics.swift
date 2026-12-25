@@ -330,7 +330,29 @@ enum MeetingReminderScheduler {
         )
     }
 
+    /// Tail of the reminder operations, which run strictly in the order requested.
+    @MainActor private static var lastOperation: Task<Void, Never>?
+
+    /// Keeps a schedule that is still awaiting permission from adding requests
+    /// after a later cancellation has already run.
+    @MainActor
+    @discardableResult
+    static func enqueue(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        let previous = lastOperation
+        let task = Task {
+            await previous?.value
+            await operation()
+        }
+        lastOperation = task
+        return task
+    }
+
+    @MainActor
     static func scheduleReminders(_ schedule: MeetingReminderSchedule) async {
+        await enqueue { await replaceReminders(with: schedule) }.value
+    }
+
+    private static func replaceReminders(with schedule: MeetingReminderSchedule) async {
         await removeReminders(matching: schedule.cancellationMarkers)
         // A completed meeting, or one without reminders, must not prompt for permission.
         guard !schedule.offsetsMinutes.isEmpty else { return }
@@ -400,10 +422,11 @@ enum MeetingReminderScheduler {
     }
 
     /// Fire-and-forget removal for deleted or completed meetings.
+    @MainActor
     static func cancelReminders(matching markers: [String]) {
         // Tests must not touch the machine's real notification center.
         guard !markers.isEmpty, !Features.isRunningTests else { return }
-        Task { await removeReminders(matching: markers) }
+        enqueue { await removeReminders(matching: markers) }
     }
 
     private static func removeReminders(matching markers: [String]) async {

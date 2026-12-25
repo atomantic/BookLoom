@@ -184,6 +184,25 @@ final class ClubLogisticsTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func test_meetingReminderOperations_runInTheOrderRequested() async {
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        let (events, log) = AsyncStream.makeStream(of: String.self)
+
+        MeetingReminderScheduler.enqueue {
+            for await _ in gate {}
+            log.yield("schedule")
+        }
+        let cancellation = MeetingReminderScheduler.enqueue { log.yield("cancel") }
+        release.finish()
+        await cancellation.value
+        log.finish()
+
+        var order: [String] = []
+        for await event in events { order.append(event) }
+        XCTAssertEqual(order, ["schedule", "cancel"])
+    }
+
     func test_meetingReminderSchedule_hasNoRemindersOnceCompleted() {
         let meeting = ClubMeeting(reminderOffsets: [60])
         meeting.completedAt = .now

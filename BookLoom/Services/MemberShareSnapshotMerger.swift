@@ -17,7 +17,7 @@ extension MemberShareSnapshotStore {
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
         },
-        cancelMeetingReminders: ([String]) -> Void = MeetingReminderScheduler.cancelReminders
+        cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
     ) throws {
         // 1. Apply club meta from the snapshot that carries it (the owner's).
         if let metaSnapshot = snapshots
