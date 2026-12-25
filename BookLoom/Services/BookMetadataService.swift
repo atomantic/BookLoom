@@ -1,5 +1,19 @@
 import Foundation
 
+extension URLSession {
+    /// Ephemeral, cookie-free, URLCache-free session for third-party book
+    /// metadata, Goodreads, cover, and Accelerando fetches.
+    static let bookLoomEphemeral: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+}
+
 enum BookMetadataProvider: String, Sendable, Equatable, Hashable, Codable {
     case openLibrary = "Open Library"
     case googleBooks = "Google Books"
@@ -87,11 +101,11 @@ struct BookMetadataService: Sendable {
     /// Maximum candidates surfaced to the UI after ranking.
     private static let maxResults = 8
 
-    var urlSession: URLSession = .shared
+    var urlSession: URLSession = .bookLoomEphemeral
     var cache: BookMetadataCache? = .shared
     private let openLibraryUserAgent = "BookLoom iOS (https://github.com/atomantic/BookLoom; net.shadowpuppet.PlotLoom)"
 
-    init(urlSession: URLSession = .shared, cache: BookMetadataCache? = .shared) {
+    init(urlSession: URLSession = .bookLoomEphemeral, cache: BookMetadataCache? = .shared) {
         self.urlSession = urlSession
         self.cache = cache
     }

@@ -29,7 +29,7 @@ struct AccelerandoBookService {
     let urlSession: URLSession
     let cacheURL: URL
 
-    init(urlSession: URLSession = .shared, cacheURL: URL? = nil) {
+    init(urlSession: URLSession = .bookLoomEphemeral, cacheURL: URL? = nil) {
         self.urlSession = urlSession
         self.cacheURL = cacheURL ?? Self.defaultCacheURL()
     }
