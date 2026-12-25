@@ -188,6 +188,28 @@ final class BookCoverCacheManualTests: XCTestCase {
     }
 
     @MainActor
+    func test_prune_keepsCoverWhileItsUploadIsInFlight() async throws {
+        let context = try makeContext()
+        let defaults = makeDefaults()
+        BookCoverCache.beginUpload(identifier: "uploading")
+        let stored = await cache.storeManual(data: Data([1]), identifier: "uploading")!
+
+        func prune() async -> Data? {
+            BookCoverCache.pruneUnreferencedManualCovers(
+                previously: [stored.absoluteString], in: context, cache: cache, importDefaults: defaults
+            )
+            return await cache.cachedData(for: stored)
+        }
+
+        var remaining = await prune()
+        XCTAssertNotNil(remaining)
+
+        BookCoverCache.endUpload(identifier: "uploading")
+        remaining = await prune()
+        XCTAssertNil(remaining)
+    }
+
+    @MainActor
     func test_deletingShelfBookAndClub_removesSharedCoverOnlyAfterBothAreGone() async throws {
         let context = try makeContext()
         let (url, cover) = try await storeSharedCover()

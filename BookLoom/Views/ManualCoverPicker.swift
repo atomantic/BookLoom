@@ -163,6 +163,8 @@ struct ManualCoverPicker: View {
             }
             return
         }
+        BookCoverCache.beginUpload(identifier: identifier)
+        defer { BookCoverCache.endUpload(identifier: identifier) }
         let stored = await BookCoverCache.shared.storeManual(data: processed, identifier: identifier)
         await MainActor.run {
             isProcessing = false

@@ -2,6 +2,25 @@ import Foundation
 import SwiftData
 
 extension BookCoverCache {
+    /// Identifiers with an upload whose URL isn't on a record yet. Cleanup
+    /// leaves their files alone.
+    @MainActor private static var uploading: [String] = []
+
+    /// Call before writing an upload, and `endUpload` once its URL has been
+    /// saved or the upload is abandoned.
+    @MainActor
+    static func beginUpload(identifier: String) {
+        uploading.append(manualCoverURL(identifier: identifier).lastPathComponent)
+    }
+
+    @MainActor
+    static func endUpload(identifier: String) {
+        let sanitized = manualCoverURL(identifier: identifier).lastPathComponent
+        if let index = uploading.firstIndex(of: sanitized) {
+            uploading.remove(at: index)
+        }
+    }
+
     /// The on-disk identifier behind a stored `coverURL` string, or nil when the
     /// string isn't a manual cover.
     nonisolated static func manualCoverIdentifier(from coverURLString: String) -> String? {
@@ -27,6 +46,7 @@ extension BookCoverCache {
         importDefaults: UserDefaults? = SharedImportInbox.defaults
     ) {
         var orphans = Set(coverURLs.compactMap(manualCoverIdentifier(from:)))
+        orphans.subtract(uploading)
         guard !orphans.isEmpty else { return }
         do {
             // The clean context still sees what a pending edit would roll back to.
