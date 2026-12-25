@@ -27,7 +27,11 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
                     .init(memberID: "member-lena", cloudKitUserRecordName: "cloud-lena")
                 ],
                 inviteURLString: "https://www.icloud.com/share/0Aabcdef",
-                nameUpdatedAt: Date(timeIntervalSince1970: 2_000)
+                nameUpdatedAt: Date(timeIntervalSince1970: 2_000),
+                adoptedNameProposal: MemberShareSnapshot.AdoptedNameProposal(
+                    proposerMemberID: "member-lena",
+                    updatedAt: Date(timeIntervalSince1970: 1_950)
+                )
             ),
             nameProposal: MemberShareSnapshot.NameProposal(
                 name: "Sunday Mornings",
@@ -183,6 +187,8 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertEqual(decoded.deletedSubmissions?.first?.submissionSelectionID, "sel-old")
         XCTAssertEqual(decoded.nameProposal?.name, "Sunday Mornings")
         XCTAssertEqual(decoded.nameProposal?.baseNameUpdatedAt, Date(timeIntervalSince1970: 2_000))
+        XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.proposerMemberID, "member-lena")
+        XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.updatedAt, Date(timeIntervalSince1970: 1_950))
         XCTAssertEqual(decoded.votes.first?.rankedSubmissionIDsRaw, "sel-piranesi,sel-other")
         XCTAssertEqual(decoded.rsvps.first?.bringingNote, "Snacks")
     }
@@ -296,6 +302,7 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertNil(meta.memberIdentityBindings)
         XCTAssertNil(meta.inviteURLString)
         XCTAssertNil(meta.nameUpdatedAt)
+        XCTAssertNil(meta.adoptedNameProposal)
     }
 
     func test_nameProposalDecodesLegacyPayloadWithoutBaseNameUpdatedAt() throws {

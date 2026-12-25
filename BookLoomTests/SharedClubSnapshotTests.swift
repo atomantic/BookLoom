@@ -990,6 +990,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         let adminClub = makeClubWithAdminLena()
         adminClub.ownerUserRecordName = "cloud-alex"
         adminClub.nameUpdatedAt = farFuture
+        adminClub.ownerPublishedNameUpdatedAt = farFuture
         context.insert(adminClub)
         try context.save()
 
@@ -1127,6 +1128,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         let adminClub = makeClubWithAdminLena()
         adminClub.ownerUserRecordName = "cloud-alex"
         adminClub.nameUpdatedAt = baseVersion
+        adminClub.ownerPublishedNameUpdatedAt = baseVersion
         context.insert(adminClub)
         try context.save()
 
@@ -1355,6 +1357,185 @@ final class SharedClubSnapshotTests: XCTestCase {
             )
             XCTAssertEqual(club.name, "Normal Clock Name")
         }
+    }
+
+    func test_adminSecondDraftRebasesWhenOwnerAdoptsEarlierDraftFromSameAdmin() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+
+        let ownerClub = makeClubWithAdminLena()
+        ownerClub.nameUpdatedAt = baseVersion
+        ownerClub.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(ownerClub)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = baseVersion
+        adminClub.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(adminClub)
+        try context.save()
+
+        // Admin submits first draft and publishes it.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "First Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        let firstDraftSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+
+        // Owner adopts the first draft and publishes ClubMeta with adoption receipt.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [firstDraftSnapshot],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+        let ownerVersion2 = ownerClub.nameUpdatedAt
+        let ownerSnapshot = MemberShareSnapshotStore.snapshot(
+            from: ownerClub,
+            context: context,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            includeClubMeta: true
+        )
+        XCTAssertEqual(ownerSnapshot.clubMeta?.adoptedNameProposal?.proposerMemberID, "member-lena")
+
+        // Before receiving owner's acknowledgement, admin edits a second time.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Second Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+
+        // Admin receives owner's adoption of the first draft -> second draft rebases to ownerVersion2.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnapshot],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+        XCTAssertEqual(adminClub.name, "Second Draft")
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Second Draft")
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, ownerVersion2)
+
+        // Admin publishes the rebased second draft and owner adopts it.
+        let secondDraftSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(secondDraftSnapshot.nameProposal?.baseNameUpdatedAt, ownerVersion2)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [secondDraftSnapshot],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date.now.addingTimeInterval(20)
+        )
+        XCTAssertEqual(ownerClub.name, "Second Draft")
+    }
+
+    func test_adminRenameBeforeFirstPostUpgradeOwnerSyncDefersBaseUntilMetadataArrives() throws {
+        let context = try makeContext()
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        // Simulate pre-upgrade state where a legacy proposal timestamp is in nameUpdatedAt
+        // and ownerPublishedNameUpdatedAt has not yet been populated.
+        adminClub.nameUpdatedAt = Date(timeIntervalSince1970: 5_500)
+        adminClub.ownerPublishedNameUpdatedAt = nil
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Deferred Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt, "Must not stamp an unverified legacy timestamp as base")
+        let beforeOwnerSync = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertNil(beforeOwnerSync.nameProposal, "Withhold draft until owner version is known")
+
+        // Owner metadata arrives with true version 5_000 (<= 5_500): base resolves to 5_000.
+        let ownerVersion = Date(timeIntervalSince1970: 5_000)
+        let ownerSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_600),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: ownerVersion
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnapshot],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, ownerVersion)
+        XCTAssertEqual(adminClub.name, "Deferred Draft")
+
+        let afterOwnerSync = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(afterOwnerSync.nameProposal?.name, "Deferred Draft")
+        XCTAssertEqual(afterOwnerSync.nameProposal?.baseNameUpdatedAt, ownerVersion)
+    }
+
+    func test_preUpgradeAdminRenameStillEmitsLegacyProposalBeforeFirstPostUpgradeMerge() throws {
+        let context = try makeContext()
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.name = "Pre-Upgrade Rename"
+        adminClub.nameUpdatedAt = Date(timeIntervalSince1970: 5_500)
+        adminClub.ownerPublishedNameUpdatedAt = nil
+        context.insert(adminClub)
+        try context.save()
+
+        let snapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(snapshot.nameProposal?.name, "Pre-Upgrade Rename")
+        XCTAssertEqual(snapshot.nameProposal?.updatedAt, Date(timeIntervalSince1970: 5_500))
+        XCTAssertNil(snapshot.nameProposal?.baseNameUpdatedAt)
     }
 
     func test_nonAdminNameProposalIsIgnored() throws {

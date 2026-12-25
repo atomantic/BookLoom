@@ -135,6 +135,15 @@ enum MemberShareSnapshotStore {
             }
         }
 
+        let adoptedNameProposal: MemberShareSnapshot.AdoptedNameProposal? = {
+            guard let proposerID = club.lastAdoptedNameProposalProposerID?.trimmedOrNil,
+                  let updatedAt = club.lastAdoptedNameProposalUpdatedAt else { return nil }
+            return MemberShareSnapshot.AdoptedNameProposal(
+                proposerMemberID: proposerID,
+                updatedAt: updatedAt
+            )
+        }()
+
         let clubMeta: MemberShareSnapshot.ClubMeta? = includeClubMeta
             ? MemberShareSnapshot.ClubMeta(
                 name: club.name,
@@ -152,6 +161,7 @@ enum MemberShareSnapshotStore {
                     : club.createdAt,
                 inviteURLString: nil,
                 nameUpdatedAt: club.nameUpdatedAt > .distantPast ? club.nameUpdatedAt : nil,
+                adoptedNameProposal: adoptedNameProposal,
                 publishedWrapData: club.publishedWrapData
             )
             : nil
@@ -159,14 +169,28 @@ enum MemberShareSnapshotStore {
         let nameProposal: MemberShareSnapshot.NameProposal? = {
             guard !includeClubMeta else { return nil }
             guard club.isAdmin(memberID: authorMemberID) else { return nil }
-            guard let draftName = club.pendingNameProposalName?.trimmedOrNil,
-                  let draftUpdatedAt = club.pendingNameProposalUpdatedAt,
-                  let baseNameUpdatedAt = club.pendingNameProposalBaseUpdatedAt else { return nil }
+            if let draftName = club.pendingNameProposalName?.trimmedOrNil,
+               let draftUpdatedAt = club.pendingNameProposalUpdatedAt {
+                guard let baseNameUpdatedAt = club.pendingNameProposalBaseUpdatedAt else { return nil }
+                return MemberShareSnapshot.NameProposal(
+                    name: draftName,
+                    updatedAt: draftUpdatedAt,
+                    proposerMemberID: authorMemberID,
+                    baseNameUpdatedAt: baseNameUpdatedAt
+                )
+            }
+            // Pre-upgrade compatibility: before the first post-upgrade owner
+            // metadata merge populates `ownerPublishedNameUpdatedAt`, emit any
+            // existing rename as a legacy proposal so an unpublished edit made
+            // prior to upgrading is not silently dropped.
+            guard club.ownerPublishedNameUpdatedAt == nil,
+                  club.nameUpdatedAt > .distantPast,
+                  !club.name.isEmpty else { return nil }
             return MemberShareSnapshot.NameProposal(
-                name: draftName,
-                updatedAt: draftUpdatedAt,
+                name: club.name,
+                updatedAt: club.nameUpdatedAt,
                 proposerMemberID: authorMemberID,
-                baseNameUpdatedAt: baseNameUpdatedAt
+                baseNameUpdatedAt: nil
             )
         }()
 

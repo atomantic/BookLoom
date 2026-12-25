@@ -83,6 +83,13 @@ final class BookClub {
     /// drafts always record the true owner version as their base.
     var ownerPublishedNameUpdatedAt: Date? = nil
 
+    /// Metadata about the admin `NameProposal` most recently adopted by the
+    /// owner. Propagated in `ClubMeta` so an admin who submitted a second draft
+    /// before receiving the owner's adoption of the first can rebase it instead
+    /// of losing it. Cleared on any direct owner rename.
+    var lastAdoptedNameProposalProposerID: String? = nil
+    var lastAdoptedNameProposalUpdatedAt: Date? = nil
+
     /// Pending rename draft authored locally by a non-owner admin, persisted
     /// separately from the merged display `name` so incoming merges at the same
     /// owner version never overwrite the draft before it is published.
@@ -220,6 +227,11 @@ final class BookClub {
         pendingNameProposalName = nil
         pendingNameProposalUpdatedAt = nil
         pendingNameProposalBaseUpdatedAt = nil
+    }
+
+    func clearLastAdoptedNameProposal() {
+        lastAdoptedNameProposalProposerID = nil
+        lastAdoptedNameProposalUpdatedAt = nil
     }
 
     var removedMemberIDs: Set<String> {

@@ -24,6 +24,8 @@ extension MemberShareSnapshotStore {
         let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
 
         // 1. Apply club meta from the snapshot that carries it (the owner's).
+        let previousOwnerVersion = club.ownerPublishedNameUpdatedAt
+        let previousNameUpdatedAt = club.nameUpdatedAt
         if let metaSnapshot = allSnapshots
             .filter({ $0.clubMeta != nil })
             .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
@@ -34,8 +36,28 @@ extension MemberShareSnapshotStore {
                 : (meta.nameUpdatedAt ?? .distantPast)
             club.ownerPublishedNameUpdatedAt = nextNameUpdatedAt
             if club.nameUpdatedAt != nextNameUpdatedAt { club.nameUpdatedAt = nextNameUpdatedAt }
-            if let proposalBase = club.pendingNameProposalBaseUpdatedAt, proposalBase != nextNameUpdatedAt {
-                club.clearPendingNameProposal()
+            if club.isOwner {
+                club.lastAdoptedNameProposalProposerID = meta.adoptedNameProposal?.proposerMemberID
+                club.lastAdoptedNameProposalUpdatedAt = meta.adoptedNameProposal?.updatedAt
+            }
+            if club.pendingNameProposalName != nil {
+                if let proposalBase = club.pendingNameProposalBaseUpdatedAt {
+                    if proposalBase != nextNameUpdatedAt {
+                        if let adopted = meta.adoptedNameProposal,
+                           let pendingUpdatedAt = club.pendingNameProposalUpdatedAt,
+                           !localMemberID.isEmpty,
+                           club.canonicalMemberKey(for: adopted.proposerMemberID) == club.canonicalMemberKey(for: localMemberID),
+                           pendingUpdatedAt > adopted.updatedAt {
+                            club.pendingNameProposalBaseUpdatedAt = nextNameUpdatedAt
+                        } else {
+                            club.clearPendingNameProposal()
+                        }
+                    }
+                } else if previousOwnerVersion == nil, nextNameUpdatedAt <= previousNameUpdatedAt {
+                    club.pendingNameProposalBaseUpdatedAt = nextNameUpdatedAt
+                } else {
+                    club.clearPendingNameProposal()
+                }
             }
             if club.createdAt != meta.createdAt { club.createdAt = meta.createdAt }
             if club.cloudZoneName.isEmpty {
@@ -140,6 +162,8 @@ extension MemberShareSnapshotStore {
         if let proposal = bestVersionedProposal {
             club.name = proposal.name
             if club.isOwner {
+                club.lastAdoptedNameProposalProposerID = proposal.proposerMemberID
+                club.lastAdoptedNameProposalUpdatedAt = proposal.updatedAt
                 club.advanceNameUpdatedAt(now: now)
                 club.advanceClubMetaUpdatedAt(now: now)
             }
@@ -147,6 +171,8 @@ extension MemberShareSnapshotStore {
             club.name = proposal.name
             club.nameUpdatedAt = proposal.updatedAt
             if club.isOwner {
+                club.lastAdoptedNameProposalProposerID = proposal.proposerMemberID
+                club.lastAdoptedNameProposalUpdatedAt = proposal.updatedAt
                 club.ownerPublishedNameUpdatedAt = proposal.updatedAt
                 club.advanceClubMetaUpdatedAt(now: now)
             }

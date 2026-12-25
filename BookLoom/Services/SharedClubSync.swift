@@ -830,12 +830,13 @@ enum ClubAdminService {
         club.name = trimmed
         if club.isOwner {
             club.clearPendingNameProposal()
+            club.clearLastAdoptedNameProposal()
             club.advanceNameUpdatedAt()
             club.advanceClubMetaUpdatedAt()
         } else {
-            let ownerVersion = club.ownerPublishedNameUpdatedAt ?? club.nameUpdatedAt
-            if club.pendingNameProposalBaseUpdatedAt == nil {
-                club.pendingNameProposalBaseUpdatedAt = ownerVersion
+            if club.pendingNameProposalBaseUpdatedAt == nil,
+               let knownOwnerVersion = club.ownerPublishedNameUpdatedAt {
+                club.pendingNameProposalBaseUpdatedAt = knownOwnerVersion
             }
             club.pendingNameProposalName = trimmed
             let previousDraftAt = club.pendingNameProposalUpdatedAt ?? .distantPast
