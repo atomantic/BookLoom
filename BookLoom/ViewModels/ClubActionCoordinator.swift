@@ -134,7 +134,16 @@ final class ClubActionCoordinator {
     /// the club has finished the book, so saving a proposal doesn't record a read.
     @discardableResult
     func saveToPersonalLibrary(_ submission: BookSubmission) -> Bool {
-        if let existing = existingLibraryBook(matching: submission) {
+        let existing: LibraryBook?
+        do {
+            existing = try existingLibraryBook(matching: submission)
+        } catch {
+            // An unreadable Shelf isn't an empty one: inserting could duplicate a copy.
+            mutationError = normalized(error, operation: "save this book to your Shelf")
+            return false
+        }
+
+        if let existing {
             existing.didRead = true
             existing.updatedAt = .now
             return savePersonalLibraryChanges()
@@ -149,13 +158,13 @@ final class ClubActionCoordinator {
     /// True when the submission already has a Shelf copy, so the view can skip
     /// offering to keep it again.
     func hasPersonalLibraryCopy(of submission: BookSubmission) -> Bool {
-        existingLibraryBook(matching: submission) != nil
+        (try? existingLibraryBook(matching: submission)) != nil
     }
 
     /// Matches the way Submission Detail does, so manually entered books
     /// (no external identifiers) are found by ISBN or title/author too. The
     /// whole Shelf is loaded only when there is no exact provider match.
-    private func existingLibraryBook(matching submission: BookSubmission) -> LibraryBook? {
+    private func existingLibraryBook(matching submission: BookSubmission) throws -> LibraryBook? {
         let newestFirst = [SortDescriptor(\LibraryBook.updatedAt, order: .reverse)]
         let provider = submission.externalProvider
         let externalID = submission.externalID
@@ -165,9 +174,9 @@ final class ClubActionCoordinator {
                 sortBy: newestFirst
             )
             exact.fetchLimit = 1
-            if let book = try? context.fetch(exact).first { return book }
+            if let book = try context.fetch(exact).first { return book }
         }
-        return submission.shelfCopy(in: (try? context.fetch(FetchDescriptor(sortBy: newestFirst))) ?? [])
+        return submission.shelfCopy(in: try context.fetch(FetchDescriptor(sortBy: newestFirst)))
     }
 
     @discardableResult
