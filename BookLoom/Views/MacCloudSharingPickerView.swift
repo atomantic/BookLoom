@@ -54,6 +54,10 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
         var onShareSaved: @MainActor (CKShare) -> Void
         var onSharingStopped: @MainActor () -> Void
         private var picker: NSSharingServicePicker?
+        /// AppKit holds its delegates weakly, and a save or stop can finish
+        /// after the invite sheet is gone. One slot, replaced by the next
+        /// sharing operation, since not every outcome sends a callback.
+        private static var inFlight: Coordinator?
 
         init(
             onSaveFailure: @escaping @MainActor (Error) -> Void,
@@ -87,7 +91,8 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
             _ sharingServicePicker: NSSharingServicePicker,
             delegateFor sharingService: NSSharingService
         ) -> (any NSSharingServiceDelegate)? {
-            self
+            onMainActor { Self.inFlight = $0 }
+            return self
         }
 
         // `sharingService(_:didCompleteForItems:error:)` is deliberately absent:
