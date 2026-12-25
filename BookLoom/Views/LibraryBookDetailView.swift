@@ -10,6 +10,7 @@ struct LibraryBookDetailView: View {
     let onDelete: () -> Void
 
     @State private var priceDraft: ShelfPriceDraft
+    @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var mutationError: LibraryMutationError?
@@ -125,6 +126,8 @@ struct LibraryBookDetailView: View {
                 ),
                 prompt: Text(CurrencyTextCodec.editableText(for: 0))
             )
+            .focused($isPriceFocused)
+            .onChange(of: isPriceFocused) { priceDraft.accept(book) }
             .onSubmit { priceDraft.accept(book) }
             TextField("Purchased from", text: $book.purchaseSource)
             Button {

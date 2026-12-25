@@ -9,6 +9,7 @@ struct MobileLibraryBookDetailView: View {
     let onDelete: () -> Void
     let onSave: () -> Void
     @State private var priceDraft: ShelfPriceDraft
+    @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var clubAddOutcome: ShelfClubAddOutcome?
@@ -276,6 +277,8 @@ struct MobileLibraryBookDetailView: View {
                 placeholder: CurrencyTextCodec.editableText(for: 0),
                 keyboard: .decimalPad
             )
+            .focused($isPriceFocused)
+            .onChange(of: isPriceFocused) { priceDraft.accept(book) }
             BookLoomCompactTextField("Purchased from", text: $book.purchaseSource)
 
             if hasPurchaseDetails {

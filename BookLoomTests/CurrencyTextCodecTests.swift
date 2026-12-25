@@ -167,6 +167,17 @@ final class CurrencyTextCodecTests: XCTestCase {
         XCTAssertEqual(book.purchasePriceCents, 3_500)
     }
 
+    func test_priceDraftInvalidTextKeepsPriceChangedElsewhere() {
+        let book = LibraryBook(title: "Piranesi")
+        book.purchasePriceCents = 2_800
+        var draft = ShelfPriceDraft(book)
+        book.purchasePriceCents = 3_500
+
+        draft.type("x", into: book)
+
+        XCTAssertEqual(book.purchasePriceCents, 3_500)
+    }
+
     private var wholeAndSeparator: String {
         "12" + (Locale.current.decimalSeparator ?? ".")
     }

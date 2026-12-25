@@ -9,10 +9,14 @@ struct ShelfPriceDraft {
     /// Restored while the text is unparseable, so a valid prefix typed on the
     /// way there (the "12" of "12x") doesn't replace the earlier price.
     private var fallbackCents: Int?
+    /// The price this draft last saw or wrote; a different one on the book
+    /// was changed elsewhere and must not be replaced by the fallback.
+    private var knownCents: Int?
 
     init(_ book: LibraryBook) {
         text = LibraryBookEditor.priceText(for: book)
         fallbackCents = book.purchasePriceCents
+        knownCents = book.purchasePriceCents
     }
 
     /// Applies a user edit, leaving the typed text exactly as entered.
@@ -20,22 +24,28 @@ struct ShelfPriceDraft {
         // Fields can write their unchanged text back on focus changes.
         guard newText != text else { return }
         text = newText
+        if book.purchasePriceCents != knownCents {
+            fallbackCents = book.purchasePriceCents
+        }
         if CurrencyTextCodec.parse(newText, currencyCode: book.purchaseCurrencyCode) == .invalid {
             book.purchasePriceCents = fallbackCents
         } else {
             LibraryBookEditor(book).applyPrice(from: newText)
         }
+        knownCents = book.purchasePriceCents
     }
 
     /// Makes the book's current price the one to fall back to.
     mutating func accept(_ book: LibraryBook) {
         fallbackCents = book.purchasePriceCents
+        knownCents = book.purchasePriceCents
     }
 
     mutating func clear(_ book: LibraryBook) {
         book.purchasePriceCents = nil
         text = ""
         fallbackCents = nil
+        knownCents = nil
     }
 }
 
