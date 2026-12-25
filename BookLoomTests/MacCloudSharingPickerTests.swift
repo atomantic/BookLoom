@@ -37,17 +37,24 @@ final class MacCloudSharingPickerTests: XCTestCase {
         XCTAssertTrue(delegate === coordinator)
     }
 
-    func testCoordinatorOutlivesTheViewOnceAServiceIsChosen() {
-        weak var retained: MacCloudSharingPickerView.Coordinator?
+    func testEveryOperationKeepsItsCoordinatorAfterTheViewIsGone() {
+        weak var first: MacCloudSharingPickerView.Coordinator?
+        weak var second: MacCloudSharingPickerView.Coordinator?
         autoreleasepool {
-            let coordinator = makeCoordinator()
-            _ = coordinator.sharingServicePicker(NSSharingServicePicker(items: []), delegateFor: service)
-            retained = coordinator
+            first = chooseService()
+            second = chooseService()
         }
 
-        retained?.sharingService(service, didStopSharing: share)
+        first?.sharingService(service, didStopSharing: share)
+        second?.sharingService(service, didStopSharing: share)
 
-        XCTAssertEqual(stopCount, 1)
+        XCTAssertEqual(stopCount, 2)
+    }
+
+    private func chooseService() -> MacCloudSharingPickerView.Coordinator {
+        let coordinator = makeCoordinator()
+        _ = coordinator.sharingServicePicker(NSSharingServicePicker(items: []), delegateFor: service)
+        return coordinator
     }
 
     func testSaveAndStopCallbacksAreForwarded() {

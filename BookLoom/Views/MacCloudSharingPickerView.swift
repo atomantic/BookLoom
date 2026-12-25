@@ -55,9 +55,9 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
         var onSharingStopped: @MainActor () -> Void
         private var picker: NSSharingServicePicker?
         /// AppKit holds its delegates weakly, and a save or stop can finish
-        /// after the invite sheet is gone. One slot, replaced by the next
-        /// sharing operation, since not every outcome sends a callback.
-        private static var inFlight: Coordinator?
+        /// after the invite sheet is gone. Stop and failure release the entry;
+        /// a dismissal that sends neither keeps its small coordinator around.
+        private static var inFlight: Set<Coordinator> = []
 
         init(
             onSaveFailure: @escaping @MainActor (Error) -> Void,
@@ -91,7 +91,7 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
             _ sharingServicePicker: NSSharingServicePicker,
             delegateFor sharingService: NSSharingService
         ) -> (any NSSharingServiceDelegate)? {
-            onMainActor { Self.inFlight = $0 }
+            onMainActor { Self.inFlight.insert($0) }
             return self
         }
 
@@ -102,9 +102,10 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
             didFailToShareItems items: [Any],
             error: any Error
         ) {
-            let nsError = error as NSError
-            guard !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) else { return }
             onMainActor { coordinator in
+                Self.inFlight.remove(coordinator)
+                let nsError = error as NSError
+                guard !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) else { return }
                 coordinator.logger.error("CKShare save failed: \(error.localizedDescription, privacy: .private)")
                 coordinator.onSaveFailure(error)
             }
@@ -115,7 +116,10 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
         }
 
         nonisolated func sharingService(_ sharingService: NSSharingService, didStopSharing share: CKShare) {
-            onMainActor { $0.onSharingStopped() }
+            onMainActor { coordinator in
+                Self.inFlight.remove(coordinator)
+                coordinator.onSharingStopped()
+            }
         }
 
         /// AppKit does not document which thread the CloudKit callbacks use.
