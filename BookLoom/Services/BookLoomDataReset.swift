@@ -104,6 +104,7 @@ enum BookLoomDataReset {
     private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "DataReset")
     static let pendingCleanupKey = "net.shadowpuppet.BookLoom.pendingResetCloudKitCleanup"
     static let pendingLocalCleanupKey = "net.shadowpuppet.BookLoom.pendingResetLocalCleanup"
+    static let pendingCachePurgeKey = "net.shadowpuppet.BookLoom.pendingResetCachePurge"
 
     struct PendingCleanup: Codable {
         let id: UUID
@@ -226,12 +227,13 @@ enum BookLoomDataReset {
             throw error
         }
 
-        // The save above is the commit point. Persist a local cleanup
-        // checkpoint and mark CloudKit cleanup as committed before running
-        // local erasure, so a crash or cache purge failure resumes on next
-        // launch even when there are no clubs.
+        // The save above is the commit point. Persist separate checkpoints for
+        // cache purge and identity/settings erasure so a cache-only retry on
+        // next launch never wipes newly created settings, inbox items, or
+        // identity.
         if persistCleanupRecovery {
             defaults.set(true, forKey: pendingLocalCleanupKey)
+            defaults.set(true, forKey: pendingCachePurgeKey)
         }
         if managesPendingCleanup {
             upsertPendingCleanup(
@@ -243,10 +245,17 @@ enum BookLoomDataReset {
         let localCleanupError = await performLocalCleanup(
             memberIdentity: memberIdentity,
             sideEffects: sideEffects,
+            includeIdentityAndSettings: true,
             onLocalErasureComplete: onLocalErasureComplete
         )
-        if persistCleanupRecovery && localCleanupError == nil {
+        if persistCleanupRecovery {
+            // Inbox, notifications, defaults, and identity erasure are
+            // synchronous and have now completed; clear that checkpoint so
+            // a cache-only retry cannot erase post-reset user data.
             defaults.removeObject(forKey: pendingLocalCleanupKey)
+            if localCleanupError == nil {
+                defaults.removeObject(forKey: pendingCachePurgeKey)
+            }
         }
 
         do {
@@ -268,6 +277,7 @@ enum BookLoomDataReset {
     private static func performLocalCleanup(
         memberIdentity: any ResetMemberIdentity,
         sideEffects: DataResetSideEffects,
+        includeIdentityAndSettings: Bool,
         onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async -> Error? {
         var localCleanupError: Error?
@@ -278,33 +288,42 @@ enum BookLoomDataReset {
             let nsError = error as NSError
             logger.error("Local cache purge incomplete (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
         }
-        sideEffects.clearImportInbox()
-        sideEffects.clearNotifications()
-        sideEffects.clearDefaults()
+        if includeIdentityAndSettings {
+            sideEffects.clearImportInbox()
+            sideEffects.clearNotifications()
+            sideEffects.clearDefaults()
 
-        memberIdentity.name = ""
-        memberIdentity.memberID = UUID().uuidString
-        onLocalErasureComplete?()
+            memberIdentity.name = ""
+            memberIdentity.memberID = UUID().uuidString
+            onLocalErasureComplete?()
+        }
         return localCleanupError
     }
 
-    /// Resumes local erasure if the app exited or failed cache cleanup after
-    /// committing a data reset. Clears the checkpoint only once cache purge
-    /// succeeds.
+    /// Resumes unfinished local erasure left by a crash or cache purge failure
+    /// after a committed data reset. Tracks cache purge separately from
+    /// identity/settings erasure so a cache-only retry preserves data created
+    /// after the reset.
     static func retryPendingLocalCleanup(
         memberIdentity: any ResetMemberIdentity,
         sideEffects: DataResetSideEffects = .production,
         defaults: UserDefaults = .standard,
         onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async {
-        guard defaults.bool(forKey: pendingLocalCleanupKey) else { return }
+        let needsIdentityAndSettings = defaults.bool(forKey: pendingLocalCleanupKey)
+        let needsCachePurge = defaults.bool(forKey: pendingCachePurgeKey) || needsIdentityAndSettings
+        guard needsCachePurge else { return }
         let localCleanupError = await performLocalCleanup(
             memberIdentity: memberIdentity,
             sideEffects: sideEffects,
+            includeIdentityAndSettings: needsIdentityAndSettings,
             onLocalErasureComplete: onLocalErasureComplete
         )
-        if localCleanupError == nil {
+        if needsIdentityAndSettings {
             defaults.removeObject(forKey: pendingLocalCleanupKey)
+        }
+        if localCleanupError == nil {
+            defaults.removeObject(forKey: pendingCachePurgeKey)
         }
     }
 

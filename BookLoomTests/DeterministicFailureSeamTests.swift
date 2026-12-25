@@ -470,15 +470,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
         context.insert(LibraryBook(title: "Offline root"))
         try context.save()
 
-        let previousPending = UserDefaults.standard.data(forKey: BookLoomDataReset.pendingCleanupKey)
-        UserDefaults.standard.removeObject(forKey: BookLoomDataReset.pendingCleanupKey)
-        defer {
-            if let previousPending {
-                UserDefaults.standard.set(previousPending, forKey: BookLoomDataReset.pendingCleanupKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: BookLoomDataReset.pendingCleanupKey)
-            }
-        }
+        let suiteName = "BookLoomOfflineReset.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let identity = StubIdentity(name: "Reader", memberID: "old-id")
         let effects = ResetEffectsRecorder(cloudKitError: TestFailure.expected)
@@ -490,6 +484,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 memberIdentity: identity,
                 sideEffects: effects.sideEffects,
                 persistCleanupRecovery: true,
+                defaults: defaults,
                 onLocalErasureComplete: {
                     localErasureNotifiedBeforeCloudKit = !effects.events.contains("cleanupCloudKit")
                 }
@@ -512,8 +507,10 @@ final class DeterministicFailureSeamTests: XCTestCase {
             ["purgeCaches", "clearImportInbox", "clearNotifications", "clearDefaults", "cleanupCloudKit"]
         )
         XCTAssertEqual(effects.cleanupTargets.map(\.zoneName), ["BookClub-Offline"])
+        XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+        XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingCachePurgeKey))
 
-        let persistedBatches = BookLoomDataReset.loadPendingCleanups()
+        let persistedBatches = BookLoomDataReset.loadPendingCleanups(defaults: defaults)
         XCTAssertEqual(persistedBatches.count, 1)
         let persisted = try XCTUnwrap(persistedBatches.first)
         XCTAssertTrue(persisted.isCommitted)
@@ -527,9 +524,10 @@ final class DeterministicFailureSeamTests: XCTestCase {
             store: ModelContextDataResetStore(context: context),
             memberIdentity: identity,
             sideEffects: followUpEffects.sideEffects,
-            persistCleanupRecovery: true
+            persistCleanupRecovery: true,
+            defaults: defaults
         )
-        let afterEmptyReset = BookLoomDataReset.loadPendingCleanups()
+        let afterEmptyReset = BookLoomDataReset.loadPendingCleanups(defaults: defaults)
         XCTAssertEqual(afterEmptyReset.count, 1)
         XCTAssertEqual(afterEmptyReset.first?.memberID, "old-id")
         XCTAssertEqual(afterEmptyReset.first?.targets.map(\.zoneName), ["BookClub-Offline"])
@@ -545,10 +543,11 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 store: failingSecondStore,
                 memberIdentity: identity,
                 sideEffects: ResetEffectsRecorder().sideEffects,
-                persistCleanupRecovery: true
+                persistCleanupRecovery: true,
+                defaults: defaults
             )
         }
-        let afterFailedSecondSave = BookLoomDataReset.loadPendingCleanups()
+        let afterFailedSecondSave = BookLoomDataReset.loadPendingCleanups(defaults: defaults)
         XCTAssertEqual(afterFailedSecondSave.count, 1)
         XCTAssertEqual(afterFailedSecondSave.first?.targets.map(\.zoneName), ["BookClub-Offline"])
 
@@ -561,10 +560,11 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 store: ModelContextDataResetStore(context: context),
                 memberIdentity: identity,
                 sideEffects: secondEffects.sideEffects,
-                persistCleanupRecovery: true
+                persistCleanupRecovery: true,
+                defaults: defaults
             )
         }
-        let bothPending = BookLoomDataReset.loadPendingCleanups()
+        let bothPending = BookLoomDataReset.loadPendingCleanups(defaults: defaults)
         XCTAssertEqual(bothPending.count, 2)
         XCTAssertEqual(bothPending.map(\.memberID), ["old-id", secondMemberID])
         XCTAssertEqual(bothPending.map { $0.targets.map(\.zoneName) }, [["BookClub-Offline"], ["BookClub-Second"]])
@@ -595,34 +595,61 @@ final class DeterministicFailureSeamTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
-        // Checkpoint must remain set after a failed cache purge, even with no clubs.
-        XCTAssertTrue(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+        // Only the cache-purge checkpoint remains set; identity/settings erasure
+        // already completed synchronously.
+        XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+        XCTAssertTrue(defaults.bool(forKey: BookLoomDataReset.pendingCachePurgeKey))
 
-        // A retry that still fails cache purge keeps the checkpoint set.
+        // A retry that still fails cache purge keeps the cache checkpoint set
+        // and does not touch newly created identity or settings.
+        let postResetIdentity = StubIdentity(name: "New Reader", memberID: "new-id")
         let retryStillFailing = ResetEffectsRecorder(purgeCachesError: TestFailure.expected)
         await BookLoomDataReset.retryPendingLocalCleanup(
-            memberIdentity: identity,
+            memberIdentity: postResetIdentity,
             sideEffects: retryStillFailing.sideEffects,
             defaults: defaults
         )
-        XCTAssertTrue(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+        XCTAssertTrue(defaults.bool(forKey: BookLoomDataReset.pendingCachePurgeKey))
+        XCTAssertEqual(postResetIdentity.name, "New Reader")
+        XCTAssertEqual(postResetIdentity.memberID, "new-id")
+        XCTAssertEqual(retryStillFailing.events, ["purgeCaches"])
 
-        // A subsequent successful retry completes local erasure and clears the checkpoint.
-        let retryIdentity = StubIdentity(name: "Surviving", memberID: "surviving-id")
+        // A subsequent successful cache-only retry clears the cache checkpoint
+        // without erasing post-reset identity, settings, or inbox.
         let retrySuccess = ResetEffectsRecorder()
         var notified = false
         await BookLoomDataReset.retryPendingLocalCleanup(
-            memberIdentity: retryIdentity,
+            memberIdentity: postResetIdentity,
             sideEffects: retrySuccess.sideEffects,
             defaults: defaults,
             onLocalErasureComplete: { notified = true }
         )
+        XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingCachePurgeKey))
+        XCTAssertFalse(notified)
+        XCTAssertEqual(postResetIdentity.name, "New Reader")
+        XCTAssertEqual(postResetIdentity.memberID, "new-id")
+        XCTAssertEqual(retrySuccess.events, ["purgeCaches"])
+
+        // Simulating a crash before synchronous identity/settings erasure runs
+        // resumes full local erasure and clears both checkpoints.
+        defaults.set(true, forKey: BookLoomDataReset.pendingLocalCleanupKey)
+        defaults.set(true, forKey: BookLoomDataReset.pendingCachePurgeKey)
+        let crashIdentity = StubIdentity(name: "Surviving", memberID: "surviving-id")
+        let crashRetry = ResetEffectsRecorder()
+        var crashNotified = false
+        await BookLoomDataReset.retryPendingLocalCleanup(
+            memberIdentity: crashIdentity,
+            sideEffects: crashRetry.sideEffects,
+            defaults: defaults,
+            onLocalErasureComplete: { crashNotified = true }
+        )
         XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
-        XCTAssertTrue(notified)
-        XCTAssertEqual(retryIdentity.name, "")
-        XCTAssertNotEqual(retryIdentity.memberID, "surviving-id")
+        XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingCachePurgeKey))
+        XCTAssertTrue(crashNotified)
+        XCTAssertEqual(crashIdentity.name, "")
+        XCTAssertNotEqual(crashIdentity.memberID, "surviving-id")
         XCTAssertEqual(
-            retrySuccess.events,
+            crashRetry.events,
             ["purgeCaches", "clearImportInbox", "clearNotifications", "clearDefaults"]
         )
     }
