@@ -115,7 +115,7 @@ final class MemberOnboardingNotificationSetupTests: XCTestCase {
     private func assertAllKeys(equal expected: Bool, file: StaticString = #filePath, line: UInt = #line) {
         let defaults = UserDefaults.standard
         for key in keys {
-            XCTAssertEqual(defaults.bool(forKey: key), expected, key, file: file, line: line)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, expected, key, file: file, line: line)
         }
     }
 }
