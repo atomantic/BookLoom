@@ -16,7 +16,7 @@ final class LibraryPaginationStore {
     /// more paging).
     typealias PageLoader = (_ query: LibraryShelfQuery, _ offset: Int, _ limit: Int) throws -> [LibraryBook]
     typealias CountLoader = () throws -> LibraryShelfCounts
-    typealias MatchCounter = (_ query: LibraryShelfQuery) throws -> Int
+    typealias MatchCounter = (_ query: LibraryShelfQuery) throws -> Int?
 
     private(set) var books: [LibraryBook] = []
     private(set) var counts = LibraryShelfCounts()
@@ -35,7 +35,7 @@ final class LibraryPaginationStore {
     init(
         pageSize: Int = 80,
         loadCounts: @escaping CountLoader = { LibraryShelfCounts() },
-        countMatches: @escaping MatchCounter = { _ in 0 },
+        countMatches: @escaping MatchCounter = { _ in nil },
         loadPage: @escaping PageLoader
     ) {
         self.pageSize = pageSize

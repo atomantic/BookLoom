@@ -155,8 +155,9 @@ struct LibraryTabView: View {
         }
         .onChange(of: searchText) { _, _ in applyShelfQuery() }
         .onChange(of: filter) { _, _ in applyShelfQuery() }
-        // An import can be saved by a sheet presented over this view.
-        .onChange(of: goodreadsInbox.pending.count) { _, _ in refreshBooks() }
+        // An import can be saved here or by a sheet presented over this view.
+        // Observing IDs catches a removal coalesced with a new arrival.
+        .onChange(of: goodreadsInbox.pending.map(\.id)) { _, _ in refreshBooks() }
         .confirmationDialog(
             pendingDeleteBook.map { "Delete \($0.displayTitle)?" } ?? "Delete book?",
             isPresented: .presence(of: $pendingDeleteBook),
@@ -258,8 +259,8 @@ struct LibraryTabView: View {
         do {
             if try LibraryMutationService.existingBook(matching: item, context: context) == nil {
                 _ = try LibraryMutationService.savePendingImport(item, context: context)
-                refreshBooks()
             }
+            // The inbox change refreshes the shelf.
             goodreadsInbox.remove(item.url)
         } catch {
             presentMutationError(error)
