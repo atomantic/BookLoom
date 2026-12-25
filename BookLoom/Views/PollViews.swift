@@ -114,7 +114,7 @@ struct StartPollView: View {
             )
         } catch {
             pollLogger.error("Failed to save poll: \(error.localizedDescription)")
-            context.rollback()
+            context.rollbackFailedSave()
             saveErrorMessage = "Your poll wasn't started. Please try again."
             return
         }
@@ -314,6 +314,7 @@ struct SelectionPollDetailView: View {
               let club = poll.bookClub else {
             return
         }
+        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
         SelectionPollCoordinator.promoteWinner(winner, in: club, actorMemberID: memberIdentity.memberID)
         DiscussionPromptLibrary.ensureStarterPrompts(for: winner, context: context)
         poll.status = .closed
@@ -327,7 +328,9 @@ struct SelectionPollDetailView: View {
                 actorMemberName: memberIdentity.name
             )
         } catch {
-            assertionFailure("Failed to save poll changes: \(error.localizedDescription)")
+            pollLogger.error("Failed to save poll changes: \(error.localizedDescription)")
+            overrideLogs.restore()
+            saveErrorMessage = "Your poll changes weren't saved. Please try again."
         }
     }
 
@@ -338,7 +341,7 @@ struct SelectionPollDetailView: View {
             return true
         } catch {
             pollLogger.error("Failed to save poll changes: \(error.localizedDescription)")
-            context.rollback()
+            context.rollbackFailedSave()
             saveErrorMessage = "Your poll changes weren't saved. Please try again."
             return false
         }

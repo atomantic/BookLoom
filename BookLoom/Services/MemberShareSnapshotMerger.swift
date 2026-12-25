@@ -7,6 +7,8 @@ extension MemberShareSnapshotStore {
     /// — they may carry unpublished updates that haven't reached CloudKit yet.
     /// Contributions from `preservingMemberIDs` are likewise retained when a
     /// bound member's remote record is temporarily absent from a complete query.
+    /// `localSnapshot` is this device's current state. It is merged last but
+    /// never counts as acknowledgement of a pending override or deletion.
     static func merge(
         snapshots remoteSnapshots: [MemberShareSnapshot],
         localSnapshot: MemberShareSnapshot? = nil,
@@ -19,7 +21,8 @@ extension MemberShareSnapshotStore {
         preservingMemberIDs: Set<String> = [],
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
-        }
+        },
+        cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
     ) throws {
         let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
 
@@ -582,7 +585,10 @@ extension MemberShareSnapshotStore {
             }
         }
 
-        // 8. Upsert meetings.
+        // 8. Upsert meetings. Remember the ones deleted or completed here, so
+        // their reminders can be cancelled once the merge is saved.
+        let completedMeetingIDs = Set(meetingsByID.filter { $0.value.isCompleted }.keys)
+        var endedReminderMarkers: [String] = []
         var effectiveMeetingOverridesByID = meetingOverridesByID
         for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
             effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
@@ -714,6 +720,7 @@ extension MemberShareSnapshotStore {
         }
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
             if isPreservedAuthor(meeting.hostMemberID) { continue }
+            endedReminderMarkers += MeetingReminderScheduler.cancellationMarkers(for: [meeting])
             meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
         }
@@ -790,6 +797,10 @@ extension MemberShareSnapshotStore {
             }
             meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL)
         }
+        // Overrides can complete or reopen a meeting, so compare once they are applied.
+        let endedMeetings = meetingsByID
+            .filter { $0.value.isCompleted && !completedMeetingIDs.contains($0.key) }
+            .map(\.value)
 
         // 9. Reconcile per-submission ratings/notes (own ratings/notes are
         //    preserved verbatim; remote authors' are upserted/pruned to match
@@ -886,6 +897,8 @@ extension MemberShareSnapshotStore {
         club.knownMemberRoster = roster
 
         try context.save()
+        // Completed rows are read after the save, which gives new ones a permanent ID.
+        cancelMeetingReminders(endedReminderMarkers + MeetingReminderScheduler.cancellationMarkers(for: endedMeetings))
         // Carry forward newer same-author remote overrides on every remote
         // merge, and prune local override caches only when every bound
         // participant's remote snapshot is accounted for and remote state has

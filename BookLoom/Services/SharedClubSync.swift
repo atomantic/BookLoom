@@ -245,6 +245,9 @@ enum SharedClubSync {
     private static var queuedPublishes: [String: PublishRequest] = [:]
     private static var activePublishes: [String: Task<Bool, Never>] = [:]
     private static var activeRefreshes: [String: Task<Bool, Never>] = [:]
+    /// Successful publishes per zone, so a refresh can tell that its batch was
+    /// overtaken by one.
+    private static var completedPublishes: [String: Int] = [:]
 
     /// Persist a context mutation made on the publish/refresh path, logging and
     /// recording a sync failure on error instead of swallowing it. These saves
@@ -296,6 +299,9 @@ enum SharedClubSync {
             saveOrLog(context, club: club, what: "cover-data cleanup")
         }
         let zoneName = club.cloudZoneName
+        // Marked before the attempt, so a write that fails or is cut off by
+        // termination is retried by a later refresh.
+        PendingPublishStore.insert(zoneName)
         queuedPublishes[zoneName] = PublishRequest(
             club: club,
             context: context,
@@ -316,6 +322,11 @@ enum SharedClubSync {
         var latestPublishSucceeded = true
         while let request = queuedPublishes.removeValue(forKey: zoneName) {
             latestPublishSucceeded = await publish(request)
+            if latestPublishSucceeded { completedPublishes[zoneName, default: 0] += 1 }
+            // A write queued while this one was in flight is still unpublished.
+            if latestPublishSucceeded, queuedPublishes[zoneName] == nil {
+                PendingPublishStore.remove(zoneName)
+            }
         }
         activePublishes.removeValue(forKey: zoneName)
         return latestPublishSucceeded
@@ -421,12 +432,25 @@ enum SharedClubSync {
         // Refreshes can arrive from the scene timer, a CloudKit push, or the
         // page task independently of `synchronizeIfNeeded`. Never let one of
         // those readers query while this zone's queued local snapshot is still
-        // being written.
-        guard await waitForPendingPublishes(zoneName: target.zoneName) else {
-            // Keep the more useful publish failure visible. Fetching an older
-            // owner snapshot after a failed write can otherwise manufacture a
-            // secondary authorization warning from stale membership metadata.
-            return true
+        // being written. A publish that failed earlier is retried here first.
+        if activePublishes[target.zoneName] == nil, PendingPublishStore.contains(target.zoneName) {
+            publishIfNeeded(
+                club,
+                context: context,
+                localMemberID: localMemberID,
+                localMemberName: localMemberName,
+                service: service,
+                isEnabled: isEnabled
+            )
+        }
+        await waitForPendingPublishes(zoneName: target.zoneName)
+        guard club.modelContext != nil else { return true }
+        // A response that overlapped a publish may predate that write, so it is
+        // neither merged nor trusted to say the zone is gone. The next refresh
+        // decides.
+        let publishesBeforeFetch = completedPublishes[target.zoneName]
+        func overlappedPublish() -> Bool {
+            activePublishes[target.zoneName] != nil || completedPublishes[target.zoneName] != publishesBeforeFetch
         }
 
         let remoteBatch: MemberSnapshotBatch
@@ -434,6 +458,7 @@ enum SharedClubSync {
             remoteBatch = try await service.fetchMemberSnapshotBatch(target: target)
         } catch {
             if CKZoneAvailability.classify(error) == .zoneRemoved {
+                guard !overlappedPublish() else { return true }
                 guard removeUnavailableClub, !club.shareAwaitingInitialSync else {
                     logger.info("Newly accepted shared zone for \(club.name, privacy: .private) is still materializing")
                     return true
@@ -446,25 +471,25 @@ enum SharedClubSync {
                 SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
                 queuedPublishes.removeValue(forKey: zoneName)
                 let coverURLs = club.submissions?.map(\.coverURL) ?? []
+                let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
                 context.delete(club)
                 if saveOrLog(context, club: club, what: "orphan-club delete") {
+                    PendingPublishStore.remove(zoneName)
+                    MeetingReminderScheduler.cancelReminders(matching: reminderMarkers)
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
                 }
                 return false
-            } else {
-                let description = CloudKitErrorDescriber.describe(error)
-                SharedClubSyncStatus.shared.recordFailure(
-                    zoneName: club.cloudZoneName,
-                    operation: .refresh,
-                    error: error,
-                    isShareOwner: club.isShareOwner
-                )
-                logger.error("Member snapshot refresh failed: \(description, privacy: .public)")
             }
+            recordRefreshFailure(error, for: club)
+            logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return true
         }
-        guard club.modelContext != nil else { return true }
-        SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
+        guard club.modelContext != nil, !overlappedPublish() else { return true }
+        // Other members' changes still merge while a write is unpublished (the
+        // merge keeps this device's logs), but its failure must stay visible.
+        if !PendingPublishStore.contains(target.zoneName) {
+            SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
+        }
         if club.shareAwaitingInitialSync {
             club.shareAwaitingInitialSync = false
             guard saveOrLog(context, club: club, what: "share materialization") else { return false }
@@ -481,12 +506,7 @@ enum SharedClubSync {
                 let error = MemberSnapshotAuthorizationError(
                     rejectedRecordNames: authorization.rejectedRecordNames
                 )
-                SharedClubSyncStatus.shared.recordFailure(
-                    zoneName: club.cloudZoneName,
-                    operation: .refresh,
-                    error: error,
-                    isShareOwner: club.isShareOwner
-                )
+                recordRefreshFailure(error, for: club)
                 logger.error("Snapshot authorization failed for \(club.name, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 return false
             }
@@ -558,20 +578,31 @@ enum SharedClubSync {
             // MemberShareSnapshotStore.merge). Surface it instead of silently
             // diverging — the merge aborted before any delete pass ran, so no
             // remote-authored rows were dropped on a corrupted local read.
-            SharedClubSyncStatus.shared.recordFailure(
-                zoneName: club.cloudZoneName,
-                operation: .refresh,
-                error: error,
-                isShareOwner: club.isShareOwner
-            )
+            recordRefreshFailure(error, for: club)
             logger.error("Member snapshot merge failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
         }
         return true
     }
 
+    /// While a write is still unpublished, its publish failure stays visible.
+    private static func recordRefreshFailure(_ error: Error, for club: BookClub) {
+        guard !PendingPublishStore.contains(club.cloudZoneName) else { return }
+        SharedClubSyncStatus.shared.recordFailure(
+            zoneName: club.cloudZoneName,
+            operation: .refresh,
+            error: error,
+            isShareOwner: club.isShareOwner
+        )
+    }
+
     @discardableResult
     static func waitForPendingPublishes(zoneName: String) async -> Bool {
-        await activePublishes[zoneName]?.value ?? true
+        // Another publish can start before this caller resumes, so look again.
+        var succeeded = true
+        while let publish = activePublishes[zoneName] {
+            succeeded = await publish.value
+        }
+        return succeeded
     }
 
     static func refreshIfNeeded(
@@ -674,6 +705,7 @@ enum SharedClubSync {
         StatusOverrideStore.clear(forZone: target.zoneName)
         SubmissionDetailsOverrideStore.clear(forZone: target.zoneName)
         SubmissionDeletionStore.clear(forZone: target.zoneName)
+        PendingPublishStore.remove(target.zoneName)
         PollOverrideStore.clear(forZone: target.zoneName)
         MeetingOverrideStore.clear(forZone: target.zoneName)
         queuedPublishes.removeValue(forKey: target.zoneName)
@@ -716,6 +748,7 @@ struct ClubCleanupTarget: Codable, Equatable, Sendable {
 struct ClubAdminSideEffects {
     let cleanupClub: @MainActor (ClubCleanupTarget, String) async throws -> Void
     let revokeMember: @MainActor (BookClub, Set<String>) async throws -> Void
+    var cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
 
     static let production = ClubAdminSideEffects(
         cleanupClub: { target, memberID in
@@ -751,8 +784,10 @@ enum ClubAdminService {
         let isActive = zoneName == activeClubStore.activeClubZoneName
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
         let coverURLs = club.submissions?.map(\.coverURL) ?? []
+        let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
         context.delete(club)
         try context.save()
+        sideEffects.cancelMeetingReminders(reminderMarkers)
         BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
         if isActive {
             activeClubStore.clearActiveClub()

@@ -233,19 +233,17 @@ struct ScheduleMeetingView: View {
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             )
+            MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
         } catch {
             meetingLogger.error("Failed to save meeting: \(error.localizedDescription)")
-            context.rollback()
+            context.rollbackFailedSave()
             saveErrorMessage = "Your meeting wasn't saved. Please try again."
             return
         }
-        let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
         dismiss()
     }
 
     private func update(_ meeting: ClubMeeting) {
-        let staleReminderIdentifiers = MeetingReminderScheduler.identifiers(for: meeting)
         meeting.title = title.trimmed
         meeting.scheduledAt = scheduledAt
         meeting.hostName = hostName.trimmedOrNil ?? memberIdentity.name
@@ -265,14 +263,13 @@ struct ScheduleMeetingView: View {
                 actorMemberID: memberIdentity.memberID,
                 actorMemberName: memberIdentity.name
             )
+            MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
         } catch {
             meetingLogger.error("Failed to update meeting: \(error.localizedDescription)")
-            context.rollback()
+            context.rollbackFailedSave()
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
             return
         }
-        let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule, replacing: staleReminderIdentifiers) }
         dismiss()
     }
 }
@@ -410,21 +407,7 @@ struct MeetingDetailView: View {
 
                 Button {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
-                    if let club = meeting.bookClub {
-                        do {
-                            try ClubMeetingEditor.saveCompletionToggle(
-                                meeting,
-                                in: club,
-                                context: context,
-                                actorMemberID: memberIdentity.memberID,
-                                actorMemberName: memberIdentity.name
-                            )
-                        } catch {
-                            assertionFailure("Failed to save meeting changes: \(error.localizedDescription)")
-                        }
-                    } else {
-                        saveMeetingChanges()
-                    }
+                    saveCompletionToggle()
                 } label: {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")
                 }
@@ -469,6 +452,27 @@ struct MeetingDetailView: View {
         }
     }
 
+    private func saveCompletionToggle() {
+        guard let club = meeting.bookClub else {
+            saveMeetingChanges()
+            return
+        }
+        do {
+            try ClubMeetingEditor.saveCompletionToggle(
+                meeting,
+                in: club,
+                context: context,
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
+            )
+            // Completing cancels pending reminders; reopening restores future ones.
+            MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
+        } catch {
+            meetingLogger.error("Failed to save meeting completion: \(error.localizedDescription)")
+            saveErrorMessage = "Your meeting changes weren't saved. Please try again."
+        }
+    }
+
     @discardableResult
     private func saveMeetingChanges() -> Bool {
         do {
@@ -476,7 +480,7 @@ struct MeetingDetailView: View {
             return true
         } catch {
             meetingLogger.error("Failed to save meeting changes: \(error.localizedDescription)")
-            context.rollback()
+            context.rollbackFailedSave()
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
             return false
         }

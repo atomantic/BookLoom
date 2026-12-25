@@ -290,7 +290,7 @@ final class ClubActionCoordinatorTests: XCTestCase {
 
     func test_saveToPersonalLibraryInsertsBookMarkedRead() throws {
         let context = try makeContext()
-        let submission = BookSubmission(title: "Piranesi")
+        let submission = BookSubmission(title: "Piranesi", status: .completed)
         submission.externalProvider = "googleBooks"
         submission.externalID = "abc123"
         context.insert(submission)
@@ -320,5 +320,124 @@ final class ClubActionCoordinatorTests: XCTestCase {
         let books = try context.fetch(FetchDescriptor<LibraryBook>())
         XCTAssertEqual(books.count, 1, "second save should update the existing copy, not insert a duplicate")
         XCTAssertTrue(books.first?.didRead ?? false)
+    }
+
+    // MARK: - Results Submission Detail relies on
+
+    func test_markCompleteSucceedsAndLeavesShelfOfferOpenWithoutACopy() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Tuesday")
+        let proposed = BookSubmission(title: "Piranesi", status: .proposed)
+        club.addSubmission(proposed)
+        context.insert(club)
+
+        let coordinator = makeCoordinator(context: context)
+
+        XCTAssertTrue(coordinator.markComplete(proposed, in: club))
+        XCTAssertFalse(coordinator.hasPersonalLibraryCopy(of: proposed))
+    }
+
+    func test_saveToPersonalLibraryReusesManualCopyWithoutExternalIDs() throws {
+        let context = try makeContext()
+        let submission = BookSubmission(title: "Piranesi", author: "Susanna Clarke")
+        context.insert(submission)
+        let existing = LibraryBook(title: " piranesi ", author: "SUSANNA CLARKE")
+        context.insert(existing)
+
+        let coordinator = makeCoordinator(context: context)
+        XCTAssertTrue(coordinator.hasPersonalLibraryCopy(of: submission))
+        XCTAssertTrue(coordinator.saveToPersonalLibrary(submission))
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).count, 1)
+        XCTAssertTrue(existing.didRead)
+    }
+
+    func test_saveToPersonalLibraryKeepsUnfinishedBookUnread() throws {
+        let context = try makeContext()
+        let submission = BookSubmission(title: "Piranesi", status: .current)
+        context.insert(submission)
+
+        XCTAssertTrue(makeCoordinator(context: context).saveToPersonalLibrary(submission))
+
+        let books = try context.fetch(FetchDescriptor<LibraryBook>())
+        XCTAssertEqual(books.map(\.didRead), [false])
+    }
+
+    func test_shelfCopyPrefersISBNMatchOverTitleMatch() {
+        let submission = BookSubmission(title: "Piranesi", isbn: "9781635575637")
+        let sameTitle = LibraryBook(title: "Piranesi")
+        let sameISBN = LibraryBook(title: "Piranesi (Signed)", isbn: "978-1-63557-563-7")
+
+        XCTAssertTrue(submission.shelfCopy(in: [sameTitle, sameISBN]) === sameISBN)
+    }
+
+    func test_shelfCopyPrefersProviderMatchOverTitleMatch() {
+        let submission = BookSubmission(title: "Piranesi")
+        submission.externalProvider = "googleBooks"
+        submission.externalID = "abc123"
+        let titleOnly = LibraryBook(title: "Piranesi")
+        let exact = LibraryBook(title: "Another edition", externalProvider: "googleBooks", externalID: "abc123")
+
+        XCTAssertTrue(submission.shelfCopy(in: [titleOnly, exact]) === exact)
+    }
+
+    func test_moveSubmissionToImportsWithoutGoodreadsSourceFailsWithoutDeleting() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Tuesday")
+        let proposed = BookSubmission(title: "Piranesi", status: .proposed)
+        club.addSubmission(proposed)
+        context.insert(club)
+
+        let coordinator = makeCoordinator(context: context)
+        let didMove = coordinator.moveSubmissionToImports(proposed, inbox: GoodreadsImportInbox(defaults: nil), in: club)
+
+        XCTAssertFalse(didMove)
+        XCTAssertNil(coordinator.mutationError)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).count, 1)
+    }
+
+    func test_failedDeleteReportsErrorAndKeepsSubmission() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ClubActionCoordinatorTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("club.store")
+
+        let writable = try ModelContainer(
+            for: BookLoomApp.appSchema,
+            configurations: [ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)]
+        )
+        let seed = ModelContext(writable)
+        let seededClub = BookClub(name: "Tuesday")
+        seededClub.addSubmission(BookSubmission(title: "Piranesi", status: .proposed))
+        seed.insert(seededClub)
+        try seed.save()
+
+        // Reopened read-only so that every later `save()` genuinely fails.
+        let readOnly = try ModelContainer(
+            for: BookLoomApp.appSchema,
+            configurations: [ModelConfiguration(schema: BookLoomApp.appSchema, url: url, allowsSave: false, cloudKitDatabase: .none)]
+        )
+        let context = ModelContext(readOnly)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let submission = try XCTUnwrap(club.submissions?.first)
+
+        let zone = club.cloudZoneName
+        XCTAssertFalse(zone.isEmpty)
+        addTeardownBlock { @MainActor in
+            StatusOverrideStore.clear(forZone: zone)
+            SubmissionDeletionStore.clear(forZone: zone)
+        }
+
+        let coordinator = makeCoordinator(context: context)
+
+        // A failed change must not leave an override for a later publish either.
+        XCTAssertFalse(coordinator.markComplete(submission, in: club))
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+
+        XCTAssertFalse(coordinator.delete(submission, in: club))
+        XCTAssertNotNil(coordinator.mutationError)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).count, 1)
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
     }
 }

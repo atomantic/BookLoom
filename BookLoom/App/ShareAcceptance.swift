@@ -284,6 +284,9 @@ enum ShareAcceptance {
     ) async throws -> ShareAcceptanceOutcome {
 
         let zoneName = info.zoneName
+        // A re-accept must not merge under an in-flight publish. Wait before
+        // the lookup so a club deleted meanwhile is never held across it.
+        await SharedClubSync.waitForPendingPublishes(zoneName: zoneName)
         let descriptor = FetchDescriptor<BookClub>(
             predicate: #Predicate { $0.cloudZoneName == zoneName }
         )
@@ -293,8 +296,18 @@ enum ShareAcceptance {
             throw SharingError.conflictingLocalClub
         }
         let joined: BookClub
+        // Only an existing club can hold unpublished changes. Capture them
+        // before the bindings below change, as a refresh does.
+        var localSnapshot: MemberShareSnapshot?
         if let existingClub = zoneMatches.first {
             joined = existingClub
+            localSnapshot = MemberShareSnapshotStore.snapshot(
+                from: existingClub,
+                context: context,
+                authorMemberID: localMemberID,
+                authorName: localMemberName,
+                includeClubMeta: existingClub.isShareOwner
+            )
             logger.info("↺ Share accept matched existing owner-scoped zone \(info.zoneName, privacy: .public)")
         } else {
             joined = BookClub(name: info.title)
@@ -323,6 +336,7 @@ enum ShareAcceptance {
             joined.shareAwaitingInitialSync = false
             try MemberShareSnapshotStore.merge(
                 snapshots: authorization.snapshots,
+                localSnapshot: localSnapshot,
                 into: joined,
                 context: context,
                 localMemberID: localMemberID,

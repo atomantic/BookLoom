@@ -314,7 +314,11 @@ struct BookLoomApp: App {
     private func restoreAcceptedShares() async {
         guard Features.cloudKitSharing else { return }
         do {
-            let acceptedShares = try await CloudKitSharingService.shared.restoreAcceptedShares()
+            // Clubs already in the store are synchronized by `SharedClubSync`.
+            let localClubs = (try? sharedModelContainer.mainContext.fetch(FetchDescriptor<BookClub>())) ?? []
+            let acceptedShares = try await CloudKitSharingService.shared.restoreAcceptedShares(
+                skippingZoneKeys: CloudKitSharingService.restorationSkipKeys(for: localClubs)
+            )
             for info in acceptedShares {
                 do {
                     _ = try await ShareAcceptance.restoreAcceptedShare(

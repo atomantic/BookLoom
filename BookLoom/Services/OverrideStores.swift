@@ -1026,6 +1026,48 @@ enum SubmissionDeletionStore {
     }
 }
 
+/// The override logs of one zone as they were before a change. They live outside
+/// SwiftData, so a rollback doesn't undo them; restore them when a save fails or
+/// a later publish would send a change the user was told had failed.
+struct OverrideLogCheckpoint {
+    private let values: [(key: String, data: Data?)]
+
+    init(zone: String) {
+        let prefixes = [
+            StatusOverrideStore.prefix, SubmissionDetailsOverrideStore.prefix, SubmissionDeletionStore.prefix,
+            PollOverrideStore.prefix, MeetingOverrideStore.prefix
+        ]
+        values = zone.isEmpty ? [] : prefixes.map { ($0 + zone, UserDefaults.standard.data(forKey: $0 + zone)) }
+    }
+
+    func restore() {
+        for (key, data) in values {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+/// Zones holding local changes that CloudKit has not accepted yet. Persisted so
+/// a publish that failed (or never finished) is retried after a restart.
+enum PendingPublishStore {
+    static let key = "net.shadowpuppet.BookLoom.pendingPublishZones"
+
+    private static var zones: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    }
+
+    static func contains(_ zone: String) -> Bool { zones.contains(zone) }
+
+    static func insert(_ zone: String) {
+        guard !zone.isEmpty else { return }
+        UserDefaults.standard.set(Array(zones.union([zone])), forKey: key)
+    }
+
+    static func remove(_ zone: String) {
+        UserDefaults.standard.set(Array(zones.subtracting([zone])), forKey: key)
+    }
+}
+
 enum PollOverrideStore {
     static let prefix = "net.shadowpuppet.BookLoom.pollOverrides."
     private static var store: ZoneOverrideStore<PollOverrideEntry> {

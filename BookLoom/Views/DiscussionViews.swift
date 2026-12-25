@@ -95,7 +95,7 @@ struct DiscussionPromptCard: View {
             return true
         } catch {
             Self.logger.error("Failed to save discussion changes: \(error.localizedDescription)")
-            context.rollback()
+            context.rollbackFailedSave()
             saveErrorMessage = "Your discussion prompts weren't saved. Please try again."
             return false
         }

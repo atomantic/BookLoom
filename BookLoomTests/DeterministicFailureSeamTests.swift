@@ -5,6 +5,17 @@ import XCTest
 
 @MainActor
 final class DeterministicFailureSeamTests: XCTestCase {
+    // The hosted app shares this defaults domain: restore its markers.
+    private var savedPendingZones: [String]?
+
+    override func setUp() async throws {
+        savedPendingZones = UserDefaults.standard.stringArray(forKey: PendingPublishStore.key)
+    }
+
+    override func tearDown() async throws {
+        UserDefaults.standard.set(savedPendingZones, forKey: PendingPublishStore.key)
+    }
+
     func test_snapshotQueryDiscardsFirstPageWhenLaterPageFails() async {
         let record = CKRecord(recordType: "MemberShareSnapshot")
         let query = StubSnapshotQuery(
@@ -120,6 +131,35 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertEqual(maximumActiveCount, 1)
     }
 
+    /// A write queued behind an in-flight publish keeps the zone pending when
+    /// only the older write reaches CloudKit.
+    func test_queuedWriteThatFailsLeavesZonePending() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "First")
+        club.shareIsActive = true
+        club.creatorMemberID = "local"
+        context.insert(club)
+        try context.save()
+        let service = ControlledSnapshotService()
+        service.failsAfterFirstPublish = true
+
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: "local", localMemberName: "Reader",
+            service: service, isEnabled: true
+        )
+        try await waitUntil { service.published.count == 1 }
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: "local", localMemberName: "Reader",
+            service: service, isEnabled: true
+        )
+        service.releaseFirstPublish()
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+
+        XCTAssertEqual(service.published.count, 2)
+        XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
+    }
+
     func test_overlappingPublishesSerializeAndNewestSnapshotWins() async throws {
         let container = try makeContainer()
         let context = container.mainContext
@@ -149,9 +189,11 @@ final class DeterministicFailureSeamTests: XCTestCase {
             service: service,
             isEnabled: true
         )
+        XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
         service.releaseFirstPublish()
         await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
 
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
         XCTAssertEqual(service.maximumActivePublishes, 1)
         XCTAssertEqual(service.published.count, 2)
         XCTAssertEqual(service.published.last?.clubMeta?.name, "Newest")
@@ -803,6 +845,7 @@ private final class ManualGate {
 
 @MainActor
 private final class ControlledSnapshotService: MemberSnapshotSyncing {
+    var failsAfterFirstPublish = false
     private(set) var published: [MemberShareSnapshot] = []
     private(set) var maximumActivePublishes = 0
     private var activePublishes = 0
@@ -816,6 +859,7 @@ private final class ControlledSnapshotService: MemberSnapshotSyncing {
             await withCheckedContinuation { firstContinuation = $0 }
         }
         activePublishes -= 1
+        if failsAfterFirstPublish, published.count > 1 { throw CKError(.networkUnavailable) }
     }
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
