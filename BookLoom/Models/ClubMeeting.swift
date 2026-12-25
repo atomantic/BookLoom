@@ -95,9 +95,21 @@ final class ClubMeeting {
               components.scheme?.lowercased() == "https",
               let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil,
-              components.port.map({ (1...65535).contains($0) }) ?? true
+              hasValidExplicitPort(in: trimmed)
         else { return nil }
         return components.url
+    }
+
+    /// A missing port is fine. An explicit one must parse as an integer in 1...65535,
+    /// which `URLComponents.port` alone does not guarantee (it returns nil on overflow).
+    private static func hasValidExplicitPort(in urlString: String) -> Bool {
+        guard let schemeEnd = urlString.range(of: "://") else { return false }
+        let authority = urlString[schemeEnd.upperBound...].prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        guard let hostPort = authority.split(separator: "@", omittingEmptySubsequences: false).last,
+              let colon = hostPort.lastIndex(of: ":")
+        else { return true }
+        guard let port = Int(hostPort[hostPort.index(after: colon)...]) else { return false }
+        return (1...65535).contains(port)
     }
 
     /// The trimmed link when it passes `validatedMeetingURL`, otherwise an empty string.

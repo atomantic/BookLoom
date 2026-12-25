@@ -193,7 +193,9 @@ final class ClubLogisticsTests: XCTestCase {
             "https:example.com",
             "https://alex:hunter2@example.com/call",
             "https://example.com:65536/call",
-            "https://example.com:0/call"
+            "https://example.com:0/call",
+            "https://example.com:99999999999999999999999/call",
+            "https://example.com:/call"
         ]
         for raw in rejected {
             XCTAssertNil(ClubMeeting.validatedMeetingURL(from: raw), "Expected rejection for \(raw)")
