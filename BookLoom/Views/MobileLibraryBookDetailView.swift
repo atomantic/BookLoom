@@ -7,8 +7,10 @@ struct MobileLibraryBookDetailView: View {
     let activeClub: BookClub?
     let onAddToClub: () -> ShelfClubAddOutcome
     let onDelete: () -> Void
-    let onSave: () -> Void
-    @State private var priceText: String
+    let onSave: () -> Bool
+    @Environment(\.modelContext) private var context
+    @State private var priceDraft: ShelfPriceDraft
+    @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var clubAddOutcome: ShelfClubAddOutcome?
@@ -21,14 +23,14 @@ struct MobileLibraryBookDetailView: View {
         activeClub: BookClub?,
         onAddToClub: @escaping () -> ShelfClubAddOutcome,
         onDelete: @escaping () -> Void,
-        onSave: @escaping () -> Void
+        onSave: @escaping () -> Bool
     ) {
         self.book = book
         self.activeClub = activeClub
         self.onAddToClub = onAddToClub
         self.onDelete = onDelete
         self.onSave = onSave
-        _priceText = State(initialValue: LibraryBookEditor.priceText(for: book))
+        _priceDraft = State(initialValue: ShelfPriceDraft(book))
     }
 
     var body: some View {
@@ -69,11 +71,7 @@ struct MobileLibraryBookDetailView: View {
                 showingCoverZoom = false
             }
         }
-        .alert(clubAddOutcome?.title ?? "", isPresented: clubAddAlertPresented) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(clubAddOutcome?.message ?? "")
-        }
+        .shelfClubAddAlert($clubAddOutcome)
     }
 
     private var heroCard: some View {
@@ -134,9 +132,12 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
+        let previousCoverURL = book.coverURL
         book.coverURL = newCoverURL
         book.updatedAt = .now
-        onSave()
+        if onSave() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private var descriptionCard: some View {
@@ -273,10 +274,16 @@ struct MobileLibraryBookDetailView: View {
         MobileBookEditCard(title: "Purchase", systemImage: "creditcard.fill") {
             BookLoomCompactTextField(
                 "Paid",
-                text: $priceText,
+                text: Binding(
+                    get: { priceDraft.text },
+                    set: { priceDraft.type($0, into: book) }
+                ),
                 placeholder: CurrencyTextCodec.editableText(for: 0),
                 keyboard: .decimalPad
             )
+            .focused($isPriceFocused)
+            .onChange(of: isPriceFocused) { priceDraft.accept(book) }
+            .onChange(of: book.purchasePriceCents) { priceDraft.refresh(book) }
             BookLoomCompactTextField("Purchased from", text: $book.purchaseSource)
 
             if hasPurchaseDetails {
@@ -322,16 +329,15 @@ struct MobileLibraryBookDetailView: View {
             Button {
                 clubAddOutcome = onAddToClub()
             } label: {
-                Label(clubAddButtonTitle, systemImage: clubAddButtonSystemImage)
+                ShelfClubAddButtonLabel(activeClub: activeClub, isInClub: isInActiveClub)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(BookLoomSecondaryButtonStyle())
             .disabled(activeClub == nil || isInActiveClub)
 
             Button {
-                editor.applyPrice(from: priceText)
                 book.updatedAt = .now
-                onSave()
+                _ = onSave()
                 dismiss()
             } label: {
                 Label("Save Changes", systemImage: "square.and.arrow.down")
@@ -347,7 +353,7 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private var hasPurchaseDetails: Bool {
-        !priceText.trimmed.isEmpty || book.purchasePriceCents != nil || !book.purchaseSource.trimmed.isEmpty
+        !priceDraft.text.trimmed.isEmpty || book.purchasePriceCents != nil || !book.purchaseSource.trimmed.isEmpty
     }
 
     private var hasGiftDetails: Bool {
@@ -362,26 +368,6 @@ struct MobileLibraryBookDetailView: View {
         activeClub?.containsLibraryBook(book) ?? false
     }
 
-    private var clubAddButtonTitle: String {
-        guard let activeClub else { return "Add to Club" }
-        return isInActiveClub ? "In \(activeClub.name)" : "Add to \(activeClub.name)"
-    }
-
-    private var clubAddButtonSystemImage: String {
-        isInActiveClub ? "checkmark.seal.fill" : "person.2.fill"
-    }
-
-    private var clubAddAlertPresented: Binding<Bool> {
-        Binding(
-            get: { clubAddOutcome != nil },
-            set: { isPresented in
-                if !isPresented {
-                    clubAddOutcome = nil
-                }
-            }
-        )
-    }
-
     private var heroLayout: AnyLayout {
         dynamicTypeSize.adaptiveLayout(expanded: VStackLayout(alignment: .leading, spacing: 14), compact: HStackLayout(spacing: 16))
     }
@@ -391,26 +377,28 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        let previousCoverURL = book.coverURL
         book.applyMetadata(candidate)
-        onSave()
+        if onSave() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private func clearPrice() {
-        priceText = ""
-        book.purchasePriceCents = nil
+        priceDraft.clear(book)
         book.purchaseSource = ""
         book.updatedAt = .now
-        onSave()
+        _ = onSave()
     }
 
     private func markReturned() {
         editor.clearLoan()
-        onSave()
+        _ = onSave()
     }
 
     private func clearGiftPlan() {
         editor.clearGiftPlan()
-        onSave()
+        _ = onSave()
     }
 }
 

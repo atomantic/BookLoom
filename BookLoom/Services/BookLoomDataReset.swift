@@ -200,7 +200,7 @@ enum BookLoomDataReset {
         // SwiftData models become invalid once their deletion is committed.
         // Capture the value-only CloudKit cleanup inputs while they are live,
         // but defer the actual side effect until after the save succeeds.
-        let cleanupTargets = clubs.map(ClubCleanupTarget.init)
+        let cleanupTargets = clubs.map { ClubCleanupTarget($0, localMemberID: memberID) }
         let pendingBatchID = UUID()
         let managesPendingCleanup = persistCleanupRecovery && !cleanupTargets.isEmpty
         if managesPendingCleanup {

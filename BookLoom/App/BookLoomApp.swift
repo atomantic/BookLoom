@@ -142,6 +142,7 @@ struct BookLoomApp: App {
                 .environment(activeClubStore)
                 .environment(goodreadsInbox)
                 .environment(shareAcceptance)
+                .onAppear { goodreadsInbox.modelContext = sharedModelContainer.mainContext }
                 .preferredColorScheme(AppAppearance.resolved(from: appAppearanceRaw).preferredColorScheme)
                 .modifier(ScreenshotAppearanceOverride())
                 .modifier(ScreenshotDynamicTypeOverride())

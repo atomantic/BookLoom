@@ -189,36 +189,45 @@ struct InviteView: View {
             CloudSharingControllerView(
                 share: share,
                 container: sharingService.cloudKitContainer(),
-                onSaveFailure: { error in
-                    controllerErrorMessage = InviteLoadError.from(error).body
-                },
-                onShareSaved: { savedShare in
-                    do {
-                        try ClubSharingState.recordSavedShare(savedShare, for: club, context: context)
-                        self.share = savedShare
-                    } catch {
-                        controllerErrorMessage = "The invitation was saved in iCloud, but BookLoom couldn't update its local sharing status. Close this sheet and try again."
-                    }
-                },
-                onSharingStopped: {
-                    do {
-                        try ClubSharingState.recordStoppedSharing(for: club, context: context)
-                        self.share = nil
-                        didStopSharing = true
-                    } catch {
-                        controllerErrorMessage = "iCloud stopped sharing, but BookLoom couldn't save that status locally. Close this sheet and reopen the club."
-                    }
-                }
+                onSaveFailure: { shareSaveFailed($0) },
+                onShareSaved: { shareSaved($0) },
+                onSharingStopped: { sharingStopped() }
             )
             .ignoresSafeArea()
             #else
             MacCloudSharingPickerView(
                 clubName: club.name,
                 share: share,
-                container: sharingService.cloudKitContainer()
+                container: sharingService.cloudKitContainer(),
+                onSaveFailure: { shareSaveFailed($0) },
+                onShareSaved: { shareSaved($0) },
+                onSharingStopped: { sharingStopped() }
             )
             .frame(minWidth: 460, minHeight: 300)
             #endif
+        }
+    }
+
+    private func shareSaveFailed(_ error: Error) {
+        controllerErrorMessage = InviteLoadError.from(error).body
+    }
+
+    private func shareSaved(_ savedShare: CKShare) {
+        do {
+            try ClubSharingState.recordSavedShare(savedShare, for: club, context: context)
+            share = savedShare
+        } catch {
+            controllerErrorMessage = "The invitation was saved in iCloud, but BookLoom couldn't update its local sharing status. Close this sheet and try again."
+        }
+    }
+
+    private func sharingStopped() {
+        do {
+            try ClubSharingState.recordStoppedSharing(for: club, context: context)
+            share = nil
+            didStopSharing = true
+        } catch {
+            controllerErrorMessage = "iCloud stopped sharing, but BookLoom couldn't save that status locally. Close this sheet and reopen the club."
         }
     }
 
@@ -349,9 +358,17 @@ enum InviteLoadError: Equatable {
     var actionHint: String? {
         switch self {
         case .notSignedIntoICloud:
-            return "Open Settings → tap \"Sign in to your iPhone\" at the top, then come back."
+            #if os(macOS)
+            return "Open System Settings and sign in with your Apple Account, then come back."
+            #else
+            return "Open Settings and sign in with your Apple Account, then come back."
+            #endif
         case .iCloudDriveOff:
-            return "Open Settings → [Your Name] → iCloud → turn on iCloud Drive, then come back."
+            #if os(macOS)
+            return "Open System Settings → Apple Account → iCloud, turn on iCloud Drive, then come back."
+            #else
+            return "Open Settings → Apple Account → iCloud, turn on iCloud Drive, then come back."
+            #endif
         case .productionSchemaMissing:
             return "Run a Development build once, create an invite, then deploy schema changes in CloudKit Console."
         case .networkUnavailable, .other:

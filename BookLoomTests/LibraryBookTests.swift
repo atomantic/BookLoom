@@ -173,4 +173,43 @@ final class MemberIdentityMatchTests: XCTestCase {
             memberName: "Alex"
         ))
     }
+
+    func test_submissionMatchesManualShelfBookByTitleAndAuthor() {
+        let submission = BookSubmission(title: "Piranesi", author: "Susanna Clarke")
+
+        XCTAssertTrue(submission.matchesLibraryBook(LibraryBook(title: " piranesi ", author: "SUSANNA CLARKE")))
+        XCTAssertTrue(submission.matchesLibraryBook(LibraryBook(title: "Piranesi", author: "")))
+        XCTAssertFalse(submission.matchesLibraryBook(LibraryBook(title: "Piranesi", author: "Someone Else")))
+        XCTAssertFalse(submission.matchesLibraryBook(LibraryBook(title: "Circe", author: "Susanna Clarke")))
+    }
+
+    func test_submissionMatchesShelfBookByISBNOrExternalID() {
+        let submission = BookSubmission(
+            title: "Project Hail Mary",
+            author: "Andy Weir",
+            isbn: "9780593135204",
+            externalProvider: BookMetadataProvider.openLibrary.rawValue,
+            externalID: "/works/OL21745884W"
+        )
+        let sameISBN = LibraryBook(title: "Different Edition Title", author: "")
+        sameISBN.isbn = "9780593135204"
+        let sameExternalID = LibraryBook(title: "Renamed", author: "")
+        sameExternalID.externalProvider = submission.externalProvider
+        sameExternalID.externalID = submission.externalID
+
+        XCTAssertTrue(submission.matchesLibraryBook(sameISBN))
+        XCTAssertTrue(submission.matchesLibraryBook(sameExternalID))
+        XCTAssertFalse(submission.matchesLibraryBook(LibraryBook(title: "", author: "")))
+    }
+
+    func test_clubContainsLibraryBookOnlyWhenASubmissionMatches() {
+        let club = BookClub(name: "Night Owls")
+        let book = LibraryBook(title: "Piranesi", author: "Susanna Clarke")
+        XCTAssertFalse(club.containsLibraryBook(book))
+
+        club.addSubmission(BookSubmission(title: "Piranesi", author: "Susanna Clarke"))
+
+        XCTAssertTrue(club.containsLibraryBook(book))
+        XCTAssertFalse(club.containsLibraryBook(LibraryBook(title: "Circe", author: "Madeline Miller")))
+    }
 }

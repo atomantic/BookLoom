@@ -117,6 +117,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// 1 MB (1024 * 1024) per-record limit so the encoded record — which also
     /// carries metadata fields and CloudKit's own overhead — stays under it.
     private static let maxSnapshotBytes = 900 * 1024
+    private static let maxRecordsPerModify = 400
 
     /// Lazy so we never construct a CKContainer until a code path that has
     /// already passed the `Features.cloudKitSharing` gate calls a method.
@@ -556,11 +557,12 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         return Self.acceptedParticipantCount(in: share)
     }
 
-    /// Member-side cleanup: remove the local member's `MemberShareSnapshot`
-    /// record so other participants stop seeing their contributions, then
-    /// drop the shared zone from `sharedCloudDatabase`. The latter is how
-    /// CloudKit models a participant leaving a share — it removes them from
-    /// the share's participant list without affecting the owner's data.
+    /// Member-side cleanup: remove every `MemberShareSnapshot` this person
+    /// wrote (one per device or install) so other participants stop seeing
+    /// their contributions, then drop the shared zone from
+    /// `sharedCloudDatabase`. The latter is how CloudKit models a participant
+    /// leaving a share — it removes them from the share's participant list
+    /// without affecting the owner's data.
     func leaveShare(for club: BookClub, localMemberID: String) async throws {
         guard Features.cloudKitSharing else { return }
         guard !club.isOwner else {
@@ -569,29 +571,90 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         try await leaveShare(
             zoneName: club.cloudZoneName,
             ownerUserRecordName: club.ownerUserRecordName,
-            localMemberID: localMemberID
+            memberIDs: club.relatedMemberIDs(to: localMemberID)
         )
     }
 
-    func leaveShare(zoneName: String, ownerUserRecordName: String?, localMemberID: String) async throws {
+    func leaveShare(zoneName: String, ownerUserRecordName: String?, memberIDs: Set<String>) async throws {
         guard Features.cloudKitSharing else { return }
         guard let ownerName = ownerUserRecordName?.trimmedOrNil else {
             throw SharingError.missingOwnerUserRecordName
         }
-        guard !localMemberID.isEmpty else { throw SharingError.missingLocalMemberID }
-        let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName)
-        let memberRecordID = CKRecord.ID(recordName: Self.memberRecordPrefix + localMemberID, zoneID: zoneID)
-        // Clear our contribution before leaving. If this fails transiently,
-        // keep the local club and share membership intact so the user can
-        // retry instead of leaving an unauthorized snapshot that blocks the
-        // owner's next provenance-checked refresh.
+        let database = sharedDB
+        try await Self.deleteOwnSnapshotsAndLeave(
+            zoneID: CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName),
+            memberIDs: memberIDs,
+            query: queryFactory(database),
+            currentUserRecordName: { try await self.container.userRecordID().recordName },
+            deleteRecords: { recordIDs in
+                // Atomic mode would fail the whole batch when one known ID is
+                // already absent.
+                try await database.modifyRecords(saving: [], deleting: recordIDs, atomically: false).deleteResults
+            },
+            deleteZone: { zoneID in
+                let result = try await database.modifyRecordZones(saving: [], deleting: [zoneID])
+                try result.deleteResults[zoneID]?.get()
+            }
+        )
+        Self.logger.info("👋 Left share \(zoneName, privacy: .public)")
+    }
+
+    /// Any discovery or delete failure other than "already gone" throws before
+    /// `deleteZone`: once share access is revoked nobody can clean up what is
+    /// left behind.
+    static func deleteOwnSnapshotsAndLeave(
+        zoneID: CKRecordZone.ID,
+        memberIDs: Set<String>,
+        query: any MemberSnapshotQuerying,
+        currentUserRecordName: () async throws -> String,
+        creatorUserRecordName: (CKRecord) -> String? = { $0.creatorUserRecordID?.recordName },
+        deleteRecords: ([CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>],
+        deleteZone: (CKRecordZone.ID) async throws -> Void
+    ) async throws {
+        let knownMemberIDs = memberIDs.filter { !$0.isEmpty }
+        guard !knownMemberIDs.isEmpty else { throw SharingError.missingLocalMemberID }
+        var recordIDs = Set(knownMemberIDs.map {
+            CKRecord.ID(recordName: memberRecordPrefix + $0, zoneID: zoneID)
+        })
+
+        // CloudKit reports our own records under either the database-relative
+        // alias or the account's stable record name.
+        let ownCreatorNames: Set<String> = [CKCurrentUserDefaultName, try await currentUserRecordName()]
         do {
-            _ = try await sharedDB.modifyRecords(saving: [], deleting: [memberRecordID])
+            var page = try await query.firstPage(recordType: memberSnapshotRecordType, zoneID: zoneID)
+            while true {
+                for recordResult in page.records {
+                    do {
+                        let record = try recordResult.get()
+                        if let creator = creatorUserRecordName(record), ownCreatorNames.contains(creator) {
+                            recordIDs.insert(record.recordID)
+                        }
+                    } catch {
+                        guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+                    }
+                }
+                guard page.hasMore else { break }
+                page = try await query.nextPage()
+            }
         } catch {
             guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
         }
-        _ = try await sharedDB.modifyRecordZones(saving: [], deleting: [zoneID])
-        Self.logger.info("👋 Left share \(zoneName, privacy: .public)")
+
+        // CloudKit rejects oversized modify requests, which no retry would fix.
+        let pending = Array(recordIDs)
+        for start in stride(from: 0, to: pending.count, by: maxRecordsPerModify) {
+            let batch = Array(pending[start..<min(start + maxRecordsPerModify, pending.count)])
+            do {
+                for result in try await deleteRecords(batch).values {
+                    if case .failure(let error) = result, !CKZoneAvailability.confirmsRemoval(error) {
+                        throw error
+                    }
+                }
+            } catch {
+                guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+            }
+        }
+        try await deleteZone(zoneID)
     }
 
     // MARK: - Private helpers
@@ -664,14 +727,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
 
     private func rootRecord(zoneID: CKRecordZone.ID, in database: CKDatabase) async throws -> CKRecord {
         try await database.record(for: CKRecord.ID(recordName: Self.rootRecordName, zoneID: zoneID))
-    }
-
-    private func fetchMemberSnapshots(zoneID: CKRecordZone.ID, in database: CKDatabase) async throws -> [MemberShareSnapshot] {
-        try await Self.fetchMemberSnapshots(
-            zoneID: zoneID,
-            query: queryFactory(database),
-            decode: decodeMemberSnapshot
-        )
     }
 
     private func fetchMemberSnapshotBatch(
@@ -757,23 +812,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         return snapshots
     }
 
-    static func fetchMemberSnapshots(
-        zoneID: CKRecordZone.ID,
-        query: any MemberSnapshotQuerying,
-        decode: (CKRecord) throws -> MemberShareSnapshot
-    ) async throws -> [MemberShareSnapshot] {
-        var snapshots: [MemberShareSnapshot] = []
-        var page = try await query.firstPage(recordType: memberSnapshotRecordType, zoneID: zoneID)
-        while true {
-            for recordResult in page.records {
-                snapshots.append(try decode(recordResult.get()))
-            }
-            guard page.hasMore else { break }
-            page = try await query.nextPage()
-        }
-        return snapshots
-    }
-
     /// Owner-side bootstrap: write the owner's MemberShareSnapshot record
     /// immediately after creating the share so members joining for the first
     /// time have something to import.
@@ -784,6 +822,9 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         ownerName: String,
         parentRootID: CKRecord.ID
     ) async throws {
+        guard !ownerMemberID.isEmpty else {
+            throw SharingError.missingLocalMemberID
+        }
         let snapshot = MemberShareSnapshotStore.snapshot(
             from: club,
             context: context,
@@ -799,12 +840,12 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             record = CKRecord(recordType: Self.memberSnapshotRecordType, recordID: recordID)
         }
         // Tie the per-member record to the share root so it's covered by the
-        // CKShare permissions.
-        if let rootRecord = try? await privateDB.record(for: parentRootID) {
-            record.parent = CKRecord.Reference(record: rootRecord, action: .none)
-        }
+        // CKShare permissions. The caller already holds the root, so reference
+        // it by ID rather than re-fetching it (a swallowed fetch error here
+        // would save the snapshot outside the share).
+        record.parent = CKRecord.Reference(recordID: parentRootID, action: .none)
         try applyMemberSnapshot(snapshot, to: record)
-        try await saveRootRecord(record, in: privateDB)
+        try await saveMemberSnapshot(snapshot, record: record, in: privateDB)
     }
 
     /// Immediately after `container.accept`, the shared zone may not be
@@ -886,6 +927,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             try await saveRootRecord(record, in: database)
         } catch {
             guard let serverRecord = conflictServerRecord(from: error) else { throw error }
+            serverRecord.parent = record.parent
             try applyMemberSnapshot(snapshot, to: serverRecord)
             try await saveRootRecord(serverRecord, in: database)
         }

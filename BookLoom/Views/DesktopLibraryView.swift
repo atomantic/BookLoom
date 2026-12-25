@@ -29,6 +29,8 @@ struct DesktopLibraryView: View {
                 if let selectedBook {
                     LibraryBookDetailView(
                         book: selectedBook,
+                        activeClub: activeClub,
+                        onAddToClub: { addToClub(selectedBook) },
                         onDelete: { pendingDeleteBook = selectedBook }
                     )
                         .id(selectedBook.persistentModelID)
@@ -256,6 +258,16 @@ struct DesktopLibraryView: View {
         }
     }
 
+    private func addToClub(_ book: LibraryBook) -> ShelfClubAddOutcome {
+        .adding(
+            book,
+            to: activeClub,
+            memberID: memberIdentity.memberID,
+            memberName: memberIdentity.name,
+            context: context
+        )
+    }
+
     private func saveNewBook(_ draft: AddBookDraft, action: AddBookComposerAction) throws -> LibraryBook {
         try LibraryMutationService.addBook(
             from: draft,
@@ -265,14 +277,6 @@ struct DesktopLibraryView: View {
             memberName: memberIdentity.name,
             context: context
         )
-    }
-
-    private func saveContext() {
-        do {
-            try LibraryMutationService.savePersonalLibraryChanges(context: context)
-        } catch {
-            presentMutationError(error)
-        }
     }
 
     private func presentMutationError(_ error: Error) {

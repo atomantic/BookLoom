@@ -203,8 +203,10 @@ extension MemberShareSnapshotStore {
         }
 
         let deletedSubmissionIDs = Set(deletionsByID.keys)
+        var deletedCoverURLs: [String] = []
         for selectionID in deletedSubmissionIDs {
             if let sub = submissionsByID.removeValue(forKey: selectionID) {
+                deletedCoverURLs.append(sub.coverURL)
                 context.delete(sub)
             }
         }
@@ -267,6 +269,7 @@ extension MemberShareSnapshotStore {
         for (selectionID, sub) in submissionsByID where canonicalSubmissions[selectionID] == nil {
             if isAuthor(localMemberID, of: sub.submittedByMemberID) { continue }
             if preservingMemberIDs.contains(sub.submittedByMemberID) { continue }
+            deletedCoverURLs.append(sub.coverURL)
             context.delete(sub)
         }
 
@@ -465,6 +468,7 @@ extension MemberShareSnapshotStore {
         club.pruneAcknowledgedSubmissionDeletions(merged: allDeletions)
 
         try context.save()
+        BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)
 
         if !notificationEvents.isEmpty {
             notify(notificationEvents)

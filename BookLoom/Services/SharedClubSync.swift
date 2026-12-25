@@ -445,8 +445,11 @@ enum SharedClubSync {
                 logger.info("Shared zone for \(clubName, privacy: .private) is gone — removing local club")
                 SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
                 queuedPublishes.removeValue(forKey: zoneName)
+                let coverURLs = club.submissions?.map(\.coverURL) ?? []
                 context.delete(club)
-                saveOrLog(context, club: club, what: "orphan-club delete")
+                if saveOrLog(context, club: club, what: "orphan-club delete") {
+                    BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
+                }
                 return false
             } else {
                 let description = CloudKitErrorDescriber.describe(error)
@@ -656,7 +659,7 @@ enum SharedClubSync {
                     try await CloudKitSharingService.shared.leaveShare(
                         zoneName: target.zoneName,
                         ownerUserRecordName: target.ownerUserRecordName,
-                        localMemberID: localMemberID
+                        memberIDs: target.memberIDs.union([localMemberID])
                     )
                 }
             } catch {
@@ -681,15 +684,30 @@ struct ClubCleanupTarget: Codable, Equatable, Sendable {
     let clubName: String
     let ownerUserRecordName: String?
     let shareIsActive: Bool
+    /// Every device identity of the local person, captured while the club is
+    /// still live so a leave (or a later retry) can delete all their snapshots.
+    let memberIDs: Set<String>
 
     var isOwner: Bool { ownerUserRecordName == nil }
 
     @MainActor
-    init(_ club: BookClub) {
+    init(_ club: BookClub, localMemberID: String) {
         zoneName = club.cloudZoneName
         clubName = club.name
         ownerUserRecordName = club.ownerUserRecordName
         shareIsActive = club.shareIsActive
+        memberIDs = club.relatedMemberIDs(to: localMemberID)
+            .union(localMemberID.isEmpty ? [] : [localMemberID])
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        zoneName = try container.decode(String.self, forKey: .zoneName)
+        clubName = try container.decode(String.self, forKey: .clubName)
+        ownerUserRecordName = try container.decodeIfPresent(String.self, forKey: .ownerUserRecordName)
+        shareIsActive = try container.decode(Bool.self, forKey: .shareIsActive)
+        // Pending cleanups persisted by earlier builds have no member IDs.
+        memberIDs = try container.decodeIfPresent(Set<String>.self, forKey: .memberIDs) ?? []
     }
 }
 
@@ -730,9 +748,11 @@ enum ClubAdminService {
     ) async throws {
         let zoneName = club.cloudZoneName
         let isActive = zoneName == activeClubStore.activeClubZoneName
-        try await sideEffects.cleanupClub(ClubCleanupTarget(club), localMemberID)
+        try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
+        let coverURLs = club.submissions?.map(\.coverURL) ?? []
         context.delete(club)
         try context.save()
+        BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
         if isActive {
             activeClubStore.clearActiveClub()
         }

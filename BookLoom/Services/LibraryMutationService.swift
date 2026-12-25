@@ -27,8 +27,10 @@ enum LibraryMutationService {
     }
 
     static func delete(_ books: [LibraryBook], context: ModelContext) throws {
+        let coverURLs = books.map(\.coverURL)
         books.forEach(context.delete)
         try commit(books.count == 1 ? "delete this book" : "delete these books", context: context)
+        BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
     }
 
     static func addBook(

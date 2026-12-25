@@ -5,19 +5,30 @@ import SwiftData
 struct LibraryBookDetailView: View {
     @Environment(\.modelContext) private var context
     @Bindable var book: LibraryBook
+    let activeClub: BookClub?
+    let onAddToClub: () -> ShelfClubAddOutcome
     let onDelete: () -> Void
 
-    @State private var priceText: String
+    @State private var priceDraft: ShelfPriceDraft
+    @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var mutationError: LibraryMutationError?
+    @State private var clubAddOutcome: ShelfClubAddOutcome?
 
     private var editor: LibraryBookEditor { LibraryBookEditor(book) }
 
-    init(book: LibraryBook, onDelete: @escaping () -> Void) {
+    init(
+        book: LibraryBook,
+        activeClub: BookClub?,
+        onAddToClub: @escaping () -> ShelfClubAddOutcome,
+        onDelete: @escaping () -> Void
+    ) {
         self.book = book
+        self.activeClub = activeClub
+        self.onAddToClub = onAddToClub
         self.onDelete = onDelete
-        _priceText = State(initialValue: LibraryBookEditor.priceText(for: book))
+        _priceDraft = State(initialValue: ShelfPriceDraft(book))
     }
 
     var body: some View {
@@ -25,6 +36,8 @@ struct LibraryBookDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 LibraryBookHero(
                     book: book,
+                    activeClub: activeClub,
+                    onAddToClub: { clubAddOutcome = onAddToClub() },
                     onFindMetadata: { showingMetadataSearch = true },
                     onViewCover: { showingCoverZoom = true },
                     onDelete: onDelete,
@@ -63,6 +76,7 @@ struct LibraryBookDetailView: View {
         } message: {
             Text(mutationError?.localizedDescription ?? "The book couldn't be saved.")
         }
+        .shelfClubAddAlert($clubAddOutcome)
     }
 
     private var detailsCard: some View {
@@ -106,9 +120,16 @@ struct LibraryBookDetailView: View {
             propertyButtonGrid
             TextField(
                 "Paid",
-                text: $priceText,
+                text: Binding(
+                    get: { priceDraft.text },
+                    set: { priceDraft.type($0, into: book) }
+                ),
                 prompt: Text(CurrencyTextCodec.editableText(for: 0))
             )
+            .focused($isPriceFocused)
+            .onChange(of: isPriceFocused) { priceDraft.accept(book) }
+            .onChange(of: book.purchasePriceCents) { priceDraft.refresh(book) }
+            .onSubmit { priceDraft.accept(book) }
             TextField("Purchased from", text: $book.purchaseSource)
             Button {
                 clearPrice()
@@ -116,7 +137,7 @@ struct LibraryBookDetailView: View {
                 Label("Clear Price", systemImage: "xmark.circle")
             }
             .buttonStyle(BookLoomSecondaryButtonStyle())
-            .disabled(priceText.trimmed.isEmpty && book.purchasePriceCents == nil)
+            .disabled(priceDraft.text.trimmed.isEmpty && book.purchasePriceCents == nil)
         }
         .textFieldStyle(.roundedBorder)
         .bookLoomCard(padding: 12)
@@ -213,30 +234,38 @@ struct LibraryBookDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        let previousCoverURL = book.coverURL
         book.applyMetadata(candidate)
-        saveChanges()
+        if saveChanges() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
+        let previousCoverURL = book.coverURL
         book.coverURL = newCoverURL
-        saveChanges()
+        if saveChanges() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
-    private func saveChanges() {
-        editor.applyPrice(from: priceText)
+    @discardableResult
+    private func saveChanges() -> Bool {
         book.updatedAt = .now
         do {
             try LibraryMutationService.savePersonalLibraryChanges(context: context)
+            priceDraft.accept(book)
+            return true
         } catch {
             mutationError = error as? LibraryMutationError
                 ?? LibraryMutationError(operation: "save this book", underlying: error)
-            priceText = LibraryBookEditor.priceText(for: book)
+            priceDraft = ShelfPriceDraft(book)
+            return false
         }
     }
 
     private func clearPrice() {
-        priceText = ""
-        book.purchasePriceCents = nil
+        priceDraft.clear(book)
         saveChanges()
     }
 
@@ -253,6 +282,8 @@ struct LibraryBookDetailView: View {
 
 private struct LibraryBookHero: View {
     @Bindable var book: LibraryBook
+    let activeClub: BookClub?
+    let onAddToClub: () -> Void
     let onFindMetadata: () -> Void
     let onViewCover: () -> Void
     let onDelete: () -> Void
@@ -330,6 +361,13 @@ private struct LibraryBookHero: View {
     }
 
     @ViewBuilder private var heroActions: some View {
+        let isInClub = activeClub?.containsLibraryBook(book) ?? false
+        Button(action: onAddToClub) {
+            ShelfClubAddButtonLabel(activeClub: activeClub, isInClub: isInClub)
+        }
+        .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
+        .disabled(activeClub == nil || isInClub)
+
         Button(action: onFindMetadata) {
             Label("Search for Cover and Details", systemImage: "magnifyingglass")
         }
