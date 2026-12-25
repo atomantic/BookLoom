@@ -210,11 +210,10 @@ struct ScheduleMeetingView: View {
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             )
+            MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
         } catch {
             assertionFailure("Failed to save meeting: \(error.localizedDescription)")
         }
-        let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        MeetingReminderScheduler.scheduleReminders(reminderSchedule)
         dismiss()
     }
 
@@ -237,11 +236,10 @@ struct ScheduleMeetingView: View {
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             )
+            MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
         } catch {
             assertionFailure("Failed to update meeting: \(error.localizedDescription)")
         }
-        let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        MeetingReminderScheduler.scheduleReminders(reminderSchedule)
         dismiss()
     }
 }

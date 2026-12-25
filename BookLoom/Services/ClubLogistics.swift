@@ -417,7 +417,10 @@ enum MeetingReminderScheduler {
 
     static func identifiers(_ pending: [String], matching markers: [String]) -> [String] {
         pending.filter { identifier in
-            identifier.hasPrefix(identifierPrefix) && markers.contains { identifier.contains($0) }
+            identifier.hasPrefix(identifierPrefix) && markers.contains { marker in
+                // Store URLs sit inside a legacy identifier; everything else starts one.
+                marker.hasPrefix("<") ? identifier.contains(marker) : identifier.hasPrefix(marker)
+            }
         }
     }
 
