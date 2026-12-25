@@ -22,77 +22,67 @@ enum LibraryMutationService {
         matching item: SharedImportInbox.PendingImport,
         context: ModelContext
     ) throws -> LibraryBook? {
-        let url = item.url.absoluteString
-        if !url.isEmpty, let match = try firstBook(#Predicate { $0.sourceURLString == url }, context: context) {
-            return match
+        try existingBook(
+            sourceURLString: item.url.absoluteString,
+            provider: item.externalProvider?.trimmedOrNil,
+            externalID: item.externalID?.trimmedOrNil,
+            context: context
+        )
+    }
+
+    private static func effectiveExternalID(
+        for item: SharedImportInbox.PendingImport,
+        candidate: BookMetadataCandidate
+    ) -> String? {
+        if let candidateExternalID = candidate.externalID.trimmedOrNil {
+            return candidateExternalID
         }
-        guard let provider = item.externalProvider?.trimmedOrNil,
-              let externalID = item.externalID?.trimmedOrNil else {
+        guard item.externalProvider?.trimmedOrNil == candidate.provider.rawValue else {
             return nil
         }
-        return try firstBook(#Predicate { $0.externalProvider == provider && $0.externalID == externalID }, context: context)
+        return item.externalID?.trimmedOrNil
     }
 
     private static func existingBook(
-        matching item: SharedImportInbox.PendingImport,
-        candidate: BookMetadataCandidate,
+        sourceURLString: String,
+        provider: String?,
+        externalID: String?,
         context: ModelContext
     ) throws -> LibraryBook? {
-        let candidateProvider = candidate.provider.rawValue
-        let candidateExternalID = candidate.externalID.trimmedOrNil
-
-        if let candidateExternalID {
+        if let provider, let externalID {
             if let exactMatch = try firstBook(
-                #Predicate { $0.externalProvider == candidateProvider && $0.externalID == candidateExternalID },
+                #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
                 context: context
             ) {
                 return exactMatch
             }
             let paddedMatches = try books(
-                #Predicate { $0.externalID.contains(candidateExternalID) },
+                #Predicate { $0.externalID.contains(externalID) },
                 context: context
             )
             if let legacyMatch = paddedMatches.first(where: {
-                $0.externalProvider.trimmedOrNil == candidateProvider
-                    && $0.externalID.trimmedOrNil == candidateExternalID
+                $0.externalProvider.trimmedOrNil == provider
+                    && $0.externalID.trimmedOrNil == externalID
             }) {
                 return legacyMatch
             }
         }
 
-        func isCompatible(_ book: LibraryBook) -> Bool {
-            let existingProvider = book.externalProvider.trimmedOrNil
-            if let existingProvider, existingProvider != candidateProvider {
+        guard !sourceURLString.isEmpty else { return nil }
+        let urlMatches = try books(#Predicate { $0.sourceURLString == sourceURLString }, context: context)
+        return urlMatches.first { book in
+            if let provider,
+               let existingProvider = book.externalProvider.trimmedOrNil,
+               existingProvider != provider {
                 return false
             }
-            if let candidateExternalID,
+            if let externalID,
                let existingExternalID = book.externalID.trimmedOrNil,
-               existingExternalID != candidateExternalID {
+               existingExternalID != externalID {
                 return false
             }
             return true
         }
-
-        let url = item.url.absoluteString
-        if !url.isEmpty {
-            let urlMatches = try books(#Predicate { $0.sourceURLString == url }, context: context)
-            if let match = urlMatches.first(where: isCompatible) {
-                return match
-            }
-        }
-
-        if let provider = item.externalProvider?.trimmedOrNil,
-           let externalID = item.externalID?.trimmedOrNil {
-            let idMatches = try books(
-                #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
-                context: context
-            )
-            if let match = idMatches.first(where: isCompatible) {
-                return match
-            }
-        }
-
-        return nil
     }
 
     private static func books(
@@ -130,7 +120,9 @@ enum LibraryMutationService {
         context: ModelContext,
         now: Date = .now
     ) throws -> LibraryBook? {
-        let normalizedExternalID = candidate.externalID.trimmedOrNil ?? ""
+        let candidateProvider = candidate.provider.rawValue
+        let resolvedExternalID = effectiveExternalID(for: pendingItem, candidate: candidate)
+        let normalizedExternalID = resolvedExternalID ?? ""
         let candidateBook = LibraryBook(
             title: candidate.title,
             author: candidate.authorLine,
@@ -138,25 +130,30 @@ enum LibraryMutationService {
             bookDescription: candidate.description ?? "",
             publishedYear: candidate.publishedYear,
             coverURL: candidate.coverURL?.absoluteString ?? "",
-            externalProvider: candidate.provider.rawValue,
+            externalProvider: candidateProvider,
             externalID: normalizedExternalID,
             sourceURLString: pendingItem.url.absoluteString,
             addedAt: now
         )
 
-        let existingShelfBook = try existingBook(matching: pendingItem, candidate: candidate, context: context)
+        let existingShelfBook = try existingBook(
+            sourceURLString: pendingItem.url.absoluteString,
+            provider: candidateProvider,
+            externalID: resolvedExternalID,
+            context: context
+        )
         var savedBook: LibraryBook?
 
         if saveToShelf {
             if let existing = existingShelfBook {
                 existing.didRead = existing.didRead || asRead
-                if let externalID = candidate.externalID.trimmedOrNil {
+                if let externalID = resolvedExternalID {
                     let existingProvider = existing.externalProvider.trimmedOrNil
                     let existingExternalID = existing.externalID.trimmedOrNil
-                    let providerCompatible = existingProvider == nil || existingProvider == candidate.provider.rawValue
+                    let providerCompatible = existingProvider == nil || existingProvider == candidateProvider
                     let externalIDCompatible = existingExternalID == nil || existingExternalID == externalID
                     if providerCompatible && externalIDCompatible {
-                        existing.externalProvider = candidate.provider.rawValue
+                        existing.externalProvider = candidateProvider
                         existing.externalID = externalID
                     }
                 }
