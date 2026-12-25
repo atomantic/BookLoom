@@ -1,11 +1,8 @@
-#if os(iOS)
-import Foundation
+import SwiftUI
+import SwiftData
 
-/// Shared shelf-to-club types used by the iOS shelf screens. `LibraryTabView`
-/// produces a `ShelfClubAddOutcome` from `addToClub(_:)` and decides club
-/// membership via `containsLibraryBook`; `MobileLibraryBookDetailView` surfaces
-/// the outcome in an alert and uses the same membership check. They live here,
-/// not in either view, so neither view "owns" logic the other depends on.
+/// Shared shelf-to-club types used by the iOS and macOS shelf screens. They live
+/// here, not in any one view, so no view "owns" logic the others depend on.
 
 /// Outcome of attempting to add a shelf book to the active club's proposals.
 enum ShelfClubAddOutcome: Equatable {
@@ -32,6 +29,35 @@ enum ShelfClubAddOutcome: Equatable {
             "This book is already in \(clubName)'s proposals or reading history."
         case .failed(let message):
             message
+        }
+    }
+
+    @MainActor
+    static func adding(
+        _ book: LibraryBook,
+        to club: BookClub?,
+        memberID: String,
+        memberName: String,
+        context: ModelContext
+    ) -> ShelfClubAddOutcome {
+        guard let club else {
+            return .failed("Choose an active club before adding shelf books to club proposals.")
+        }
+        guard !club.containsLibraryBook(book) else {
+            return .alreadyAdded(club.name)
+        }
+
+        do {
+            try LibraryMutationService.addToClub(
+                book,
+                club: club,
+                memberID: memberID,
+                memberName: memberName,
+                context: context
+            )
+            return .added(club.name)
+        } catch {
+            return .failed(error.localizedDescription)
         }
     }
 }
@@ -66,6 +92,32 @@ extension BookSubmission {
     }
 }
 
+/// "Add to <Club>" / "In <Club>" label shared by both Shelf detail screens.
+struct ShelfClubAddButtonLabel: View {
+    let activeClub: BookClub?
+    let isInClub: Bool
+
+    var body: some View {
+        Label(title, systemImage: isInClub ? "checkmark.seal.fill" : "person.2.fill")
+    }
+
+    private var title: String {
+        guard let activeClub else { return "Add to Club" }
+        return isInClub ? "In \(activeClub.name)" : "Add to \(activeClub.name)"
+    }
+}
+
+extension View {
+    func shelfClubAddAlert(_ outcome: Binding<ShelfClubAddOutcome?>) -> some View {
+        alert(outcome.wrappedValue?.title ?? "", isPresented: .presence(of: outcome)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(outcome.wrappedValue?.message ?? "")
+        }
+    }
+}
+
+#if os(iOS)
 /// Compact card-style labels for a book format, shared by the iOS shelf row and
 /// the detail view.
 extension LibraryBookFormat {

@@ -47,7 +47,7 @@ private struct DiscussionsTabContent: View {
                     InlineEmptyState(
                         systemImage: "text.bubble",
                         title: "No Current Read",
-                        message: "Pick a current book in the Books tab to start adding discussion prompts."
+                        message: "Pick a current book in the Club tab to start adding discussion prompts."
                     )
                     .bookLoomListRow()
                 }

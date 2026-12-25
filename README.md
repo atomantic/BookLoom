@@ -26,10 +26,10 @@ Core flows implemented:
 - Per-member notes per book
 - Starter and custom discussion prompts with Discussion Mode
 - iCloud invite path (CKShare-based group sharing)
+- Cover and metadata lookup by ISBN
 
 Not yet implemented (see `PLAN.md`):
 
-- Cover image fetch from ISBN
 - Export / import club history
 
 ## BookLoom Wrap

@@ -38,6 +38,28 @@ final class InviteLoadErrorTests: XCTestCase {
         )
     }
 
+    func test_actionHintsPointToCurrentAppleAccountSettings() {
+        #if os(macOS)
+        XCTAssertEqual(
+            InviteLoadError.notSignedIntoICloud.actionHint,
+            "Open System Settings and sign in with your Apple Account, then come back."
+        )
+        XCTAssertEqual(
+            InviteLoadError.iCloudDriveOff.actionHint,
+            "Open System Settings → Apple Account → iCloud, turn on iCloud Drive, then come back."
+        )
+        #else
+        XCTAssertEqual(
+            InviteLoadError.notSignedIntoICloud.actionHint,
+            "Open Settings and sign in with your Apple Account, then come back."
+        )
+        XCTAssertEqual(
+            InviteLoadError.iCloudDriveOff.actionHint,
+            "Open Settings → Apple Account → iCloud, turn on iCloud Drive, then come back."
+        )
+        #endif
+    }
+
     func test_mapsProductionShareSchemaFailureToSetupState() {
         let recordID = CKRecord.ID(recordName: "Share-Test")
         let partialError = NSError(domain: CKErrorDomain, code: CKError.serverRejectedRequest.rawValue, userInfo: [
