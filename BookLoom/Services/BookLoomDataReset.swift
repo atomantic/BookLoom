@@ -103,6 +103,7 @@ struct DataResetSideEffects {
 enum BookLoomDataReset {
     private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "DataReset")
     static let pendingCleanupKey = "net.shadowpuppet.BookLoom.pendingResetCloudKitCleanup"
+    static let pendingLocalCleanupKey = "net.shadowpuppet.BookLoom.pendingResetLocalCleanup"
 
     struct PendingCleanup: Codable {
         let id: UUID
@@ -141,8 +142,8 @@ enum BookLoomDataReset {
     /// UserDefaults keys this app owns. Listed explicitly rather than
     /// prefix-matched so we never accidentally clear unrelated apps' values
     /// (UserDefaults.standard is a shared suite on macOS).
-    /// Deliberately excludes `pendingCleanupKey` so deferred CloudKit retry
-    /// state survives local cleanup.
+    /// Deliberately excludes `pendingCleanupKey` and `pendingLocalCleanupKey`
+    /// so deferred CloudKit and local cleanup recovery survive local cleanup.
     private static let ownedDefaultsKeys: [String] = [
         "net.shadowpuppet.BookLoom.appearance",
         "net.shadowpuppet.BookLoom.replayWelcome",
@@ -185,6 +186,7 @@ enum BookLoomDataReset {
         memberIdentity: any ResetMemberIdentity,
         sideEffects: DataResetSideEffects,
         persistCleanupRecovery: Bool = false,
+        defaults: UserDefaults = .standard,
         onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async throws {
         logger.info("Beginning full data reset")
@@ -202,7 +204,8 @@ enum BookLoomDataReset {
         let managesPendingCleanup = persistCleanupRecovery && !cleanupTargets.isEmpty
         if managesPendingCleanup {
             upsertPendingCleanup(
-                PendingCleanup(id: pendingBatchID, targets: cleanupTargets, memberID: memberID, isCommitted: false)
+                PendingCleanup(id: pendingBatchID, targets: cleanupTargets, memberID: memberID, isCommitted: false),
+                defaults: defaults
             )
         }
 
@@ -219,40 +222,39 @@ enum BookLoomDataReset {
         do {
             try store.save()
         } catch {
-            if managesPendingCleanup { removePendingCleanup(id: pendingBatchID) }
+            if managesPendingCleanup { removePendingCleanup(id: pendingBatchID, defaults: defaults) }
             throw error
         }
 
-        // The save above is the commit point. Mark the CloudKit cleanup as
-        // committed, then complete all local erasure before CloudKit can fail
-        // (e.g. offline). `pendingCleanupKey` is excluded from `clearOwnedDefaults`
-        // so next-launch retry still finishes remote cleanup if CloudKit throws.
+        // The save above is the commit point. Persist a local cleanup
+        // checkpoint and mark CloudKit cleanup as committed before running
+        // local erasure, so a crash or cache purge failure resumes on next
+        // launch even when there are no clubs.
+        if persistCleanupRecovery {
+            defaults.set(true, forKey: pendingLocalCleanupKey)
+        }
         if managesPendingCleanup {
             upsertPendingCleanup(
-                PendingCleanup(id: pendingBatchID, targets: cleanupTargets, memberID: memberID, isCommitted: true)
+                PendingCleanup(id: pendingBatchID, targets: cleanupTargets, memberID: memberID, isCommitted: true),
+                defaults: defaults
             )
         }
 
-        var localCleanupError: Error?
-        do {
-            try await sideEffects.purgeCaches()
-        } catch {
-            localCleanupError = error
-            logger.error("Local cache purge incomplete: \(error.localizedDescription, privacy: .public)")
+        let localCleanupError = await performLocalCleanup(
+            memberIdentity: memberIdentity,
+            sideEffects: sideEffects,
+            onLocalErasureComplete: onLocalErasureComplete
+        )
+        if persistCleanupRecovery && localCleanupError == nil {
+            defaults.removeObject(forKey: pendingLocalCleanupKey)
         }
-        sideEffects.clearImportInbox()
-        sideEffects.clearNotifications()
-        sideEffects.clearDefaults()
-
-        memberIdentity.name = ""
-        memberIdentity.memberID = UUID().uuidString
-        onLocalErasureComplete?()
 
         do {
             try await sideEffects.cleanupCloudKit(cleanupTargets, memberID)
-            if managesPendingCleanup { removePendingCleanup(id: pendingBatchID) }
+            if managesPendingCleanup { removePendingCleanup(id: pendingBatchID, defaults: defaults) }
         } catch {
-            logger.error("Local data deleted; iCloud cleanup deferred: \(error.localizedDescription, privacy: .public)")
+            let nsError = error as NSError
+            logger.error("Local data deleted; iCloud cleanup deferred (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
             throw DataResetError.cloudKitDeferred(underlying: error, localCleanupError: localCleanupError)
         }
 
@@ -261,6 +263,49 @@ enum BookLoomDataReset {
         }
 
         logger.info("Reset complete — \(clubs.count) club(s) and \(libraryBooks.count) library book(s) removed")
+    }
+
+    private static func performLocalCleanup(
+        memberIdentity: any ResetMemberIdentity,
+        sideEffects: DataResetSideEffects,
+        onLocalErasureComplete: (@MainActor () -> Void)? = nil
+    ) async -> Error? {
+        var localCleanupError: Error?
+        do {
+            try await sideEffects.purgeCaches()
+        } catch {
+            localCleanupError = error
+            let nsError = error as NSError
+            logger.error("Local cache purge incomplete (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
+        }
+        sideEffects.clearImportInbox()
+        sideEffects.clearNotifications()
+        sideEffects.clearDefaults()
+
+        memberIdentity.name = ""
+        memberIdentity.memberID = UUID().uuidString
+        onLocalErasureComplete?()
+        return localCleanupError
+    }
+
+    /// Resumes local erasure if the app exited or failed cache cleanup after
+    /// committing a data reset. Clears the checkpoint only once cache purge
+    /// succeeds.
+    static func retryPendingLocalCleanup(
+        memberIdentity: any ResetMemberIdentity,
+        sideEffects: DataResetSideEffects = .production,
+        defaults: UserDefaults = .standard,
+        onLocalErasureComplete: (@MainActor () -> Void)? = nil
+    ) async {
+        guard defaults.bool(forKey: pendingLocalCleanupKey) else { return }
+        let localCleanupError = await performLocalCleanup(
+            memberIdentity: memberIdentity,
+            sideEffects: sideEffects,
+            onLocalErasureComplete: onLocalErasureComplete
+        )
+        if localCleanupError == nil {
+            defaults.removeObject(forKey: pendingLocalCleanupKey)
+        }
     }
 
     /// Completes CloudKit cleanup left by a crash or outage after the local
@@ -295,7 +340,8 @@ enum BookLoomDataReset {
                 try await cleanupCloudKit(pending.targets, pending.memberID)
                 removePendingCleanup(id: pending.id, defaults: defaults)
             } catch {
-                logger.error("Pending reset CloudKit cleanup will retry next launch: \(error.localizedDescription, privacy: .public)")
+                let nsError = error as NSError
+                logger.error("Pending reset CloudKit cleanup will retry next launch (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
             }
         }
     }

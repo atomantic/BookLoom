@@ -173,6 +173,15 @@ struct BookLoomApp: App {
 
                     SchemaPrimeDataCleanup.removeSchemaPrimeData(from: sharedModelContainer.mainContext)
                     CoverDataCleanup.clearPersistedCoverData(in: sharedModelContainer.mainContext)
+                    if !AppLaunchOptions.isSampleDataEnabled {
+                        await BookLoomDataReset.retryPendingLocalCleanup(
+                            memberIdentity: memberIdentity,
+                            onLocalErasureComplete: {
+                                activeClubStore.clearActiveClub()
+                                goodreadsInbox.refresh()
+                            }
+                        )
+                    }
                     await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
                     // A cold-launch share callback may arrive before onboarding.
                     // Move it into the serial queue now, but leave that queue

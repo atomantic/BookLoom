@@ -571,6 +571,62 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(bothPending.allSatisfy(\.isCommitted))
     }
 
+    func test_resetAllDataPersistsLocalCleanupCheckpointAndRetriesOnNextLaunch() async throws {
+        let suiteName = "BookLoomLocalCleanupCheckpoint.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = StubResetStore(clubs: [], books: [], failure: .none)
+        let identity = StubIdentity(name: "Reader", memberID: "old-id")
+        let failingEffects = ResetEffectsRecorder(purgeCachesError: TestFailure.expected)
+
+        do {
+            try await BookLoomDataReset.resetAllData(
+                store: store,
+                memberIdentity: identity,
+                sideEffects: failingEffects.sideEffects,
+                persistCleanupRecovery: true,
+                defaults: defaults
+            )
+            XCTFail("Expected localCleanupIncomplete error")
+        } catch DataResetError.localCleanupIncomplete(let underlying) {
+            XCTAssertEqual(underlying as? TestFailure, .expected)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // Checkpoint must remain set after a failed cache purge, even with no clubs.
+        XCTAssertTrue(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+
+        // A retry that still fails cache purge keeps the checkpoint set.
+        let retryStillFailing = ResetEffectsRecorder(purgeCachesError: TestFailure.expected)
+        await BookLoomDataReset.retryPendingLocalCleanup(
+            memberIdentity: identity,
+            sideEffects: retryStillFailing.sideEffects,
+            defaults: defaults
+        )
+        XCTAssertTrue(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+
+        // A subsequent successful retry completes local erasure and clears the checkpoint.
+        let retryIdentity = StubIdentity(name: "Surviving", memberID: "surviving-id")
+        let retrySuccess = ResetEffectsRecorder()
+        var notified = false
+        await BookLoomDataReset.retryPendingLocalCleanup(
+            memberIdentity: retryIdentity,
+            sideEffects: retrySuccess.sideEffects,
+            defaults: defaults,
+            onLocalErasureComplete: { notified = true }
+        )
+        XCTAssertFalse(defaults.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey))
+        XCTAssertTrue(notified)
+        XCTAssertEqual(retryIdentity.name, "")
+        XCTAssertNotEqual(retryIdentity.memberID, "surviving-id")
+        XCTAssertEqual(
+            retrySuccess.events,
+            ["purgeCaches", "clearImportInbox", "clearNotifications", "clearDefaults"]
+        )
+    }
+
     func test_accelerandoPurgeCacheAndSharedImportInboxClearRemoveCachedData() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BookLoomResetArtifacts-\(UUID().uuidString)", isDirectory: true)
@@ -875,9 +931,11 @@ private final class ResetEffectsRecorder {
     private(set) var events: [String] = []
     private(set) var cleanupTargets: [ClubCleanupTarget] = []
     private let cloudKitError: Error?
+    private let purgeCachesError: Error?
 
-    init(cloudKitError: Error? = nil) {
+    init(cloudKitError: Error? = nil, purgeCachesError: Error? = nil) {
         self.cloudKitError = cloudKitError
+        self.purgeCachesError = purgeCachesError
     }
 
     var sideEffects: DataResetSideEffects {
@@ -893,6 +951,9 @@ private final class ResetEffectsRecorder {
             purgeCaches: { [weak self] in
                 self?.events.append("purgeCaches")
                 self?.callCount += 1
+                if let error = self?.purgeCachesError {
+                    throw error
+                }
             },
             clearImportInbox: { [weak self] in
                 self?.events.append("clearImportInbox")
