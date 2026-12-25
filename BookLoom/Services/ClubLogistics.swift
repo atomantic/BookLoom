@@ -278,18 +278,59 @@ enum BookSubmissionDetailsEditor {
         let previousEntry = club.submissionDeletionLog.first {
             $0.submissionSelectionID == selectionID && $0.actorMemberID == actorMemberID
         }
+        let previousPendingImport = inbox.existingPendingImport(for: staged.url)
         let entry = SubmissionDeletionEntry(
             submissionSelectionID: selectionID,
             deletedAt: deletedAt,
             actorMemberID: actorMemberID
         )
+        // Commit the staged import to UserDefaults BEFORE deleting from
+        // SwiftData so an exit right after SwiftData commits never loses the
+        // book. On save failure, restore the inbox and deletion log cleanly.
+        inbox.commitStagedShelfImport(staged)
         club.recordSubmissionDeletion(entry)
-        context.delete(submission)
-        CoverDataCleanup.clearPersistedCoverData(in: club)
+
+        let useIsolated = save == nil
+            && !context.hasChanges
+            && submission.persistentModelID.storeIdentifier != nil
+            && club.persistentModelID.storeIdentifier != nil
+
+        var publishClub = club
+        var publishContext = context
+
         do {
-            try (save ?? { try context.save() })()
+            if useIsolated {
+                let isolated = ModelContext(context.container)
+                isolated.autosaveEnabled = false
+                let submissionID = submission.persistentModelID
+                var subDescriptor = FetchDescriptor<BookSubmission>(
+                    predicate: #Predicate { $0.persistentModelID == submissionID }
+                )
+                subDescriptor.fetchLimit = 1
+                if let isolatedSubmission = try isolated.fetch(subDescriptor).first {
+                    isolated.delete(isolatedSubmission)
+                }
+                let clubID = club.persistentModelID
+                var clubDescriptor = FetchDescriptor<BookClub>(
+                    predicate: #Predicate { $0.persistentModelID == clubID }
+                )
+                clubDescriptor.fetchLimit = 1
+                if let isolatedClub = try isolated.fetch(clubDescriptor).first {
+                    CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
+                    publishClub = isolatedClub
+                }
+                try isolated.save()
+                publishContext = isolated
+            } else {
+                context.delete(submission)
+                CoverDataCleanup.clearPersistedCoverData(in: club)
+                try (save ?? { try context.save() })()
+            }
         } catch {
-            context.rollback()
+            if !useIsolated {
+                context.rollback()
+            }
+            inbox.restorePendingImport(url: staged.url, previous: previousPendingImport)
             SubmissionDeletionStore.pruneEntries(forZone: club.cloudZoneName) {
                 $0.submissionSelectionID == entry.submissionSelectionID && $0.actorMemberID == entry.actorMemberID
             }
@@ -298,10 +339,9 @@ enum BookSubmissionDetailsEditor {
             }
             throw error
         }
-        inbox.commitStagedShelfImport(staged)
         SharedClubSync.publishIfNeeded(
-            club,
-            context: context,
+            publishClub,
+            context: publishContext,
             localMemberID: actorMemberID,
             localMemberName: actorMemberName
         )

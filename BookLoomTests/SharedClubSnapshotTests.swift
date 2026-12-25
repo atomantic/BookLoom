@@ -1399,6 +1399,25 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(lenaSnapshot.meetings.isEmpty, "Non-host should not emit canonical MeetingPayload")
         XCTAssertEqual(lenaSnapshot.meetingOverrides?.count, 1)
 
+        // Verify a fresh peer context receives both edited details and completion from Lena's snapshot.
+        let peerContext = try makeContext()
+        let peerClub = try makeJoinedClub(zone: "BookClub-MeetingPeer-\(UUID().uuidString)", in: peerContext)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexInitialSnapshot, lenaSnapshot],
+            into: peerClub,
+            context: peerContext,
+            localMemberID: "member-sam"
+        )
+        let peerMeeting = try XCTUnwrap(try peerContext.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(peerMeeting.title, "Rescheduled Discussion")
+        XCTAssertEqual(peerMeeting.scheduledAt, rescheduledDate)
+        XCTAssertEqual(peerMeeting.hostName, "Lena")
+        XCTAssertEqual(peerMeeting.location, "Coffee Shop")
+        XCTAssertEqual(peerMeeting.meetingURL, "", "Unsafe meeting URLs in overrides must be sanitized")
+        XCTAssertEqual(peerMeeting.reminderOffsetsRaw, "60")
+        XCTAssertEqual(peerMeeting.agenda, "Updated agenda")
+        XCTAssertEqual(peerMeeting.completedAt, completedDate)
+
         // Merge with self-echo before host converges: edits persist, unsafe URL sanitized, override retained.
         try MemberShareSnapshotStore.merge(
             snapshots: [alexInitialSnapshot, lenaSnapshot],
@@ -2050,6 +2069,7 @@ final class SharedClubSnapshotTests: XCTestCase {
 
         poll.status = .closed
         poll.winnerSubmissionID = "sel-a"
+        var pollSaveAttempts = 0
         XCTAssertThrowsError(
             try SelectionPollCoordinator.savePollClosure(
                 poll,
@@ -2057,14 +2077,22 @@ final class SharedClubSnapshotTests: XCTestCase {
                 context: context,
                 actorMemberID: "member-lena",
                 actorMemberName: "Lena",
-                save: { throw SimulatedSaveError.diskFull }
+                save: {
+                    pollSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
             )
-        )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(pollSaveAttempts, 1)
         XCTAssertTrue(club.pollOverrideLog.isEmpty)
         XCTAssertNil(poll.statusUpdatedAt)
         XCTAssertEqual(poll.status, .open, "Failed save must roll back pending poll closure")
+        XCTAssertEqual(poll.winnerSubmissionID, "", "Failed save must roll back winnerSubmissionID")
 
         meeting.title = "Edited Meeting"
+        var detailsSaveAttempts = 0
         XCTAssertThrowsError(
             try ClubMeetingEditor.saveDetailsEdit(
                 meeting,
@@ -2072,14 +2100,21 @@ final class SharedClubSnapshotTests: XCTestCase {
                 context: context,
                 actorMemberID: "member-lena",
                 actorMemberName: "Lena",
-                save: { throw SimulatedSaveError.diskFull }
+                save: {
+                    detailsSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
             )
-        )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(detailsSaveAttempts, 1)
         XCTAssertTrue(club.meetingOverrideLog.isEmpty)
         XCTAssertNil(meeting.detailsUpdatedAt)
         XCTAssertEqual(meeting.title, "Original Meeting", "Failed save must roll back pending meeting edit")
 
         meeting.completedAt = .now
+        var completionSaveAttempts = 0
         XCTAssertThrowsError(
             try ClubMeetingEditor.saveCompletionToggle(
                 meeting,
@@ -2087,9 +2122,15 @@ final class SharedClubSnapshotTests: XCTestCase {
                 context: context,
                 actorMemberID: "member-lena",
                 actorMemberName: "Lena",
-                save: { throw SimulatedSaveError.diskFull }
+                save: {
+                    completionSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
             )
-        )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(completionSaveAttempts, 1)
         XCTAssertTrue(club.meetingOverrideLog.isEmpty)
         XCTAssertNil(meeting.completionUpdatedAt)
         XCTAssertNil(meeting.completedAt, "Failed save must roll back pending meeting completion")
@@ -2099,6 +2140,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let inbox = GoodreadsImportInbox(defaults: defaults)
 
+        var moveSaveAttempts = 0
         XCTAssertThrowsError(
             try BookSubmissionDetailsEditor.moveSubmissionToImports(
                 submission,
@@ -2107,9 +2149,15 @@ final class SharedClubSnapshotTests: XCTestCase {
                 context: context,
                 actorMemberID: "member-lena",
                 actorMemberName: "Lena",
-                save: { throw SimulatedSaveError.diskFull }
+                save: {
+                    moveSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
             )
-        )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(moveSaveAttempts, 1)
         XCTAssertTrue(club.submissionDeletionLog.isEmpty)
         XCTAssertTrue(inbox.pending.isEmpty, "Failed move must not enqueue into Imports")
         try context.save()

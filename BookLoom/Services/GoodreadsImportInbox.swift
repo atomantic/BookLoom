@@ -111,6 +111,31 @@ final class GoodreadsImportInbox {
         refresh()
     }
 
+    func existingPendingImport(for url: URL) -> SharedImportInbox.PendingImport? {
+        SharedImportInbox.peekAll(defaults: defaults).first { $0.url == url }
+    }
+
+    func restorePendingImport(url: URL, previous: SharedImportInbox.PendingImport?) {
+        if let previous {
+            SharedImportInbox.enqueue(previous.url, defaults: defaults, now: previous.enqueuedAt)
+            SharedImportInbox.update(previous.url, defaults: defaults) { entry in
+                entry.title = previous.title
+                entry.author = previous.author
+                entry.coverURLString = previous.coverURLString
+                entry.bookDescription = previous.bookDescription
+                entry.publishedYear = previous.publishedYear
+                entry.isbn = previous.isbn
+                entry.externalProvider = previous.externalProvider
+                entry.externalID = previous.externalID
+                entry.metadataFetchedAt = previous.metadataFetchedAt
+            }
+        } else {
+            SharedImportInbox.remove(url, defaults: defaults)
+            skippedThisSession.remove(url)
+        }
+        refresh()
+    }
+
     /// Pull a club submission back to Imports. Removes the submission from
     /// the club's SwiftData store and re-enqueues a `PendingImport` with the
     /// submission's metadata pre-populated. The new entry's `enqueuedAt` is

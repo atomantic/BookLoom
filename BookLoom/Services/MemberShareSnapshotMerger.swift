@@ -346,11 +346,14 @@ extension MemberShareSnapshotStore {
                 winnerSubmissionID: payload.winnerSubmissionID,
                 candidateIDsRaw: payload.candidateIDsRaw
             )
-            // Attribute canonical poll revisions to the canonical creator for
-            // ordering so a creator cannot forge another member's actor ID.
-            let payloadRevision = (!payloadHasFutureRevision && payloadStateIsValid)
-                ? payload.statusUpdatedAt.map { OverrideRevision(updatedAt: $0, actorMemberID: payload.createdByMemberID) }
-                : nil
+            // Preserve original revision ordering for canonical echoes backed
+            // by authenticated remote override evidence; otherwise attribute to
+            // the canonical creator.
+            let payloadRevision = BookClub.canonicalPollRevision(
+                for: payload,
+                remoteOverrides: pollOverridesByID[pollID] ?? [],
+                maxRevisionDate: maxOverrideRevisionDate
+            )
             poll.pollID = payload.pollID
             poll.createdByMemberID = payload.createdByMemberID
             poll.title = payload.title
@@ -442,7 +445,38 @@ extension MemberShareSnapshotStore {
         }
 
         // 8. Upsert meetings.
+        var effectiveMeetingOverridesByID = meetingOverridesByID
+        for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
+            effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: entry.meetingID,
+                    title: entry.title,
+                    scheduledAt: entry.scheduledAt,
+                    hostName: entry.hostName,
+                    location: entry.location,
+                    meetingURL: entry.meetingURL,
+                    reminderOffsetsRaw: entry.reminderOffsetsRaw,
+                    agenda: entry.agenda,
+                    completedAt: entry.completedAt,
+                    updatedAt: entry.updatedAt,
+                    actorMemberID: entry.actorMemberID,
+                    detailsUpdatedAt: entry.detailsUpdatedAt,
+                    completionUpdatedAt: entry.completionUpdatedAt
+                )
+            )
+        }
         for (meetingID, payload) in canonicalMeetings {
+            let payloadHasFutureDetails = (payload.detailsUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
+            let hasValidDetailsOverride = (effectiveMeetingOverridesByID[meetingID] ?? []).contains {
+                guard let at = $0.effectiveDetailsUpdatedAt else { return false }
+                return at <= maxOverrideRevisionDate
+            }
+            if meetingsByID[meetingID] == nil && payloadHasFutureDetails && !hasValidDetailsOverride {
+                // Defer materializing a new meeting whose canonical details
+                // revision exceeds the allowed clock skew until valid details
+                // are available.
+                continue
+            }
             let meeting: ClubMeeting
             let isNewMeeting: Bool
             if let existing = meetingsByID[meetingID] {
@@ -462,10 +496,12 @@ extension MemberShareSnapshotStore {
                     actorMemberID: meeting.detailsUpdatedByMemberID ?? meeting.hostMemberID
                 )
             }
-            let payloadHasFutureDetails = (payload.detailsUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
-            let payloadDetailsRevision = payloadHasFutureDetails
-                ? nil
-                : payload.detailsUpdatedAt.map { OverrideRevision(updatedAt: $0, actorMemberID: payload.hostMemberID) }
+            let remoteMeetingOverrides = meetingOverridesByID[meetingID] ?? []
+            let payloadDetailsRevision = BookClub.canonicalMeetingDetailsRevision(
+                for: payload,
+                remoteOverrides: remoteMeetingOverrides,
+                maxRevisionDate: maxOverrideRevisionDate
+            )
             let existingCompletionRevision = isNewMeeting ? nil : meeting.completionUpdatedAt.flatMap { at -> OverrideRevision? in
                 guard at <= maxOverrideRevisionDate else { return nil }
                 return OverrideRevision(
@@ -474,9 +510,11 @@ extension MemberShareSnapshotStore {
                 )
             }
             let payloadHasFutureCompletion = (payload.completionUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
-            let payloadCompletionRevision = payloadHasFutureCompletion
-                ? nil
-                : payload.completionUpdatedAt.map { OverrideRevision(updatedAt: $0, actorMemberID: payload.hostMemberID) }
+            let payloadCompletionRevision = BookClub.canonicalMeetingCompletionRevision(
+                for: payload,
+                remoteOverrides: remoteMeetingOverrides,
+                maxRevisionDate: maxOverrideRevisionDate
+            )
             meeting.meetingID = payload.meetingID
             meeting.hostMemberID = payload.hostMemberID
             meeting.createdAt = payload.createdAt
@@ -492,13 +530,6 @@ extension MemberShareSnapshotStore {
                 meeting.detailsUpdatedAt = payloadDetailsRevision?.updatedAt
                 meeting.detailsUpdatedByMemberID = payloadDetailsRevision?.actorMemberID
             } else if isNewMeeting {
-                meeting.title = payload.title
-                meeting.scheduledAt = payload.scheduledAt
-                meeting.hostName = payload.hostName
-                meeting.location = payload.location
-                meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
-                meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
-                meeting.agenda = payload.agenda
                 meeting.detailsUpdatedAt = nil
                 meeting.detailsUpdatedByMemberID = nil
             }
@@ -522,26 +553,6 @@ extension MemberShareSnapshotStore {
             if preservingMemberIDs.contains(meeting.hostMemberID) { continue }
             meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
-        }
-        var effectiveMeetingOverridesByID = meetingOverridesByID
-        for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
-            effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
-                MemberShareSnapshot.MeetingOverride(
-                    meetingID: entry.meetingID,
-                    title: entry.title,
-                    scheduledAt: entry.scheduledAt,
-                    hostName: entry.hostName,
-                    location: entry.location,
-                    meetingURL: entry.meetingURL,
-                    reminderOffsetsRaw: entry.reminderOffsetsRaw,
-                    agenda: entry.agenda,
-                    completedAt: entry.completedAt,
-                    updatedAt: entry.updatedAt,
-                    actorMemberID: entry.actorMemberID,
-                    detailsUpdatedAt: entry.detailsUpdatedAt,
-                    completionUpdatedAt: entry.completionUpdatedAt
-                )
-            )
         }
         for (meetingID, meeting) in meetingsByID {
             let overrides = effectiveMeetingOverridesByID[meetingID] ?? []
@@ -721,6 +732,15 @@ extension MemberShareSnapshotStore {
                 localSnapshot: localSnapshot,
                 localMemberID: localMemberID,
                 allowPruning: preservingMemberIDs.isEmpty
+            )
+            club.adoptUnconvergedLocalRemotePollAndMeetingOverrides(
+                from: activeRemoteSnapshots,
+                localMemberID: localMemberID,
+                canonicalPolls: canonicalPolls,
+                remotePollOverridesByID: validRemotePollOverridesByID,
+                canonicalMeetings: canonicalMeetings,
+                remoteMeetingOverridesByID: meetingOverridesByID,
+                maxRevisionDate: maxOverrideRevisionDate
             )
             club.pruneConvergedPollOverrides(
                 canonicalPolls: canonicalPolls,
