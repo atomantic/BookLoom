@@ -42,12 +42,20 @@ enum LibraryMutationService {
         let candidateExternalID = candidate.externalID.trimmedOrNil
 
         if let candidateExternalID {
-            let providerMatches = try books(
-                #Predicate { $0.externalProvider == candidateProvider },
+            if let exactMatch = try firstBook(
+                #Predicate { $0.externalProvider == candidateProvider && $0.externalID == candidateExternalID },
+                context: context
+            ) {
+                return exactMatch
+            }
+            let paddedMatches = try books(
+                #Predicate {
+                    $0.externalProvider == candidateProvider && $0.externalID.contains(candidateExternalID)
+                },
                 context: context
             )
-            if let exactMatch = providerMatches.first(where: { $0.externalID.trimmedOrNil == candidateExternalID }) {
-                return exactMatch
+            if let legacyMatch = paddedMatches.first(where: { $0.externalID.trimmedOrNil == candidateExternalID }) {
+                return legacyMatch
             }
         }
 
@@ -135,11 +143,11 @@ enum LibraryMutationService {
             addedAt: now
         )
 
+        let existingShelfBook = try existingBook(matching: pendingItem, candidate: candidate, context: context)
         var savedBook: LibraryBook?
-        var reusedBook: LibraryBook?
 
         if saveToShelf {
-            if let existing = try existingBook(matching: pendingItem, candidate: candidate, context: context) {
+            if let existing = existingShelfBook {
                 existing.didRead = existing.didRead || asRead
                 if let externalID = candidate.externalID.trimmedOrNil {
                     let existingProvider = existing.externalProvider.trimmedOrNil
@@ -153,7 +161,6 @@ enum LibraryMutationService {
                 }
                 existing.updatedAt = now
                 savedBook = existing
-                reusedBook = existing
             } else {
                 candidateBook.didRead = asRead
                 context.insert(candidateBook)
@@ -164,7 +171,7 @@ enum LibraryMutationService {
         for club in destinationClubs {
             let matchingSubmissions = (club.submissions ?? []).filter { submission in
                 submission.matchesLibraryBook(candidateBook)
-                    || (reusedBook.map { submission.matchesLibraryBook($0) } ?? false)
+                    || (existingShelfBook.map { submission.matchesLibraryBook($0) } ?? false)
             }
             if !matchingSubmissions.isEmpty {
                 if asRead,
