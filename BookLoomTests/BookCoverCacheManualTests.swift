@@ -126,7 +126,8 @@ final class BookCoverCacheManualTests: XCTestCase {
     // The two oversized stubs never finish loading, so only an early abort can
     // return before the session's request timeout.
     func test_data_rejectsOversizedContentLengthBeforeReadingBody() async {
-        await assertAbortsEarly(.unfinished(Data(), contentLength: 50 * 1024 * 1024))
+        // A first chunk is needed for the loading system to surface the response.
+        await assertAbortsEarly(.unfinished(Data(count: 1024), contentLength: 50 * 1024 * 1024))
     }
 
     func test_data_abortsUnknownLengthStreamPastByteCap() async {
