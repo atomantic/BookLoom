@@ -426,6 +426,31 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(persistedConflicting.externalID, "99999999")
     }
 
+    func test_existingBookSkipsAmbiguousURLMatchAcrossDifferentProvidersWithSameID() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let url = try XCTUnwrap(URL(string: "https://example.com/books/42"))
+        let item = SharedImportInbox.PendingImport(url: url, enqueuedAt: .now)
+
+        let first = LibraryBook(
+            title: "Book A",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "42",
+            sourceURLString: url.absoluteString
+        )
+        let second = LibraryBook(
+            title: "Book B",
+            externalProvider: BookMetadataProvider.openLibrary.rawValue,
+            externalID: "42",
+            sourceURLString: url.absoluteString
+        )
+        context.insert(first)
+        context.insert(second)
+        try context.save()
+
+        XCTAssertNil(try LibraryMutationService.existingBook(matching: item, context: context))
+    }
+
     func test_saveGoodreadsImportSkipsClubAlreadyContainingMatchingSubmission() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
