@@ -94,9 +94,10 @@ extension MemberShareSnapshotStore {
         let preservedPersonKeys = Set(preservingMemberIDs.map(memberKey))
         let removedAuthors = club.removedMemberIDs
         let removedPersonKeys = Set(removedAuthors.map(memberKey))
-        let activeSnapshots = removedPersonKeys.isEmpty
-            ? inputs
-            : inputs.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
+        let isActive: (MemberShareSnapshot) -> Bool = {
+            removedPersonKeys.isEmpty || !removedPersonKeys.contains(memberKey($0.authorMemberID))
+        }
+        let activeSnapshots = inputs.filter(isActive)
 
         // 2. Index existing local rows by stable ID for upsert.
         //
@@ -458,9 +459,10 @@ extension MemberShareSnapshotStore {
 
         // Once a status override has appeared in a remote snapshot, we no
         // longer need to keep echoing it from local cache.
-        club.pruneAcknowledgedStatusOverrides(merged: snapshots.flatMap(\.statusOverrides))
-        club.pruneAcknowledgedSubmissionDetailsOverrides(merged: snapshots.flatMap { $0.detailsOverrides ?? [] })
-        club.pruneAcknowledgedSubmissionDeletions(merged: snapshots.flatMap { $0.deletedSubmissions ?? [] })
+        let remoteSnapshots = snapshots.filter(isActive)
+        club.pruneAcknowledgedStatusOverrides(merged: remoteSnapshots.flatMap(\.statusOverrides))
+        club.pruneAcknowledgedSubmissionDetailsOverrides(merged: remoteSnapshots.flatMap { $0.detailsOverrides ?? [] })
+        club.pruneAcknowledgedSubmissionDeletions(merged: remoteSnapshots.flatMap { $0.deletedSubmissions ?? [] })
 
         try context.save()
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)

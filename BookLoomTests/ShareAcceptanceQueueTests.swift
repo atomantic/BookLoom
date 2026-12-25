@@ -375,6 +375,34 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertTrue(club.submissionDeletionLog.isEmpty)
     }
 
+    func testExcludedRemovedMemberSnapshotDoesNotAcknowledgePendingDeletion() throws {
+        let context = try makeContext()
+        let (club, _) = try makeJoinedClub(in: context)
+        defer { clearPendingChanges(forZone: club.cloudZoneName) }
+        club.removedMemberIDs = ["member-gone"]
+        let deletedAt = Date(timeIntervalSince1970: 6_000)
+        club.recordSubmissionDeletion(SubmissionDeletionEntry(
+            submissionSelectionID: "edited",
+            deletedAt: deletedAt,
+            actorMemberID: "member-eve"
+        ))
+        let excluded = MemberShareSnapshot(
+            capturedAt: deletedAt,
+            authorMemberID: "member-gone",
+            authorName: "Gone",
+            deletedSubmissions: [.init(submissionSelectionID: "edited", deletedAt: deletedAt, actorMemberID: "member-eve")]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [excluded],
+            into: club,
+            context: context,
+            localMemberID: "member-eve"
+        )
+
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
+    }
+
     func testReacceptWaitsForPendingPublish() async throws {
         let context = try makeContext()
         let (club, _) = try makeJoinedClub(in: context)
