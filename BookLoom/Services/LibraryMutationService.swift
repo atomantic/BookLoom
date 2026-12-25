@@ -40,26 +40,28 @@ enum LibraryMutationService {
     ) throws -> LibraryBook? {
         let candidateProvider = candidate.provider.rawValue
         let candidateExternalID = candidate.externalID.trimmedOrNil
-        let rawCandidateExternalID = candidate.externalID
 
-        if let candidateExternalID,
-           let exactMatch = try firstBook(
-               #Predicate {
-                   $0.externalProvider == candidateProvider
-                       && ($0.externalID == candidateExternalID || $0.externalID == rawCandidateExternalID)
-               },
-               context: context
-           ) {
-            return exactMatch
+        if let candidateExternalID {
+            let providerMatches = try books(
+                #Predicate { $0.externalProvider == candidateProvider },
+                context: context
+            )
+            if let exactMatch = providerMatches.first(where: { $0.externalID.trimmedOrNil == candidateExternalID }) {
+                return exactMatch
+            }
         }
 
         func isCompatible(_ book: LibraryBook) -> Bool {
-            guard let candidateExternalID else { return true }
             let existingProvider = book.externalProvider.trimmedOrNil
-            let existingExternalID = book.externalID.trimmedOrNil
-            let providerConflicts = existingProvider != nil && existingProvider != candidateProvider
-            let externalIDConflicts = existingExternalID != nil && existingExternalID != candidateExternalID
-            return !providerConflicts && !externalIDConflicts
+            if let existingProvider, existingProvider != candidateProvider {
+                return false
+            }
+            if let candidateExternalID,
+               let existingExternalID = book.externalID.trimmedOrNil,
+               existingExternalID != candidateExternalID {
+                return false
+            }
+            return true
         }
 
         let url = item.url.absoluteString
@@ -160,13 +162,16 @@ enum LibraryMutationService {
         }
 
         for club in destinationClubs {
-            if let existingSubmission = (club.submissions ?? []).first(where: { submission in
+            let matchingSubmissions = (club.submissions ?? []).filter { submission in
                 submission.matchesLibraryBook(candidateBook)
                     || (reusedBook.map { submission.matchesLibraryBook($0) } ?? false)
-            }) {
-                if asRead, existingSubmission.status != .completed {
-                    existingSubmission.status = .completed
-                    existingSubmission.completedAt = existingSubmission.completedAt ?? now
+            }
+            if !matchingSubmissions.isEmpty {
+                if asRead,
+                   !matchingSubmissions.contains(where: { $0.status == .completed }),
+                   let target = matchingSubmissions.max(by: { $0.submittedAt < $1.submittedAt }) {
+                    target.status = .completed
+                    target.completedAt = target.completedAt ?? now
                 }
                 continue
             }
