@@ -158,6 +158,22 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
     }
 
+    func test_refreshIfNeeded_keepsClubWhenAPublishOvertookAMissingZoneResponse() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        service.fetchError = CKError(.zoneNotFound)
+        service.duringFetch = { [unowned self] in
+            await publish(club, context: context, service: service)
+        }
+
+        let isAvailable = await refresh(club, context: context, service: service)
+
+        XCTAssertTrue(isAvailable)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookClub>()).count, 1)
+    }
+
     /// A zone that is gone fails every retry; that must not stop the orphaned
     /// local club from being removed.
     func test_refreshIfNeeded_removesClubWhoseZoneIsGoneDespitePendingPublish() async throws {
@@ -1004,9 +1020,11 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
         events.append("fetch")
-        if let fetchError { throw fetchError }
         let batch = MemberSnapshotBatch(ownerUserRecordName: "owner-user", approvedParticipantUserRecordNames: ["owner-user"], snapshots: accepted)
-        await duringFetch?()
+        let hook = duringFetch
+        duringFetch = nil
+        await hook?()
+        if let fetchError { throw fetchError }
         return batch
     }
 

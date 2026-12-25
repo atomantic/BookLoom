@@ -445,13 +445,20 @@ enum SharedClubSync {
         }
         await waitForPendingPublishes(zoneName: target.zoneName)
         guard club.modelContext != nil else { return true }
+        // A response that overlapped a publish may predate that write, so it is
+        // neither merged nor trusted to say the zone is gone. The next refresh
+        // decides.
         let publishesBeforeFetch = completedPublishes[target.zoneName]
+        func overlappedPublish() -> Bool {
+            activePublishes[target.zoneName] != nil || completedPublishes[target.zoneName] != publishesBeforeFetch
+        }
 
         let remoteBatch: MemberSnapshotBatch
         do {
             remoteBatch = try await service.fetchMemberSnapshotBatch(target: target)
         } catch {
             if CKZoneAvailability.classify(error) == .zoneRemoved {
+                guard !overlappedPublish() else { return true }
                 guard removeUnavailableClub, !club.shareAwaitingInitialSync else {
                     logger.info("Newly accepted shared zone for \(club.name, privacy: .private) is still materializing")
                     return true
@@ -477,11 +484,7 @@ enum SharedClubSync {
             logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return true
         }
-        // A batch that overlapped a publish may predate that write, so it only
-        // proves the zone exists; the next refresh merges.
-        guard club.modelContext != nil,
-              activePublishes[target.zoneName] == nil,
-              completedPublishes[target.zoneName] == publishesBeforeFetch else { return true }
+        guard club.modelContext != nil, !overlappedPublish() else { return true }
         // Other members' changes still merge while a write is unpublished (the
         // merge keeps this device's logs), but its failure must stay visible.
         if !PendingPublishStore.contains(target.zoneName) {

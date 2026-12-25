@@ -261,6 +261,14 @@ final class ClubActionCoordinatorTests: XCTestCase {
         XCTAssertEqual(books.map(\.didRead), [false])
     }
 
+    func test_shelfCopyPrefersISBNMatchOverTitleMatch() {
+        let submission = BookSubmission(title: "Piranesi", isbn: "9781635575637")
+        let sameTitle = LibraryBook(title: "Piranesi")
+        let sameISBN = LibraryBook(title: "Piranesi (Signed)", isbn: "9781635575637")
+
+        XCTAssertTrue(submission.shelfCopy(in: [sameTitle, sameISBN]) === sameISBN)
+    }
+
     func test_shelfCopyPrefersProviderMatchOverTitleMatch() {
         let submission = BookSubmission(title: "Piranesi")
         submission.externalProvider = "googleBooks"
