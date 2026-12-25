@@ -312,10 +312,22 @@ final class ClubActionCoordinatorTests: XCTestCase {
         let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
         let submission = try XCTUnwrap(club.submissions?.first)
 
+        let zone = club.cloudZoneName
+        XCTAssertFalse(zone.isEmpty)
+        addTeardownBlock { @MainActor in
+            StatusOverrideStore.clear(forZone: zone)
+            SubmissionDeletionStore.clear(forZone: zone)
+        }
+
         let coordinator = makeCoordinator(context: context)
+
+        // A failed change must not leave an override for a later publish either.
+        XCTAssertFalse(coordinator.markComplete(submission, in: club))
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
 
         XCTAssertFalse(coordinator.delete(submission, in: club))
         XCTAssertNotNil(coordinator.mutationError)
         XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).count, 1)
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
     }
 }

@@ -472,26 +472,20 @@ enum SharedClubSync {
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
                 }
                 return false
-            } else if !PendingPublishStore.contains(target.zoneName) {
-                // With a write still pending, the publish failure stays visible.
-                let description = CloudKitErrorDescriber.describe(error)
-                SharedClubSyncStatus.shared.recordFailure(
-                    zoneName: club.cloudZoneName,
-                    operation: .refresh,
-                    error: error,
-                    isShareOwner: club.isShareOwner
-                )
-                logger.error("Member snapshot refresh failed: \(description, privacy: .public)")
             }
+            recordRefreshFailure(error, for: club)
+            logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return true
         }
-        // Never merge over unpublished changes: a completed refresh would hide
-        // the publish failure. A batch that a publish overtook may predate that
-        // write, so it only proves the zone exists; the next refresh merges.
+        // A batch that a publish overtook may predate that write, so it only
+        // proves the zone exists; the next refresh merges.
         guard club.modelContext != nil,
-              completedPublishes[target.zoneName] == publishesBeforeFetch,
-              !PendingPublishStore.contains(target.zoneName) else { return true }
-        SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
+              completedPublishes[target.zoneName] == publishesBeforeFetch else { return true }
+        // Other members' changes still merge while a write is unpublished (the
+        // merge keeps this device's logs), but its failure must stay visible.
+        if !PendingPublishStore.contains(target.zoneName) {
+            SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
+        }
         if club.shareAwaitingInitialSync {
             club.shareAwaitingInitialSync = false
             guard saveOrLog(context, club: club, what: "share materialization") else { return false }
@@ -508,12 +502,7 @@ enum SharedClubSync {
                 let error = MemberSnapshotAuthorizationError(
                     rejectedRecordNames: authorization.rejectedRecordNames
                 )
-                SharedClubSyncStatus.shared.recordFailure(
-                    zoneName: club.cloudZoneName,
-                    operation: .refresh,
-                    error: error,
-                    isShareOwner: club.isShareOwner
-                )
+                recordRefreshFailure(error, for: club)
                 logger.error("Snapshot authorization failed for \(club.name, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 return false
             }
@@ -579,15 +568,21 @@ enum SharedClubSync {
             // MemberShareSnapshotStore.merge). Surface it instead of silently
             // diverging — the merge aborted before any delete pass ran, so no
             // remote-authored rows were dropped on a corrupted local read.
-            SharedClubSyncStatus.shared.recordFailure(
-                zoneName: club.cloudZoneName,
-                operation: .refresh,
-                error: error,
-                isShareOwner: club.isShareOwner
-            )
+            recordRefreshFailure(error, for: club)
             logger.error("Member snapshot merge failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
         }
         return true
+    }
+
+    /// While a write is still unpublished, its publish failure stays visible.
+    private static func recordRefreshFailure(_ error: Error, for club: BookClub) {
+        guard !PendingPublishStore.contains(club.cloudZoneName) else { return }
+        SharedClubSyncStatus.shared.recordFailure(
+            zoneName: club.cloudZoneName,
+            operation: .refresh,
+            error: error,
+            isShareOwner: club.isShareOwner
+        )
     }
 
     @discardableResult

@@ -70,6 +70,33 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
     }
 
+    /// Full iCloud storage blocks writes but not reads.
+    func test_refreshIfNeeded_mergesRemoteChangesWhilePublishKeepsFailing() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        await publish(club, context: context, service: service)
+        service.publishError = CKError(.quotaExceeded)
+        await publish(club, context: context, service: service)
+
+        let remoteContext = try makeContext()
+        let remoteClub = makeActiveSharedClub()
+        remoteContext.insert(remoteClub)
+        let book = BookSubmission(title: "Piranesi", submittedBy: "Sam", submittedByMemberID: "member-sam")
+        remoteClub.addSubmission(book)
+        try remoteContext.save()
+        service.accept(MemberShareSnapshotStore.snapshot(
+            from: remoteClub, context: remoteContext, authorMemberID: "member-sam",
+            authorName: "Sam", includeClubMeta: false
+        ))
+
+        await refresh(club, context: context, service: service)
+
+        XCTAssertEqual(club.submissions?.map(\.title), ["Piranesi"])
+        XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
+    }
+
     func test_refreshIfNeeded_keepsPublishFailureWhenFetchAlsoFails() async throws {
         let (context, club) = try makeStoredSharedClub()
         let service = FlakyPublishSnapshotService()
@@ -834,15 +861,20 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
     ) async throws {
         events.append("publish")
         if let publishError { throw publishError }
-        // Echo accepted writes back so the following fetch is trusted.
-        accepted = [ProvenancedMemberSnapshot(
+        accept(snapshot)
+    }
+
+    /// Echo accepted writes back so the following fetch is trusted.
+    func accept(_ snapshot: MemberShareSnapshot) {
+        accepted.removeAll { $0.snapshot.authorMemberID == snapshot.authorMemberID }
+        accepted.append(ProvenancedMemberSnapshot(
             snapshot: snapshot,
             provenance: .init(
                 recordName: "MemberSnapshot-\(snapshot.authorMemberID)",
                 creatorUserRecordName: "owner-user",
                 lastModifiedUserRecordName: "owner-user"
             )
-        )]
+        ))
     }
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {

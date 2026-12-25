@@ -488,9 +488,9 @@ private struct BooksTabContent: View {
         mutationError = action.mutationError
     }
 
-    private func delete(_ submission: BookSubmission, shouldSave: Bool = true) {
+    private func delete(_ submission: BookSubmission) {
         let action = makeCoordinator()
-        action.delete(submission, in: club, shouldSave: shouldSave)
+        action.delete(submission, in: club)
         mutationError = action.mutationError
     }
 

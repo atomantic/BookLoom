@@ -184,6 +184,24 @@ enum SubmissionDeletionStore {
     }
 }
 
+/// The override logs of one zone as they were before a change. They live outside
+/// SwiftData, so a rollback doesn't undo them; restore them when a save fails or
+/// a later publish would send a change the user was told had failed.
+struct OverrideLogCheckpoint {
+    private let values: [(key: String, data: Data?)]
+
+    init(zone: String) {
+        let prefixes = [StatusOverrideStore.prefix, SubmissionDetailsOverrideStore.prefix, SubmissionDeletionStore.prefix]
+        values = zone.isEmpty ? [] : prefixes.map { ($0 + zone, UserDefaults.standard.data(forKey: $0 + zone)) }
+    }
+
+    func restore() {
+        for (key, data) in values {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
 /// Zones holding local changes that CloudKit has not accepted yet. Persisted so
 /// a publish that failed (or never finished) is retried after a restart.
 enum PendingPublishStore {

@@ -52,21 +52,24 @@ final class ClubActionCoordinator {
 
     @discardableResult
     func assignCurrent(_ submission: BookSubmission, in club: BookClub) -> Bool {
-        SelectionPollCoordinator.promoteWinner(submission, in: club, actorMemberID: localMemberID)
-        DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
-        return saveClubChanges(club)
+        saveClubChanges(club) {
+            SelectionPollCoordinator.promoteWinner(submission, in: club, actorMemberID: localMemberID)
+            DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
+        }
     }
 
     @discardableResult
     func markComplete(_ submission: BookSubmission, in club: BookClub) -> Bool {
-        BookSubmissionStatusEditor.markComplete(submission, in: club, actorMemberID: localMemberID)
-        return saveClubChanges(club)
+        saveClubChanges(club) {
+            BookSubmissionStatusEditor.markComplete(submission, in: club, actorMemberID: localMemberID)
+        }
     }
 
     @discardableResult
     func moveCurrentToProposals(_ submission: BookSubmission, in club: BookClub) -> Bool {
-        BookSubmissionStatusEditor.moveToProposals(submission, in: club, actorMemberID: localMemberID)
-        return saveClubChanges(club)
+        saveClubChanges(club) {
+            BookSubmissionStatusEditor.moveToProposals(submission, in: club, actorMemberID: localMemberID)
+        }
     }
 
     // MARK: - Polls
@@ -96,27 +99,25 @@ final class ClubActionCoordinator {
     // MARK: - Deletion
 
     func delete(_ items: [BookSubmission], at offsets: IndexSet, in club: BookClub) {
-        let coverURLs = offsets.map { items[$0].coverURL }
-        for index in offsets {
-            delete(items[index], in: club, shouldSave: false)
-        }
-        if saveClubChanges(club) {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
-        }
+        delete(offsets.map { items[$0] }, in: club)
     }
 
     @discardableResult
-    func delete(_ submission: BookSubmission, in club: BookClub, shouldSave: Bool = true) -> Bool {
-        BookSubmissionDetailsEditor.recordDeletion(
-            submission,
-            in: club,
-            actorMemberID: localMemberID
-        )
-        let coverURL = submission.coverURL
-        context.delete(submission)
-        guard shouldSave else { return true }
-        guard saveClubChanges(club) else { return false }
-        BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
+    func delete(_ submission: BookSubmission, in club: BookClub) -> Bool {
+        delete([submission], in: club)
+    }
+
+    @discardableResult
+    private func delete(_ submissions: [BookSubmission], in club: BookClub) -> Bool {
+        let coverURLs = submissions.map(\.coverURL)
+        let saved = saveClubChanges(club) {
+            for submission in submissions {
+                BookSubmissionDetailsEditor.recordDeletion(submission, in: club, actorMemberID: localMemberID)
+                context.delete(submission)
+            }
+        }
+        guard saved else { return false }
+        BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
         return true
     }
 
@@ -193,8 +194,12 @@ final class ClubActionCoordinator {
 
     // MARK: - Persistence
 
+    /// Applies `changes` and saves. A failed save undoes the override logs they
+    /// recorded along with the rolled-back rows.
     @discardableResult
-    private func saveClubChanges(_ club: BookClub) -> Bool {
+    private func saveClubChanges(_ club: BookClub, applying changes: () -> Void = {}) -> Bool {
+        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
+        changes()
         do {
             try LibraryMutationService.saveClubChanges(
                 club: club,
@@ -205,6 +210,7 @@ final class ClubActionCoordinator {
             mutationError = nil
             return true
         } catch {
+            overrideLogs.restore()
             mutationError = normalized(error, operation: "save the club changes")
             return false
         }
