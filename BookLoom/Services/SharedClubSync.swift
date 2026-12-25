@@ -510,12 +510,14 @@ enum SharedClubSync {
                 club.memberIdentityBindings = authorization.bindings
             }
             // Keep the authenticated remote snapshot for the local author in
-            // the input as well. The local snapshot comes last and therefore
-            // wins content upserts, while a newer remote owner metadata clock
-            // can still reconcile canonical admin/removal/name state first.
-            let merged = authorization.snapshots + [localSnapshot]
+            // `remoteSnapshots`, and pass `localSnapshot` separately as the
+            // unpublished local overlay. `merge` applies `localSnapshot` last
+            // so local content wins upserts while a newer remote owner metadata
+            // clock still reconciles canonical admin/removal/name state first,
+            // and evaluates override convergence strictly against remote state.
             try MemberShareSnapshotStore.merge(
-                snapshots: merged,
+                snapshots: authorization.snapshots,
+                localSnapshot: localSnapshot,
                 into: club,
                 context: context,
                 localMemberID: localMemberID,

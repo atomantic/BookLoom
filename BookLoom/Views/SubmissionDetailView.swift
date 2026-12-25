@@ -1,7 +1,10 @@
+import OSLog
 import SwiftUI
 import SwiftData
 
 struct SubmissionDetailView: View {
+    private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "SubmissionDetailView")
+
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(MemberIdentity.self) private var memberIdentity
@@ -21,6 +24,7 @@ struct SubmissionDetailView: View {
     @State private var showingDeleteConfirmation: Bool = false
     @State private var showingCoverZoom: Bool = false
     @State private var shelfError: LibraryMutationError?
+    @State private var saveErrorMessage: String?
 
     var body: some View {
         let summary = submission.ratingSummary
@@ -110,6 +114,15 @@ struct SubmissionDetailView: View {
             Button("OK") { shelfError = nil }
         } message: {
             Text(shelfError?.localizedDescription ?? "The book couldn't be saved to your Shelf.")
+        }
+        .alert(
+            "Couldn't Save Changes",
+            isPresented: .presence(of: $saveErrorMessage),
+            presenting: saveErrorMessage
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
         }
         .sheet(isPresented: $showingDiscussionMode) {
             DiscussionModeView(submissionTitle: submission.displayTitle, prompts: prompts)
@@ -256,7 +269,10 @@ struct SubmissionDetailView: View {
                 localMemberName: memberIdentity.name
             )
         } catch {
-            assertionFailure("Failed to save after moving submission to Shelf: \(error.localizedDescription)")
+            Self.logger.error("Failed to save after moving submission to Imports: \(error.localizedDescription)")
+            context.rollback()
+            saveErrorMessage = "This book couldn't be moved to Imports. Please try again."
+            return
         }
         dismiss()
     }
@@ -316,7 +332,9 @@ struct SubmissionDetailView: View {
             BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
             dismiss()
         } catch {
-            assertionFailure("Failed to delete submission: \(error.localizedDescription)")
+            Self.logger.error("Failed to delete submission: \(error.localizedDescription)")
+            context.rollback()
+            saveErrorMessage = "This proposal couldn't be deleted. Please try again."
         }
     }
 
@@ -357,8 +375,9 @@ struct SubmissionDetailView: View {
         let note = BookNote(memberID: memberIdentity.memberID, memberName: memberIdentity.name, text: trimmed)
         note.submission = submission
         context.insert(note)
-        draftNote = ""
-        saveSubmissionChanges()
+        if saveSubmissionChanges() {
+            draftNote = ""
+        }
     }
 
     @discardableResult
@@ -367,7 +386,9 @@ struct SubmissionDetailView: View {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
             return true
         } catch {
-            assertionFailure("Failed to save submission changes: \(error.localizedDescription)")
+            Self.logger.error("Failed to save submission changes: \(error.localizedDescription)")
+            context.rollback()
+            saveErrorMessage = "Your changes weren't saved. Please try again."
             return false
         }
     }
