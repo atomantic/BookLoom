@@ -3284,6 +3284,107 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
     }
 
+    func test_incompleteRefreshAdoptsNewerSameAuthorOverridesWithoutPruning() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-IncompleteRefreshAdopt", in: context)
+
+        // Device A holds an older status/details override plus a deletion entry
+        // for a submission whose submitter (Alice) is temporarily missing.
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.current.rawValue,
+                pickedAt: Date(timeIntervalSince1970: 2_500),
+                completedAt: nil,
+                occurredAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Older Local",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDeletion(
+            SubmissionDeletionEntry(
+                submissionSelectionID: "sel-missing-alice",
+                deletedAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+
+        let newerTimestamp = Date(timeIntervalSince1970: 3_500)
+        let bobRemoteNewer = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_500),
+                    completedAt: newerTimestamp,
+                    occurredAt: newerTimestamp
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Piranesi: Newer Remote",
+                    author: "Susanna Clarke",
+                    isbn: "",
+                    bookDescription: "",
+                    publishedYear: 2021,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: "",
+                    updatedAt: newerTimestamp,
+                    actorMemberID: "member-bob"
+                )
+            ]
+        )
+        let ownerOnly = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            submissions: []
+        )
+
+        // Refresh is incomplete (`preservingMemberIDs` contains Alice):
+        // Device A must adopt Bob's newer remote overrides without pruning anything.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerOnly, bobRemoteNewer],
+            into: club,
+            context: context,
+            localMemberID: "member-bob",
+            preservingMemberIDs: ["member-alice"]
+        )
+
+        let publishedAfterIncompleteRefresh = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_700)
+        )
+        XCTAssertEqual(publishedAfterIncompleteRefresh.statusOverrides.first?.statusRaw, BookSubmissionStatus.completed.rawValue)
+        XCTAssertEqual(publishedAfterIncompleteRefresh.statusOverrides.first?.occurredAt, newerTimestamp)
+        XCTAssertEqual(publishedAfterIncompleteRefresh.detailsOverrides?.first?.title, "Piranesi: Newer Remote")
+        XCTAssertEqual(publishedAfterIncompleteRefresh.detailsOverrides?.first?.updatedAt, newerTimestamp)
+        XCTAssertEqual(publishedAfterIncompleteRefresh.deletedSubmissions?.map(\.submissionSelectionID), ["sel-missing-alice"])
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: BookClub.self,

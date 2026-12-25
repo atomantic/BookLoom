@@ -467,14 +467,15 @@ extension MemberShareSnapshotStore {
         club.knownMemberRoster = roster
 
         try context.save()
-        // Prune local override caches only after the SwiftData merge saves,
-        // when every bound participant's remote snapshot is accounted for and
-        // remote state has durably converged. Never evaluate pruning against
-        // `localSnapshot`.
-        if preservingMemberIDs.isEmpty, !activeRemoteSnapshots.isEmpty {
+        // Carry forward newer same-author remote overrides on every remote
+        // merge, and prune local override caches only when every bound
+        // participant's remote snapshot is accounted for and remote state has
+        // durably converged. Never evaluate against `localSnapshot`.
+        if !activeRemoteSnapshots.isEmpty {
             club.reconcileConvergedOverrides(
                 remoteSnapshots: activeRemoteSnapshots,
-                localMemberID: localMemberID
+                localMemberID: localMemberID,
+                allowPruning: preservingMemberIDs.isEmpty
             )
         }
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)

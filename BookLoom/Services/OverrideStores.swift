@@ -62,15 +62,16 @@ extension BookClub {
     }
 
     /// Reconciles local override caches against remote snapshots: carries
-    /// forward any newer unconverged overrides from the local member's own
-    /// remote snapshot (e.g., published by another device using the same member
-    /// ID), then prunes entries whose remote state has durably converged or
-    /// been superseded. Callers must pass only remote snapshots — never the
-    /// local unpublished overlay — and must skip reconciliation while any bound
-    /// participant's snapshot is missing.
+    /// forward any newer overrides from the local member's own remote snapshot
+    /// (e.g., published by another device using the same member ID), and when
+    /// `allowPruning` is true (all bound participants accounted for), prunes
+    /// entries whose remote state has durably converged or been superseded.
+    /// Callers must pass only remote snapshots — never the local unpublished
+    /// overlay.
     func reconcileConvergedOverrides(
         remoteSnapshots: [MemberShareSnapshot],
-        localMemberID: String
+        localMemberID: String,
+        allowPruning: Bool
     ) {
         guard !cloudZoneName.isEmpty, !remoteSnapshots.isEmpty else { return }
         let localRemoteSnapshots = localMemberID.isEmpty
@@ -86,7 +87,7 @@ extension BookClub {
         }
         guard hasLocalOverrides || hasLocalRemoteOverrides else { return }
 
-        let convergence = RemoteOverrideConvergence(remoteSnapshots: remoteSnapshots)
+        let convergence = allowPruning ? RemoteOverrideConvergence(remoteSnapshots: remoteSnapshots) : nil
         if !localRemoteSnapshots.isEmpty {
             adoptUnconvergedLocalRemoteOverrides(
                 from: localRemoteSnapshots,
@@ -94,6 +95,7 @@ extension BookClub {
                 convergence: convergence
             )
         }
+        guard let convergence else { return }
         StatusOverrideStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
         SubmissionDetailsOverrideStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
         SubmissionDeletionStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
@@ -102,7 +104,7 @@ extension BookClub {
     private func adoptUnconvergedLocalRemoteOverrides(
         from localRemoteSnapshots: [MemberShareSnapshot],
         localMemberID: String,
-        convergence: RemoteOverrideConvergence
+        convergence: RemoteOverrideConvergence?
     ) {
         adoptLatestRemoteOverrides(
             localEntries: statusOverrideLog,
@@ -123,7 +125,7 @@ extension BookClub {
                     actorMemberID: localMemberID
                 )
             },
-            shouldPrune: convergence.shouldPrune,
+            shouldPrune: { convergence?.shouldPrune($0) ?? false },
             append: { StatusOverrideStore.append($0, forZone: cloudZoneName) }
         )
 
@@ -151,7 +153,7 @@ extension BookClub {
                     actorMemberID: localMemberID
                 )
             },
-            shouldPrune: convergence.shouldPrune,
+            shouldPrune: { convergence?.shouldPrune($0) ?? false },
             append: { SubmissionDetailsOverrideStore.append($0, forZone: cloudZoneName) }
         )
 
@@ -171,7 +173,7 @@ extension BookClub {
                     actorMemberID: localMemberID
                 )
             },
-            shouldPrune: convergence.shouldPrune,
+            shouldPrune: { convergence?.shouldPrune($0) ?? false },
             append: { SubmissionDeletionStore.append($0, forZone: cloudZoneName) }
         )
     }
