@@ -1833,6 +1833,68 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(ownerClub.nameUpdatedAt, ownerVersion)
     }
 
+    func test_ownerNameSelectedByNameVersionIndependentlyOfMetadataClock() throws {
+        let context = try makeContext()
+        let v2 = Date(timeIntervalSince1970: 5_000)
+        let v3 = Date(timeIntervalSince1970: 6_000)
+        let club = makeClubWithAdminLena()
+        club.ownerUserRecordName = "cloud-alex"
+        club.name = "Version 2 Name"
+        club.nameUpdatedAt = v2
+        club.ownerPublishedNameUpdatedAt = v2
+        context.insert(club)
+        try context.save()
+
+        // Snapshot A has newer metadataUpdatedAt but older nameUpdatedAt (v2).
+        let newerMetaOlderName = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 7_000),
+            authorMemberID: "member-alex-mac",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Version 2 Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 3,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 7_000),
+                inviteURLString: nil,
+                nameUpdatedAt: v2
+            )
+        )
+        // Snapshot B has older metadataUpdatedAt but newer nameUpdatedAt (v3).
+        let olderMetaNewerName = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_500),
+            authorMemberID: "member-alex-phone",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Version 3 Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 6_500),
+                inviteURLString: nil,
+                nameUpdatedAt: v3
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [newerMetaOlderName, olderMetaNewerName],
+            into: club,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date(timeIntervalSince1970: 7_100)
+        )
+
+        XCTAssertEqual(club.name, "Version 3 Name")
+        XCTAssertEqual(club.ownerPublishedNameUpdatedAt, v3)
+        XCTAssertEqual(club.shareParticipantCount, 3, "Non-name ClubMeta fields still come from the latest metadataUpdatedAt snapshot")
+    }
+
     func test_preUpgradeAdminRenameStillEmitsLegacyProposalBeforeFirstPostUpgradeMerge() throws {
         let context = try makeContext()
         let adminClub = makeClubWithAdminLena()

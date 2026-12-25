@@ -27,11 +27,18 @@ extension MemberShareSnapshotStore {
         let previousOwnerVersion = club.ownerPublishedNameUpdatedAt
         let previousName = club.name
         let previousNameUpdatedAt = club.nameUpdatedAt
-        if let metaSnapshot = allSnapshots
-            .filter({ $0.clubMeta != nil })
-            .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
-           let meta = metaSnapshot.clubMeta {
-            let nextNameUpdatedAt = meta.nameUpdatedAt ?? .distantPast
+        let metaSnapshots = allSnapshots.filter { $0.clubMeta != nil }
+        if let nameMeta = metaSnapshots
+            .max(by: { lhs, rhs in
+                let lhsNameVersion = lhs.clubMeta?.nameUpdatedAt ?? .distantPast
+                let rhsNameVersion = rhs.clubMeta?.nameUpdatedAt ?? .distantPast
+                if lhsNameVersion != rhsNameVersion {
+                    return lhsNameVersion < rhsNameVersion
+                }
+                return clubMetaVersion(lhs) < clubMetaVersion(rhs)
+            })?
+            .clubMeta {
+            let nextNameUpdatedAt = nameMeta.nameUpdatedAt ?? .distantPast
             let knownOwnerVersion = club.isOwner ? (previousOwnerVersion ?? club.nameUpdatedAt) : previousOwnerVersion
             let isStaleOwnerNameVersion = knownOwnerVersion.map { nextNameUpdatedAt < $0 } ?? false
             if !isStaleOwnerNameVersion {
@@ -42,7 +49,7 @@ extension MemberShareSnapshotStore {
                    club.isAdmin(memberID: localMemberID),
                    previousNameUpdatedAt > nextNameUpdatedAt,
                    let trimmedPreviousName = previousName.trimmedOrNil,
-                   trimmedPreviousName != meta.name {
+                   trimmedPreviousName != nameMeta.name {
                     let matchesRemoteProposal = remoteSnapshots.contains { snapshot in
                         guard let proposal = snapshot.nameProposal,
                               snapshot.authorMemberID != localMemberID else { return false }
@@ -54,18 +61,18 @@ extension MemberShareSnapshotStore {
                         club.pendingNameProposalBaseUpdatedAt = nil
                     }
                 }
-                if club.name != meta.name { club.name = meta.name }
+                if club.name != nameMeta.name { club.name = nameMeta.name }
                 club.ownerPublishedNameUpdatedAt = nextNameUpdatedAt
                 if club.nameUpdatedAt != nextNameUpdatedAt { club.nameUpdatedAt = nextNameUpdatedAt }
                 if club.isOwner {
-                    club.lastAdoptedNameProposalProposerID = meta.adoptedNameProposal?.proposerMemberID
-                    club.lastAdoptedNameProposalUpdatedAt = meta.adoptedNameProposal?.updatedAt
-                    club.lastAdoptedNameProposalBaseUpdatedAt = meta.adoptedNameProposal?.baseNameUpdatedAt
+                    club.lastAdoptedNameProposalProposerID = nameMeta.adoptedNameProposal?.proposerMemberID
+                    club.lastAdoptedNameProposalUpdatedAt = nameMeta.adoptedNameProposal?.updatedAt
+                    club.lastAdoptedNameProposalBaseUpdatedAt = nameMeta.adoptedNameProposal?.baseNameUpdatedAt
                 }
                 if club.pendingNameProposalName != nil,
                    let proposalBase = club.pendingNameProposalBaseUpdatedAt,
                    proposalBase != nextNameUpdatedAt {
-                    if let adopted = meta.adoptedNameProposal {
+                    if let adopted = nameMeta.adoptedNameProposal {
                         if adopted.baseNameUpdatedAt == proposalBase,
                            let pendingUpdatedAt = club.pendingNameProposalUpdatedAt,
                            !localMemberID.isEmpty,
@@ -75,7 +82,7 @@ extension MemberShareSnapshotStore {
                         } else {
                             club.clearPendingNameProposal()
                         }
-                    } else if club.pendingNameProposalName == meta.name {
+                    } else if club.pendingNameProposalName == nameMeta.name {
                         club.clearPendingNameProposal()
                     } else {
                         // Older owner client published a new name version without an
@@ -85,6 +92,10 @@ extension MemberShareSnapshotStore {
                     }
                 }
             }
+        }
+        if let metaSnapshot = metaSnapshots
+            .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
+           let meta = metaSnapshot.clubMeta {
             if club.createdAt != meta.createdAt { club.createdAt = meta.createdAt }
             if club.cloudZoneName.isEmpty {
                 club.cloudZoneName = meta.cloudZoneName
