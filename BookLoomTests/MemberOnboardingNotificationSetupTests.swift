@@ -73,6 +73,7 @@ final class MemberOnboardingNotificationSetupTests: XCTestCase {
     }
 
     func test_freshOnboardingEnabledButDeniedWritesAllKeysOff() async {
+        seedAllKeys(true)
         var authorizationRequests = 0
         await MemberOnboardingNotificationSetup.apply(
             isReplay: false,
@@ -88,6 +89,7 @@ final class MemberOnboardingNotificationSetupTests: XCTestCase {
     }
 
     func test_freshOnboardingDisabledWritesAllKeysOffWithoutAuthorization() async {
+        seedAllKeys(true)
         var authorizationRequests = 0
         await MemberOnboardingNotificationSetup.apply(
             isReplay: false,
@@ -100,6 +102,13 @@ final class MemberOnboardingNotificationSetupTests: XCTestCase {
 
         XCTAssertEqual(authorizationRequests, 0)
         assertAllKeys(equal: false)
+    }
+
+    /// Absent keys read as false, so the "off" assertions need opt-ins that onboarding must clear.
+    private func seedAllKeys(_ value: Bool) {
+        for key in keys {
+            UserDefaults.standard.set(value, forKey: key)
+        }
     }
 
     private func assertAllKeys(equal expected: Bool, file: StaticString = #filePath, line: UInt = #line) {
