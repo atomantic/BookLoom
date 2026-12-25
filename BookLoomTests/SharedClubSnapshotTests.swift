@@ -1273,9 +1273,9 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(refreshedPoll.winnerSubmissionID, "sel-a")
         XCTAssertEqual(club.pollOverrideLog.count, 1, "Must not prune on self-echo before canonical author converges")
 
-        // Once Alex merges and republishes the closed poll canonically, Lena prunes her override.
-        let alexClosedSnapshot = MemberShareSnapshot(
-            capturedAt: Date(timeIntervalSince1970: 3_000),
+        // A legacy canonical snapshot without a revision must NOT prune Lena's override.
+        let alexLegacyClosedSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_900),
             authorMemberID: "member-alex",
             authorName: "Alex",
             polls: [
@@ -1293,12 +1293,41 @@ final class SharedClubSnapshotTests: XCTestCase {
             ]
         )
         try MemberShareSnapshotStore.merge(
+            snapshots: [alexLegacyClosedSnapshot, lenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        XCTAssertEqual(club.pollOverrideLog.count, 1, "Must retain override when canonical poll has no revision")
+
+        // Once Alex merges and republishes the closed poll with the acknowledged revision, Lena prunes her override.
+        let alexClosedSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: "sel-a",
+                    statusUpdatedAt: Date(timeIntervalSince1970: 2_500),
+                    statusUpdatedByMemberID: "member-lena"
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
             snapshots: [alexClosedSnapshot, lenaSnapshot],
             into: club,
             context: context,
             localMemberID: "member-lena"
         )
-        XCTAssertTrue(club.pollOverrideLog.isEmpty, "Should prune once canonical poll converges")
+        XCTAssertTrue(club.pollOverrideLog.isEmpty, "Should prune once canonical poll acknowledges the revision")
     }
 
     func test_nonHostMeetingEditAndCompletionOverridesConvergeAndSanitizeURL() throws {
@@ -1742,6 +1771,160 @@ final class SharedClubSnapshotTests: XCTestCase {
         let meeting2 = try XCTUnwrap(try context2.fetch(FetchDescriptor<ClubMeeting>()).first)
         XCTAssertEqual(meeting1.title, "Title Z")
         XCTAssertEqual(meeting1.title, meeting2.title)
+    }
+
+    func test_ignoresFutureDatedAndInvalidCandidateOverrides() throws {
+        let context = try makeContext()
+        let zone = "BookClub-InvalidOverrides-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let mergeNow = Date(timeIntervalSince1970: 10_000)
+        let farFuture = mergeNow.addingTimeInterval(3_600)
+
+        let hostSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 9_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: "",
+                    statusUpdatedAt: farFuture,
+                    statusUpdatedByMemberID: "member-alex"
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-1",
+                    title: "Original",
+                    scheduledAt: Date(timeIntervalSince1970: 8_000),
+                    hostName: "Alex",
+                    hostMemberID: "member-alex",
+                    location: "Library",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil,
+                    detailsUpdatedAt: farFuture,
+                    detailsUpdatedByMemberID: "member-alex"
+                )
+            ]
+        )
+
+        let validLenaSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 9_500),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-a",
+                    updatedAt: Date(timeIntervalSince1970: 9_400),
+                    actorMemberID: "member-lena"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Valid Edit",
+                    scheduledAt: Date(timeIntervalSince1970: 8_500),
+                    hostName: "Lena",
+                    location: "Cafe",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: Date(timeIntervalSince1970: 9_400),
+                    actorMemberID: "member-lena",
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 9_400),
+                    completionUpdatedAt: nil
+                )
+            ]
+        )
+        let badSamSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 9_600),
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "not-a-candidate",
+                    updatedAt: Date(timeIntervalSince1970: 9_550),
+                    actorMemberID: "member-sam"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Far Future Title",
+                    scheduledAt: Date(timeIntervalSince1970: 9_999),
+                    hostName: "Sam",
+                    location: "Future",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: farFuture,
+                    actorMemberID: "member-sam",
+                    detailsUpdatedAt: farFuture,
+                    completionUpdatedAt: nil
+                )
+            ]
+        )
+
+        club.recordPollOverride(
+            PollOverrideEntry(
+                pollID: "poll-1",
+                statusRaw: SelectionPollStatus.closed.rawValue,
+                winnerSubmissionID: "sel-a",
+                updatedAt: Date(timeIntervalSince1970: 9_400),
+                actorMemberID: "member-lena"
+            )
+        )
+        club.recordMeetingOverride(
+            MeetingOverrideEntry(
+                meetingID: "meeting-1",
+                title: "Valid Edit",
+                scheduledAt: Date(timeIntervalSince1970: 8_500),
+                hostName: "Lena",
+                location: "Cafe",
+                meetingURL: "",
+                reminderOffsetsRaw: "60",
+                agenda: "",
+                completedAt: nil,
+                updatedAt: Date(timeIntervalSince1970: 9_400),
+                actorMemberID: "member-lena",
+                detailsUpdatedAt: Date(timeIntervalSince1970: 9_400),
+                completionUpdatedAt: nil
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [hostSnapshot, validLenaSnapshot, badSamSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena",
+            now: mergeNow
+        )
+
+        let poll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(poll.status, .closed)
+        XCTAssertEqual(poll.winnerSubmissionID, "sel-a")
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(meeting.title, "Valid Edit")
+        XCTAssertEqual(club.pollOverrideLog.count, 1, "Invalid candidate and far-future canonical revisions must not prune valid poll override")
+        XCTAssertEqual(club.meetingOverrideLog.count, 1, "Far-future overrides and canonical revisions must not prune valid meeting override")
     }
 
     // MARK: - Merge engine steps 6-11 (prompts, polls, votes, meetings, RSVPs)

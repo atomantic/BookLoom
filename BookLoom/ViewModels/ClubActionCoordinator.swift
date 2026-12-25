@@ -118,14 +118,30 @@ final class ClubActionCoordinator {
     /// Moves a club proposal into the shared import inbox. Returns `true` when
     /// the move succeeded so the view can switch tabs.
     func moveSubmissionToImports(_ submission: BookSubmission, inbox: GoodreadsImportInbox, in club: BookClub) -> Bool {
-        guard GoodreadsImportInbox.canMoveToShelf(submission) else { return false }
-        BookSubmissionDetailsEditor.recordDeletion(
-            submission,
-            in: club,
-            actorMemberID: localMemberID
-        )
+        let selectionID = submission.selectionID
         guard inbox.moveSubmissionToShelf(submission, context: context) else { return false }
-        return saveClubChanges(club)
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        do {
+            try context.save()
+            mutationError = nil
+        } catch {
+            mutationError = normalized(error, operation: "save the club changes")
+            return false
+        }
+        club.recordSubmissionDeletion(
+            SubmissionDeletionEntry(
+                submissionSelectionID: selectionID,
+                deletedAt: .now,
+                actorMemberID: localMemberID
+            )
+        )
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: localMemberID,
+            localMemberName: localMemberName
+        )
+        return true
     }
 
     // MARK: - Personal library
