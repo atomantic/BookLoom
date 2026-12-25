@@ -28,6 +28,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
+                ownerUserRecordName: "cloud-owner",
+                currentUserRecordName: nil,
+                approvedParticipantUserRecordNames: [],
                 decode: { record in
                     decodedRecordNames.append(record.recordID.recordName)
                     return MemberShareSnapshot(authorMemberID: "member", authorName: "Reader")
@@ -55,6 +58,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
+                ownerUserRecordName: "cloud-owner",
+                currentUserRecordName: nil,
+                approvedParticipantUserRecordNames: [],
                 decode: { _ in MemberShareSnapshot(authorMemberID: "member", authorName: "Reader") }
             )
             XCTFail("Expected an individual record failure to abort the snapshot set")
@@ -75,6 +81,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
             _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
+                ownerUserRecordName: "cloud-owner",
+                currentUserRecordName: nil,
+                approvedParticipantUserRecordNames: [],
                 decode: { record in
                     decodedCount += 1
                     if record.recordID == invalid.recordID { throw TestFailure.expected }
