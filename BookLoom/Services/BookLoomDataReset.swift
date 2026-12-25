@@ -5,10 +5,12 @@ import os
 
 enum DataResetError: LocalizedError {
     case cloudKitDeferred(underlying: Error)
+    case localCleanupIncomplete(underlying: Error)
 
     var errorDescription: String? {
         switch self {
-        case .cloudKitDeferred(let underlying):
+        case .cloudKitDeferred(let underlying),
+             .localCleanupIncomplete(let underlying):
             return underlying.localizedDescription
         }
     }
@@ -51,7 +53,7 @@ extension MemberIdentity: ResetMemberIdentity {}
 @MainActor
 struct DataResetSideEffects {
     var cleanupCloudKit: @MainActor ([ClubCleanupTarget], String) async throws -> Void
-    var purgeCaches: @MainActor () async -> Void
+    var purgeCaches: @MainActor () async throws -> Void
     var clearImportInbox: @MainActor () -> Void
     var clearNotifications: @MainActor () -> Void
     var clearDefaults: @MainActor () -> Void
@@ -66,13 +68,13 @@ struct DataResetSideEffects {
             purgeCaches: {
                 await BookCoverCache.shared.purgeAll()
                 await BookMetadataCache.shared.purgeAll()
-                AccelerandoBookService.purgeCache()
                 URLCache.shared.removeAllCachedResponses()
                 if let cookies = HTTPCookieStorage.shared.cookies {
                     for cookie in cookies {
                         HTTPCookieStorage.shared.deleteCookie(cookie)
                     }
                 }
+                try AccelerandoBookService.purgeCache()
             },
             clearImportInbox: {
                 SharedImportInbox.clear(defaults: SharedImportInbox.defaults)
@@ -227,7 +229,13 @@ enum BookLoomDataReset {
             )
         }
 
-        await sideEffects.purgeCaches()
+        var localCleanupError: Error?
+        do {
+            try await sideEffects.purgeCaches()
+        } catch {
+            localCleanupError = error
+            logger.error("Local cache purge incomplete: \(error.localizedDescription, privacy: .public)")
+        }
         sideEffects.clearImportInbox()
         sideEffects.clearNotifications()
         sideEffects.clearDefaults()
@@ -244,6 +252,10 @@ enum BookLoomDataReset {
             throw DataResetError.cloudKitDeferred(underlying: error)
         }
 
+        if let localCleanupError {
+            throw DataResetError.localCleanupIncomplete(underlying: localCleanupError)
+        }
+
         logger.info("Reset complete — \(clubs.count) club(s) and \(libraryBooks.count) library book(s) removed")
     }
 
@@ -253,21 +265,31 @@ enum BookLoomDataReset {
     static func retryPendingCloudKitCleanup(context: ModelContext) async {
         // Sample data and test stores cannot establish durable deletion.
         guard Features.cloudKitSharing else { return }
-        let batches = loadPendingCleanups()
+        await retryPendingCloudKitCleanup(
+            store: ModelContextDataResetStore(context: context),
+            cleanupCloudKit: DataResetSideEffects.production.cleanupCloudKit
+        )
+    }
+
+    static func retryPendingCloudKitCleanup(
+        store: any DataResetStore,
+        cleanupCloudKit: @MainActor ([ClubCleanupTarget], String) async throws -> Void,
+        defaults: UserDefaults = .standard
+    ) async {
+        let batches = loadPendingCleanups(defaults: defaults)
         guard !batches.isEmpty else { return }
-        let store = ModelContextDataResetStore(context: context)
         for var pending in batches {
             do {
                 if !pending.isCommitted {
                     try pending.confirmLocalDeletion(in: store)
                     guard pending.isCommitted else {
-                        removePendingCleanup(id: pending.id)
+                        removePendingCleanup(id: pending.id, defaults: defaults)
                         continue
                     }
-                    upsertPendingCleanup(pending)
+                    upsertPendingCleanup(pending, defaults: defaults)
                 }
-                try await DataResetSideEffects.production.cleanupCloudKit(pending.targets, pending.memberID)
-                removePendingCleanup(id: pending.id)
+                try await cleanupCloudKit(pending.targets, pending.memberID)
+                removePendingCleanup(id: pending.id, defaults: defaults)
             } catch {
                 logger.error("Pending reset CloudKit cleanup will retry next launch: \(error.localizedDescription, privacy: .public)")
             }
@@ -280,34 +302,37 @@ enum BookLoomDataReset {
             return batches
         }
         if let single = try? JSONDecoder().decode(PendingCleanup.self, from: data) {
+            // Persist the migrated array immediately so the synthesized UUID is
+            // stable across subsequent updates and removals.
+            savePendingCleanups([single], defaults: defaults)
             return [single]
         }
         return []
     }
 
-    private static func savePendingCleanups(_ cleanups: [PendingCleanup]) {
+    private static func savePendingCleanups(_ cleanups: [PendingCleanup], defaults: UserDefaults = .standard) {
         if cleanups.isEmpty {
-            UserDefaults.standard.removeObject(forKey: pendingCleanupKey)
+            defaults.removeObject(forKey: pendingCleanupKey)
             return
         }
         guard let data = try? JSONEncoder().encode(cleanups) else { return }
-        UserDefaults.standard.set(data, forKey: pendingCleanupKey)
+        defaults.set(data, forKey: pendingCleanupKey)
     }
 
-    private static func upsertPendingCleanup(_ pending: PendingCleanup) {
-        var batches = loadPendingCleanups()
+    private static func upsertPendingCleanup(_ pending: PendingCleanup, defaults: UserDefaults = .standard) {
+        var batches = loadPendingCleanups(defaults: defaults)
         if let index = batches.firstIndex(where: { $0.id == pending.id }) {
             batches[index] = pending
         } else {
             batches.append(pending)
         }
-        savePendingCleanups(batches)
+        savePendingCleanups(batches, defaults: defaults)
     }
 
-    private static func removePendingCleanup(id: UUID) {
-        var batches = loadPendingCleanups()
+    private static func removePendingCleanup(id: UUID, defaults: UserDefaults = .standard) {
+        var batches = loadPendingCleanups(defaults: defaults)
         batches.removeAll { $0.id == id }
-        savePendingCleanups(batches)
+        savePendingCleanups(batches, defaults: defaults)
     }
 
     static func clearOwnedDefaults(defaults: UserDefaults = .standard) {

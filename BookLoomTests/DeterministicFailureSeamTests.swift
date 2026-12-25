@@ -579,8 +579,10 @@ final class DeterministicFailureSeamTests: XCTestCase {
         let cacheFile = tempDir.appendingPathComponent("accelerando.html")
         try Data("cached".utf8).write(to: cacheFile)
         XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
-        AccelerandoBookService.purgeCache(cacheURL: cacheFile)
+        try AccelerandoBookService.purgeCache(cacheURL: cacheFile)
         XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+        // Purging an already absent cache succeeds without error.
+        try AccelerandoBookService.purgeCache(cacheURL: cacheFile)
 
         let suiteName = "BookLoomResetInbox.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -597,6 +599,46 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: queueFile.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: lockFile.path))
         XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults, fileURL: queueFile), 0)
+    }
+
+    func test_retryPendingCloudKitCleanupRemovesLegacySingleRecordAfterSuccess() async throws {
+        let suiteName = "BookLoomLegacyCleanupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let club = BookClub(name: "Legacy Club")
+        club.cloudZoneName = "BookClub-Legacy"
+        struct LegacyPendingCleanup: Encodable {
+            let targets: [ClubCleanupTarget]
+            let memberID: String
+            let isCommitted: Bool
+        }
+        let legacyPayload = try JSONEncoder().encode(
+            LegacyPendingCleanup(
+                targets: [ClubCleanupTarget(club)],
+                memberID: "legacy-member-id",
+                isCommitted: false
+            )
+        )
+        defaults.set(legacyPayload, forKey: BookLoomDataReset.pendingCleanupKey)
+
+        var cleanedZones: [String] = []
+        var cleanedMemberIDs: [String] = []
+        let emptyStore = StubResetStore(clubs: [], books: [], failure: nil)
+
+        await BookLoomDataReset.retryPendingCloudKitCleanup(
+            store: emptyStore,
+            cleanupCloudKit: { targets, memberID in
+                cleanedZones.append(contentsOf: targets.map(\.zoneName))
+                cleanedMemberIDs.append(memberID)
+            },
+            defaults: defaults
+        )
+
+        XCTAssertEqual(cleanedZones, ["BookClub-Legacy"])
+        XCTAssertEqual(cleanedMemberIDs, ["legacy-member-id"])
+        XCTAssertTrue(BookLoomDataReset.loadPendingCleanups(defaults: defaults).isEmpty)
+        XCTAssertNil(defaults.object(forKey: BookLoomDataReset.pendingCleanupKey))
     }
 
     private func makeContainer() throws -> ModelContainer {
