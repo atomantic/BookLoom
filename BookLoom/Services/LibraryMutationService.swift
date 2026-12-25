@@ -103,15 +103,10 @@ enum LibraryMutationService {
             isolated.insert(submission)
             CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
             try commit("save this book and update the club", context: isolated)
-            try syncPersistedSubmission(
-                submission.persistentModelID,
-                into: activeClub,
-                operation: "save this book and update the club",
-                context: context
-            )
+            syncPersistedSubmission(submission.persistentModelID, into: activeClub, context: context)
             SharedClubSync.publishIfNeeded(
-                activeClub,
-                context: context,
+                isolatedClub,
+                context: isolated,
                 localMemberID: memberID,
                 localMemberName: memberName
             )
@@ -155,15 +150,10 @@ enum LibraryMutationService {
             isolated.insert(submission)
             CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
             try commit("add this book to the club", context: isolated)
-            try syncPersistedSubmission(
-                submission.persistentModelID,
-                into: club,
-                operation: "add this book to the club",
-                context: context
-            )
+            syncPersistedSubmission(submission.persistentModelID, into: club, context: context)
             SharedClubSync.publishIfNeeded(
-                club,
-                context: context,
+                isolatedClub,
+                context: isolated,
                 localMemberID: memberID,
                 localMemberName: memberName
             )
@@ -211,18 +201,23 @@ enum LibraryMutationService {
     }
 
     /// Synchronizes a submission already persisted via an isolated context into
-    /// the caller's in-memory `BookClub` relationship so observers and
-    /// immediate `SharedClubSync.publishIfNeeded` snapshots see it right away.
+    /// the caller's in-memory `BookClub` relationship so observers see it right
+    /// away. Never throws after the isolated commit has already succeeded, and
+    /// rolls back `context` if the local refresh save fails so the caller's
+    /// context is never left dirty.
     private static func syncPersistedSubmission(
         _ submissionID: PersistentIdentifier,
         into club: BookClub,
-        operation: String,
         context: ModelContext
-    ) throws {
+    ) {
         guard let syncedSubmission = context.model(for: submissionID) as? BookSubmission else { return }
         guard !(club.submissions ?? []).contains(where: { $0.persistentModelID == submissionID }) else { return }
         club.addSubmission(syncedSubmission)
-        try commit(operation, context: context)
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+        }
     }
 
     private static func commit(_ operation: String, context: ModelContext) throws {
