@@ -68,7 +68,7 @@ enum AccelerandoBook {
                 do {
                     try context.save()
                 } catch {
-                    context.rollback()
+                    context.rollbackFailedSave()
                     throw error
                 }
             }
@@ -88,7 +88,7 @@ enum AccelerandoBook {
         do {
             try context.save()
         } catch {
-            context.rollback()
+            context.rollbackFailedSave()
             throw error
         }
         UserDefaults.standard.set(true, forKey: installationDefaultsKey)

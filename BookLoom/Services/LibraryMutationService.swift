@@ -11,6 +11,19 @@ struct LibraryMutationError: LocalizedError, Identifiable {
     }
 }
 
+extension ModelContext {
+    /// Discards the changes a failed `save()` left behind.
+    ///
+    /// On iOS and macOS 26 the first query after such a rollback still returns
+    /// the discarded inserts and deletes, and a club's relationships keep them
+    /// until the club is fetched again. Do both here so no view shows them.
+    func rollbackFailedSave() {
+        rollback()
+        _ = try? fetchCount(FetchDescriptor<BookClub>())
+        _ = try? fetch(FetchDescriptor<BookClub>())
+    }
+}
+
 /// Owns the persistence boundary for Shelf mutations shared by the iOS and
 /// macOS library surfaces. A failed save rolls the ModelContext back so views
 /// never leave optimistic inserts, deletes, or club changes on screen.
@@ -153,7 +166,7 @@ enum LibraryMutationService {
         do {
             try context.save()
         } catch {
-            context.rollback()
+            context.rollbackFailedSave()
             throw LibraryMutationError(operation: operation, underlying: error)
         }
     }
@@ -173,7 +186,7 @@ enum LibraryMutationService {
                 localMemberName: memberName
             )
         } catch {
-            context.rollback()
+            context.rollbackFailedSave()
             throw LibraryMutationError(operation: operation, underlying: error)
         }
     }

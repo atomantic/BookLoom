@@ -34,6 +34,8 @@ jobs:
             DESTINATION="platform=iOS Simulator,name=iPhone 14"
           fi
 
+          # Without this the step reports xcbeautify's status, hiding failures.
+          set -o pipefail
           xcodebuild test \
             -project BookLoom.xcodeproj \
             -scheme BookLoom_iOS \
@@ -49,6 +51,7 @@ jobs:
 
       - name: Run macOS tests
         run: |
+          set -o pipefail
           xcodebuild test \
             -project BookLoom.xcodeproj \
             -scheme BookLoom_macOS \
