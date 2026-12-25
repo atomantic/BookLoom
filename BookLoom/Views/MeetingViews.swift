@@ -214,7 +214,7 @@ struct ScheduleMeetingView: View {
             assertionFailure("Failed to save meeting: \(error.localizedDescription)")
         }
         let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
+        MeetingReminderScheduler.scheduleReminders(reminderSchedule)
         dismiss()
     }
 
@@ -241,7 +241,7 @@ struct ScheduleMeetingView: View {
             assertionFailure("Failed to update meeting: \(error.localizedDescription)")
         }
         let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
+        MeetingReminderScheduler.scheduleReminders(reminderSchedule)
         dismiss()
     }
 }
@@ -378,8 +378,7 @@ struct MeetingDetailView: View {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
                     if saveMeetingChanges() {
                         // Completing cancels pending reminders; reopening restores future ones.
-                        let reminderSchedule = MeetingReminderScheduler.schedule(for: meeting)
-                        Task { await MeetingReminderScheduler.scheduleReminders(reminderSchedule) }
+                        MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
                     }
                 } label: {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")

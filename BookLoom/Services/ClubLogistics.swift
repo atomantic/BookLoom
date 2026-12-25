@@ -348,8 +348,8 @@ enum MeetingReminderScheduler {
     }
 
     @MainActor
-    static func scheduleReminders(_ schedule: MeetingReminderSchedule) async {
-        await enqueue { await replaceReminders(with: schedule) }.value
+    static func scheduleReminders(_ schedule: MeetingReminderSchedule) {
+        enqueue { await replaceReminders(with: schedule) }
     }
 
     private static func replaceReminders(with schedule: MeetingReminderSchedule) async {
