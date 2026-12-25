@@ -275,9 +275,6 @@ enum BookSubmissionDetailsEditor {
     ) throws -> Bool {
         guard let staged = GoodreadsImportInbox.stageSubmissionForShelf(submission) else { return false }
         let selectionID = submission.selectionID
-        let previousEntry = club.submissionDeletionLog.first {
-            $0.submissionSelectionID == selectionID && $0.actorMemberID == actorMemberID
-        }
         let previousPendingImport = inbox.existingPendingImport(for: staged.url)
         let wasSkippedThisSession = inbox.isSkippedThisSession(staged.url)
         let entry = SubmissionDeletionEntry(
@@ -287,9 +284,9 @@ enum BookSubmissionDetailsEditor {
         )
         // Commit the staged import to UserDefaults BEFORE deleting from
         // SwiftData so an exit right after SwiftData commits never loses the
-        // book. On save failure, restore the inbox and deletion log cleanly.
+        // book. Record the deletion tombstone only AFTER SwiftData commits so
+        // a crash before save never propagates an uncommitted deletion.
         inbox.commitStagedShelfImport(staged)
-        club.recordSubmissionDeletion(entry)
 
         let useIsolated = save == nil
             && !context.hasChanges
@@ -336,14 +333,9 @@ enum BookSubmissionDetailsEditor {
                 previous: previousPendingImport,
                 wasSkippedThisSession: wasSkippedThisSession
             )
-            SubmissionDeletionStore.pruneEntries(forZone: club.cloudZoneName) {
-                $0.submissionSelectionID == entry.submissionSelectionID && $0.actorMemberID == entry.actorMemberID
-            }
-            if let previousEntry {
-                club.recordSubmissionDeletion(previousEntry)
-            }
             throw error
         }
+        publishClub.recordSubmissionDeletion(entry)
         SharedClubSync.publishIfNeeded(
             publishClub,
             context: publishContext,

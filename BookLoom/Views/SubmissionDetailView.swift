@@ -272,7 +272,6 @@ struct SubmissionDetailView: View {
             dismiss()
         } catch {
             Self.logger.error("Failed to save after moving submission to Imports: \(error.localizedDescription)")
-            context.rollback()
             saveErrorMessage = "This book couldn't be moved to Imports. Please try again."
             return
         }

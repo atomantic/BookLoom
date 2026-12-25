@@ -364,8 +364,17 @@ extension MemberShareSnapshotStore {
             // or rejected future-dated/invalid canonical states. When retaining
             // a newer closed state, only update candidateIDsRaw if the incoming
             // candidate list still contains the retained winner.
-            if !payloadHasFutureRevision && payloadStateIsValid,
-               existingRevision == nil || (payloadRevision != nil && payloadRevision! >= existingRevision!) {
+            let shouldApplyCanonicalPoll: Bool = {
+                guard !payloadHasFutureRevision && payloadStateIsValid else { return false }
+                guard let existingRevision else { return true }
+                guard let payloadRevision else { return false }
+                if payloadRevision != existingRevision {
+                    return payloadRevision > existingRevision
+                }
+                return BookClub.pollValueKey(statusRaw: payload.statusRaw, winnerSubmissionID: payload.winnerSubmissionID)
+                    >= BookClub.pollValueKey(statusRaw: poll.statusRaw, winnerSubmissionID: poll.winnerSubmissionID)
+            }()
+            if shouldApplyCanonicalPoll {
                 poll.candidateIDsRaw = payload.candidateIDsRaw
                 poll.statusRaw = payload.statusRaw
                 poll.winnerSubmissionID = payload.winnerSubmissionID
@@ -527,8 +536,25 @@ extension MemberShareSnapshotStore {
             meeting.meetingID = payload.meetingID
             meeting.hostMemberID = payload.hostMemberID
             meeting.createdAt = payload.createdAt
-            if !payloadHasFutureDetails,
-               existingDetailsRevision == nil || (payloadDetailsRevision != nil && payloadDetailsRevision! >= existingDetailsRevision!) {
+            let shouldApplyCanonicalDetails: Bool = {
+                guard !payloadHasFutureDetails else { return false }
+                guard let existingDetailsRevision else { return true }
+                guard let payloadDetailsRevision else { return false }
+                if payloadDetailsRevision != existingDetailsRevision {
+                    return payloadDetailsRevision > existingDetailsRevision
+                }
+                let payloadKey = BookClub.MeetingDetailsSortKey(
+                    title: payload.title,
+                    scheduledAt: payload.scheduledAt.timeIntervalSinceReferenceDate,
+                    hostName: payload.hostName,
+                    location: payload.location,
+                    meetingURL: ClubMeeting.sanitizedMeetingURLString(payload.meetingURL),
+                    reminderOffsetsRaw: payload.reminderOffsetsRaw,
+                    agenda: payload.agenda
+                )
+                return payloadKey >= Self.meetingDetailsTieBreaker(meeting)
+            }()
+            if shouldApplyCanonicalDetails {
                 meeting.title = payload.title
                 meeting.scheduledAt = payload.scheduledAt
                 meeting.hostName = payload.hostName
@@ -542,8 +568,17 @@ extension MemberShareSnapshotStore {
                 meeting.detailsUpdatedAt = nil
                 meeting.detailsUpdatedByMemberID = nil
             }
-            if !payloadHasFutureCompletion,
-               existingCompletionRevision == nil || (payloadCompletionRevision != nil && payloadCompletionRevision! >= existingCompletionRevision!) {
+            let shouldApplyCanonicalCompletion: Bool = {
+                guard !payloadHasFutureCompletion else { return false }
+                guard let existingCompletionRevision else { return true }
+                guard let payloadCompletionRevision else { return false }
+                if payloadCompletionRevision != existingCompletionRevision {
+                    return payloadCompletionRevision > existingCompletionRevision
+                }
+                return (payload.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                    >= (meeting.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+            }()
+            if shouldApplyCanonicalCompletion {
                 meeting.completedAt = payload.completedAt
                 meeting.completionUpdatedAt = payloadCompletionRevision?.updatedAt
                 meeting.completionUpdatedByMemberID = payloadCompletionRevision?.actorMemberID

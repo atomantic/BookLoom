@@ -1401,11 +1401,34 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(lenaSnapshot.meetings.isEmpty, "Non-host should not emit canonical MeetingPayload")
         XCTAssertEqual(lenaSnapshot.meetingOverrides?.count, 1)
 
-        // Verify a fresh peer context receives both edited details and completion from Lena's snapshot.
+        // Verify a fresh peer context receives both edited details and completion from Lena's snapshot,
+        // and directly verify that a raw incoming unsafe meetingURL override is sanitized by the merger.
         let peerContext = try makeContext()
         let peerClub = try makeJoinedClub(zone: "BookClub-MeetingPeer-\(UUID().uuidString)", in: peerContext)
+        let rawUnsafeOverrideSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_600),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Rescheduled Discussion",
+                    scheduledAt: rescheduledDate,
+                    hostName: "Lena",
+                    location: "Coffee Shop",
+                    meetingURL: "javascript:alert(1)",
+                    reminderOffsetsRaw: "60",
+                    agenda: "Updated agenda",
+                    completedAt: completedDate,
+                    updatedAt: Date(timeIntervalSince1970: 2_550),
+                    actorMemberID: "member-lena",
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 2_500),
+                    completionUpdatedAt: Date(timeIntervalSince1970: 2_550)
+                )
+            ]
+        )
         try MemberShareSnapshotStore.merge(
-            snapshots: [alexInitialSnapshot, lenaSnapshot],
+            snapshots: [alexInitialSnapshot, rawUnsafeOverrideSnapshot],
             into: peerClub,
             context: peerContext,
             localMemberID: "member-sam"
@@ -1415,7 +1438,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(peerMeeting.scheduledAt, rescheduledDate)
         XCTAssertEqual(peerMeeting.hostName, "Lena")
         XCTAssertEqual(peerMeeting.location, "Coffee Shop")
-        XCTAssertEqual(peerMeeting.meetingURL, "", "Unsafe meeting URLs in overrides must be sanitized")
+        XCTAssertEqual(peerMeeting.meetingURL, "", "Unsafe meeting URLs in incoming overrides must be sanitized by the merger")
         XCTAssertEqual(peerMeeting.reminderOffsetsRaw, "60")
         XCTAssertEqual(peerMeeting.agenda, "Updated agenda")
         XCTAssertEqual(peerMeeting.completedAt, completedDate)
