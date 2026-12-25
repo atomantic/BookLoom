@@ -25,7 +25,7 @@ struct ClubManagementView: View {
         let members = club.memberDigests
         let unnamedCount = max(0, club.displayedMemberCount - members.count)
         let localID = memberIdentity.memberID
-        let canManageClub = club.isAdmin(memberID: localID)
+        let canManageClub = club.isOwner || club.isAdmin(memberID: localID)
         let canDelete = club.isOwner
         let canManageAdmins = club.isOwner
         let canInvite = club.isOwner
@@ -173,7 +173,7 @@ struct ClubManagementView: View {
     }
 
     private func isCreator(_ member: ClubMemberDigest) -> Bool {
-        !club.creatorMemberID.isEmpty && member.memberIDs.contains(club.creatorMemberID)
+        member.memberIDs.contains(where: club.isCreator)
     }
 
     private func canToggleAdmin(for member: ClubMemberDigest, canManage: Bool) -> Bool {
@@ -181,15 +181,16 @@ struct ClubManagementView: View {
         // Name-keyed digests have no MemberIdentity.memberID, so admin status
         // would never round-trip through CloudKit.
         guard !member.isNameOnly else { return false }
-        if member.memberIDs.contains(club.creatorMemberID) { return false }
+        if isCreator(member) { return false }
         return true
     }
 
     private func canRemoveMember(_ member: ClubMemberDigest, canManage: Bool) -> Bool {
         guard canManage else { return false }
         guard !member.isNameOnly else { return false }
-        if member.memberIDs.contains(club.creatorMemberID) { return false }
-        if member.memberIDs.contains(memberIdentity.memberID) { return false }
+        if isCreator(member) { return false }
+        let localRelated = club.relatedMemberIDs(to: memberIdentity.memberID)
+        if !member.memberIDs.isDisjoint(with: localRelated) { return false }
         return true
     }
 
