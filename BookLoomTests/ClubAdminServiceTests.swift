@@ -77,8 +77,9 @@ final class ClubAdminServiceTests: XCTestCase {
 
     func test_rename_rejectedWhenCallerIsNotAdmin() throws {
         let context = try makeContext()
-        // Creator is someone else; the local member has no admin rights.
+        // Creator is someone else; the local member is a non-owner participant with no admin rights.
         let club = makeOwnedActiveClub(creator: "member-alex")
+        club.ownerUserRecordName = "cloud-alex"
         club.name = "Sunday Pages"
         context.insert(club)
         try context.save()
@@ -91,8 +92,97 @@ final class ClubAdminServiceTests: XCTestCase {
             localMemberName: "Eve"
         )
 
-        XCTAssertFalse(applied, "A non-admin cannot rename the club")
+        XCTAssertFalse(applied, "A non-admin participant cannot rename the club")
         XCTAssertEqual(club.name, "Sunday Pages")
+    }
+
+    func test_rename_allowedForOwnerSecondDeviceOnUnsharedAndSharedClub() throws {
+        let context = try makeContext()
+        let unsharedClub = makeOwnedActiveClub(creator: "member-eve-phone")
+        unsharedClub.name = "Original Local"
+        context.insert(unsharedClub)
+
+        let sharedClub = makeOwnedActiveClub(creator: "member-eve-phone")
+        sharedClub.name = "Original Shared"
+        sharedClub.memberIdentityBindings = [
+            "member-eve-phone": "cloud-eve",
+            "member-eve-mac": "cloud-eve"
+        ]
+        context.insert(sharedClub)
+        try context.save()
+
+        XCTAssertTrue(sharedClub.isCreator(memberID: "member-eve-mac"))
+        XCTAssertTrue(sharedClub.isAdmin(memberID: "member-eve-mac"))
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            unsharedClub,
+            to: "Renamed Local",
+            context: context,
+            localMemberID: "member-eve-mac",
+            localMemberName: "Eve"
+        ))
+        XCTAssertEqual(unsharedClub.name, "Renamed Local")
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            sharedClub,
+            to: "Renamed Shared",
+            context: context,
+            localMemberID: "member-eve-mac",
+            localMemberName: "Eve"
+        ))
+        XCTAssertEqual(sharedClub.name, "Renamed Shared")
+    }
+
+    func test_rename_allowedForAdminParticipantSecondBoundDevice() throws {
+        let context = try makeContext()
+        let club = makeOwnedActiveClub(creator: "member-owner")
+        club.ownerUserRecordName = "cloud-owner"
+        club.name = "Sunday Pages"
+        club.setAdmin(true, memberID: "member-sam-phone")
+        club.memberIdentityBindings = [
+            "member-owner": "cloud-owner",
+            "member-sam-phone": "cloud-sam",
+            "member-sam-mac": "cloud-sam",
+            "member-bob": "cloud-bob"
+        ]
+        context.insert(club)
+        try context.save()
+
+        XCTAssertTrue(club.isAdmin(memberID: "member-sam-mac"))
+        XCTAssertFalse(club.isAdmin(memberID: "member-bob"))
+
+        let adminApplied = try ClubAdminService.rename(
+            club,
+            to: "Sunday Mornings",
+            context: context,
+            localMemberID: "member-sam-mac",
+            localMemberName: "Sam"
+        )
+        XCTAssertTrue(adminApplied)
+        XCTAssertEqual(club.name, "Sunday Mornings")
+
+        let nonAdminApplied = try ClubAdminService.rename(
+            club,
+            to: "Bob's Club",
+            context: context,
+            localMemberID: "member-bob",
+            localMemberName: "Bob"
+        )
+        XCTAssertFalse(nonAdminApplied)
+        XCTAssertEqual(club.name, "Sunday Mornings")
+
+        // A removed participant's sibling device loses admin rights even if a
+        // stale admin grant remains on one of its device IDs.
+        club.removedMemberIDs = ["member-sam-phone"]
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam-mac"))
+        XCTAssertFalse(try ClubAdminService.rename(
+            club,
+            to: "Removed Admin Rename",
+            context: context,
+            localMemberID: "member-sam-mac",
+            localMemberName: "Sam"
+        ))
+        XCTAssertEqual(club.name, "Sunday Mornings")
     }
 
     // MARK: - setAdmin
@@ -140,6 +230,31 @@ final class ClubAdminServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(club.isAdmin(memberID: "member-eve"), "The creator always counts as admin and can't be demoted")
+    }
+
+    func test_setAdmin_avoidsDuplicateAccountGrantsAndRevokesAllRelatedGrants() throws {
+        let context = try makeContext()
+        let club = makeOwnedActiveClub(creator: "member-eve")
+        club.memberIdentityBindings = [
+            "member-eve": "cloud-eve",
+            "member-sam-phone": "cloud-sam",
+            "member-sam-mac": "cloud-sam"
+        ]
+        context.insert(club)
+        try context.save()
+
+        club.setAdmin(true, memberID: "member-sam-phone")
+        club.setAdmin(true, memberID: "member-sam-mac")
+        XCTAssertEqual(club.adminMemberIDs, ["member-sam-phone"], "Granting a sibling device should not duplicate the account grant")
+        XCTAssertTrue(club.isAdmin(memberID: "member-sam-phone"))
+        XCTAssertTrue(club.isAdmin(memberID: "member-sam-mac"))
+
+        // Even if legacy metadata stored both device IDs, revoking either clears all.
+        club.adminMemberIDs = ["member-sam-phone", "member-sam-mac"]
+        club.setAdmin(false, memberID: "member-sam-mac")
+        XCTAssertTrue(club.adminMemberIDs.isEmpty)
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam-phone"))
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam-mac"))
     }
 
     func test_setAdmin_participantCannotChangeOwnerPublishedAdminList() throws {
