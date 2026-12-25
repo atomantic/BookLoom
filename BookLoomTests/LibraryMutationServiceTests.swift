@@ -197,4 +197,83 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
         XCTAssertTrue((club.submissions ?? []).isEmpty)
     }
+
+    func test_addBookClubProposedWithPersistedClubUpdatesSameContext() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let club = BookClub(name: "Tuesday")
+        context.insert(club)
+        try context.save()
+
+        let book = try addBook(.clubProposed, club: club, context: context)
+
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).map(\.libraryID), [book.libraryID])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title), ["Piranesi"])
+        XCTAssertEqual((club.submissions ?? []).map(\.title), ["Piranesi"])
+        XCTAssertEqual(try persisted(BookSubmission.self, in: container).count, 1)
+    }
+
+    func test_addToClubWithPersistedClubUpdatesSameContext() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let club = BookClub(name: "Tuesday")
+        let book = LibraryBook(title: "Piranesi", author: "Susanna Clarke")
+        context.insert(club)
+        context.insert(book)
+        try context.save()
+
+        try LibraryMutationService.addToClub(
+            book,
+            club: club,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title), ["Piranesi"])
+        XCTAssertEqual((club.submissions ?? []).map(\.title), ["Piranesi"])
+        XCTAssertEqual(try persisted(BookSubmission.self, in: container).count, 1)
+    }
+
+    func test_failedPendingImportRollsBackTheBook() throws {
+        let container = try makeReadOnlyContainer { _ in }
+        let context = ModelContext(container)
+        var item = SharedImportInbox.PendingImport(
+            url: try XCTUnwrap(URL(string: "https://www.goodreads.com/book/show/50202953")),
+            enqueuedAt: .now
+        )
+        item.title = "Piranesi"
+
+        assertRollsBack("save this import to your Shelf", context: context) {
+            _ = try LibraryMutationService.savePendingImport(item, context: context)
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+    }
+
+    func test_failedAddToClubRollsBackTheSubmission() throws {
+        let container = try makeReadOnlyContainer {
+            $0.insert(BookClub(name: "Tuesday"))
+            $0.insert(LibraryBook(title: "Piranesi", author: "Susanna Clarke"))
+        }
+        let context = ModelContext(container)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let book = try XCTUnwrap(context.fetch(FetchDescriptor<LibraryBook>()).first)
+
+        assertRollsBack("add this book to the club", context: context) {
+            try LibraryMutationService.addToClub(
+                book,
+                club: club,
+                memberID: "member-1",
+                memberName: "Alex",
+                context: context
+            )
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+    }
 }

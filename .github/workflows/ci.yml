@@ -25,7 +25,9 @@ jobs:
         run: xcodegen generate
 
       - name: Run iOS tests
+        shell: bash
         run: |
+          set -o pipefail
           if DEVICE_ID=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone 16/ && /Booted|Shutdown/ { print $2; exit }') && [ -n "$DEVICE_ID" ]; then
             DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
           elif DEVICE_ID=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone 15/ && /Booted|Shutdown/ { print $2; exit }') && [ -n "$DEVICE_ID" ]; then
@@ -48,7 +50,9 @@ jobs:
             | xcbeautify
 
       - name: Run macOS tests
+        shell: bash
         run: |
+          set -o pipefail
           xcodebuild test \
             -project BookLoom.xcodeproj \
             -scheme BookLoom_macOS \
