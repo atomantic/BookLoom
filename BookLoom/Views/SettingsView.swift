@@ -144,7 +144,7 @@ struct SettingsView: View {
                 )
             } catch DataResetError.cloudKitDeferred(let underlying) {
                 resetAlertTitle = "Local data deleted"
-                resetErrorMessage = "Local data was deleted; iCloud cleanup will retry automatically when you're back online.\n\n\(underlying.localizedDescription)"
+                resetErrorMessage = "Local data was deleted; iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(underlying.localizedDescription)"
             } catch {
                 resetAlertTitle = "Couldn't delete all data"
                 resetErrorMessage = "BookLoom couldn't finish deleting your saved data. Nothing else will be cleared until the local database can be saved. Try again, then restart the app if the problem continues.\n\n\(error.localizedDescription)"

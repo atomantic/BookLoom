@@ -512,8 +512,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
         )
         XCTAssertEqual(effects.cleanupTargets.map(\.zoneName), ["BookClub-Offline"])
 
-        let persistedData = try XCTUnwrap(UserDefaults.standard.data(forKey: BookLoomDataReset.pendingCleanupKey))
-        let persisted = try JSONDecoder().decode(BookLoomDataReset.PendingCleanup.self, from: persistedData)
+        let persistedBatches = BookLoomDataReset.loadPendingCleanups()
+        XCTAssertEqual(persistedBatches.count, 1)
+        let persisted = try XCTUnwrap(persistedBatches.first)
         XCTAssertTrue(persisted.isCommitted)
         XCTAssertEqual(persisted.memberID, "old-id")
         XCTAssertEqual(persisted.targets.map(\.zoneName), ["BookClub-Offline"])
@@ -527,11 +528,46 @@ final class DeterministicFailureSeamTests: XCTestCase {
             sideEffects: followUpEffects.sideEffects,
             persistCleanupRecovery: true
         )
-        let stillPersistedData = try XCTUnwrap(UserDefaults.standard.data(forKey: BookLoomDataReset.pendingCleanupKey))
-        let stillPersisted = try JSONDecoder().decode(BookLoomDataReset.PendingCleanup.self, from: stillPersistedData)
-        XCTAssertTrue(stillPersisted.isCommitted)
-        XCTAssertEqual(stillPersisted.memberID, "old-id")
-        XCTAssertEqual(stillPersisted.targets.map(\.zoneName), ["BookClub-Offline"])
+        let afterEmptyReset = BookLoomDataReset.loadPendingCleanups()
+        XCTAssertEqual(afterEmptyReset.count, 1)
+        XCTAssertEqual(afterEmptyReset.first?.memberID, "old-id")
+        XCTAssertEqual(afterEmptyReset.first?.targets.map(\.zoneName), ["BookClub-Offline"])
+
+        // A second reset with a newly created club stores its own batch without
+        // overwriting the earlier pending batch (even if its save fails or its
+        // own CloudKit cleanup succeeds).
+        let secondClub = BookClub(name: "Second Club")
+        secondClub.cloudZoneName = "BookClub-Second"
+        let failingSecondStore = StubResetStore(clubs: [secondClub], books: [], failure: .save)
+        await XCTAssertThrowsErrorAsync {
+            try await BookLoomDataReset.resetAllData(
+                store: failingSecondStore,
+                memberIdentity: identity,
+                sideEffects: ResetEffectsRecorder().sideEffects,
+                persistCleanupRecovery: true
+            )
+        }
+        let afterFailedSecondSave = BookLoomDataReset.loadPendingCleanups()
+        XCTAssertEqual(afterFailedSecondSave.count, 1)
+        XCTAssertEqual(afterFailedSecondSave.first?.targets.map(\.zoneName), ["BookClub-Offline"])
+
+        context.insert(secondClub)
+        try context.save()
+        let secondMemberID = identity.memberID
+        let secondEffects = ResetEffectsRecorder(cloudKitError: TestFailure.expected)
+        await XCTAssertThrowsErrorAsync {
+            try await BookLoomDataReset.resetAllData(
+                store: ModelContextDataResetStore(context: context),
+                memberIdentity: identity,
+                sideEffects: secondEffects.sideEffects,
+                persistCleanupRecovery: true
+            )
+        }
+        let bothPending = BookLoomDataReset.loadPendingCleanups()
+        XCTAssertEqual(bothPending.count, 2)
+        XCTAssertEqual(bothPending.map(\.memberID), ["old-id", secondMemberID])
+        XCTAssertEqual(bothPending.map { $0.targets.map(\.zoneName) }, [["BookClub-Offline"], ["BookClub-Second"]])
+        XCTAssertTrue(bothPending.allSatisfy(\.isCommitted))
     }
 
     func test_accelerandoPurgeCacheAndSharedImportInboxClearRemoveCachedData() throws {
