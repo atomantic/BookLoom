@@ -1693,6 +1693,99 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt)
     }
 
+    func test_spoofedProposerIDInNonAdminSnapshotIsIgnoredInMerge() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        let club = makeClubWithAdminLena()
+        club.nameUpdatedAt = baseVersion
+        club.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(club)
+
+        // Non-admin Bob authors a snapshot carrying a proposal that claims Lena's member ID.
+        let spoofed = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_500),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Spoofed Name",
+                updatedAt: Date(timeIntervalSince1970: 5_400),
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: baseVersion
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [spoofed],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Pages")
+        XCTAssertEqual(club.nameUpdatedAt, baseVersion)
+    }
+
+    func test_mixedVersionOwnerUpdateWithoutReceiptPreservesNewerAdminDraftForConfirmation() throws {
+        let context = try makeContext()
+        let v1 = Date(timeIntervalSince1970: 5_000)
+        let v2 = Date(timeIntervalSince1970: 6_000)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = v1
+        adminClub.ownerPublishedNameUpdatedAt = v1
+        context.insert(adminClub)
+        try context.save()
+
+        // Admin saves first draft, then quickly edits a second draft.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "First Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Second Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+
+        // An older owner client adopts "First Draft" and publishes v2 without an adoption receipt.
+        let legacyOwnerV2 = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_100),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "First Draft",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: v2,
+                adoptedNameProposal: nil
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [legacyOwnerV2],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+
+        XCTAssertEqual(adminClub.name, "First Draft")
+        XCTAssertEqual(adminClub.ownerPublishedNameUpdatedAt, v2)
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Second Draft", "Second draft is preserved for confirmation")
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt, "Base is cleared so it does not auto-publish without confirmation")
+    }
+
     func test_preUpgradeAdminRenameStillEmitsLegacyProposalBeforeFirstPostUpgradeMerge() throws {
         let context = try makeContext()
         let adminClub = makeClubWithAdminLena()

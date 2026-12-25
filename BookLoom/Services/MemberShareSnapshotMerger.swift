@@ -66,15 +66,23 @@ extension MemberShareSnapshotStore {
                 if club.pendingNameProposalName != nil,
                    let proposalBase = club.pendingNameProposalBaseUpdatedAt,
                    proposalBase != nextNameUpdatedAt {
-                    if let adopted = meta.adoptedNameProposal,
-                       adopted.baseNameUpdatedAt == proposalBase,
-                       let pendingUpdatedAt = club.pendingNameProposalUpdatedAt,
-                       !localMemberID.isEmpty,
-                       club.canonicalMemberKey(for: adopted.proposerMemberID) == club.canonicalMemberKey(for: localMemberID),
-                       pendingUpdatedAt > adopted.updatedAt {
-                        club.pendingNameProposalBaseUpdatedAt = nextNameUpdatedAt
-                    } else {
+                    if let adopted = meta.adoptedNameProposal {
+                        if adopted.baseNameUpdatedAt == proposalBase,
+                           let pendingUpdatedAt = club.pendingNameProposalUpdatedAt,
+                           !localMemberID.isEmpty,
+                           club.canonicalMemberKey(for: adopted.proposerMemberID) == club.canonicalMemberKey(for: localMemberID),
+                           pendingUpdatedAt > adopted.updatedAt {
+                            club.pendingNameProposalBaseUpdatedAt = nextNameUpdatedAt
+                        } else {
+                            club.clearPendingNameProposal()
+                        }
+                    } else if club.pendingNameProposalName == meta.name {
                         club.clearPendingNameProposal()
+                    } else {
+                        // Older owner client published a new name version without an
+                        // adoption receipt. Preserve the draft for explicit confirmation
+                        // while clearing its base so it cannot auto-publish.
+                        club.pendingNameProposalBaseUpdatedAt = nil
                     }
                 }
             }
@@ -149,7 +157,13 @@ extension MemberShareSnapshotStore {
         // future-dated proposals so they can neither win nor mask a valid
         // proposal.
         let currentNameVersion = club.ownerPublishedNameUpdatedAt ?? club.nameUpdatedAt
-        var candidateProposals = activeSnapshots.compactMap(\.nameProposal)
+        var candidateProposals: [MemberShareSnapshot.NameProposal] = activeSnapshots.compactMap { snapshot in
+            guard let proposal = snapshot.nameProposal,
+                  memberKey(snapshot.authorMemberID) == memberKey(proposal.proposerMemberID) else {
+                return nil
+            }
+            return proposal
+        }
         if !club.isOwner,
            !localMemberID.isEmpty,
            let pendingName = club.pendingNameProposalName?.trimmedOrNil,
