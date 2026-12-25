@@ -699,7 +699,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         }
         let legacyPayload = try JSONEncoder().encode(
             LegacyPendingCleanup(
-                targets: [ClubCleanupTarget(club)],
+                targets: [ClubCleanupTarget(club, localMemberID: "legacy-member-id")],
                 memberID: "legacy-member-id",
                 isCommitted: false
             )
