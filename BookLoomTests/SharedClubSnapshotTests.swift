@@ -4060,7 +4060,100 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
     }
 
+    func test_ownerSecondDeviceRenameAdoptedWhenCreatorIDUnbound() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-UnboundCreator"
+        club.ownerUserRecordName = "cloud-owner"
+        club.creatorMemberID = "member-owner-legacy"
+        // Original creator ID is absent from bindings, while the second owner
+        // device is authenticated to the verified share owner identity.
+        club.memberIdentityBindings = [
+            "member-owner-mac": "cloud-owner"
+        ]
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+
+        let proposal = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_000),
+            authorMemberID: "member-owner-mac",
+            authorName: "Owner",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Owner Mac Title",
+                updatedAt: Date(timeIntervalSince1970: 5_500),
+                proposerMemberID: "member-owner-mac"
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [proposal],
+            into: club,
+            context: context,
+            localMemberID: "member-participant",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Owner Mac Title")
+    }
+
+    func test_removedAccountSiblingDeviceNameProposalIsIgnoredInMerge() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        club.cloudZoneName = "BookClub-RemovedSiblingRename"
+        club.ownerUserRecordName = "cloud-owner"
+        club.creatorMemberID = "member-owner"
+        club.adminMemberIDs = ["member-sam-mac"]
+        club.removedMemberIDs = ["member-sam-phone"]
+        club.memberIdentityBindings = [
+            "member-owner": "cloud-owner",
+            "member-sam-phone": "cloud-sam",
+            "member-sam-mac": "cloud-sam"
+        ]
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+
+        let removedSiblingProposal = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_000),
+            authorMemberID: "member-sam-mac",
+            authorName: "Sam",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Hijacked After Removal",
+                updatedAt: Date(timeIntervalSince1970: 5_500),
+                proposerMemberID: "member-sam-mac"
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [removedSiblingProposal],
+            into: club,
+            context: context,
+            localMemberID: "member-owner",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Pages")
+    }
+
     func test_notificationsEmptyLocalMemberIDSuppressesEmptyAuthorActivity() {
+        let defaults = UserDefaults.standard
+        let previousValues = Dictionary(
+            uniqueKeysWithValues: BookLoomNotificationEvent.Kind.allCases.map {
+                ($0.defaultsKey, defaults.object(forKey: $0.defaultsKey))
+            }
+        )
+        defer {
+            for (key, value) in previousValues {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+        BookLoomNotificationPreferences.writeAll(enabled: true)
+
         let events = BookLoomNotificationEvent.events(
             clubName: "Sunday Pages",
             previousSubmissionIDs: [],
@@ -4076,6 +4169,23 @@ final class SharedClubSnapshotTests: XCTestCase {
                     isbn: "",
                     submittedBy: "",
                     submittedByMemberID: "",
+                    submittedAt: Date(timeIntervalSince1970: 2_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                ),
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-remote",
+                    title: "Remote Author Book",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Sam",
+                    submittedByMemberID: "member-sam",
                     submittedAt: Date(timeIntervalSince1970: 2_000),
                     initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
                     initialPickedAt: nil,
@@ -4140,7 +4250,9 @@ final class SharedClubSnapshotTests: XCTestCase {
             sinceCapturedAt: Date(timeIntervalSince1970: 1_000)
         )
 
-        XCTAssertTrue(events.isEmpty)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.kind, .proposal)
+        XCTAssertEqual(events.first?.body, "Remote Author Book was added to the book list.")
     }
 
     private func makeContext() throws -> ModelContext {

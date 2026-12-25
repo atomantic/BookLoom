@@ -77,23 +77,10 @@ extension MemberShareSnapshotStore {
             club.adminMemberIDs = nextAdmins
         }
 
-        // Proposal dates are member-supplied. Ignore future ones (rather than
-        // clamping, which would re-date them on every merge) before choosing
-        // the latest, so they can neither win nor mask a valid proposal.
-        let latestProposal = allSnapshots.lazy
-            .compactMap(\.nameProposal)
-            .filter { club.isAdmin(memberID: $0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
-            .max(by: { $0.updatedAt < $1.updatedAt })
-        if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
-            club.name = latestProposal.name
-            club.nameUpdatedAt = latestProposal.updatedAt
-            if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
-        }
-        club.shareIsActive = true
-
-        // Removed members' snapshots must be filtered before building canonical
-        // sets — otherwise step 5's "delete non-canonical, non-local" pass
-        // would re-import their rows on every merge.
+        // Removed members' snapshots must be filtered before selecting name
+        // proposals or building canonical sets — otherwise a removed account's
+        // sibling device could rename the club or step 5's delete pass would
+        // re-import their rows on every merge.
         let memberKey: (String) -> String = { club.canonicalMemberKey(for: $0) }
         let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
         let preservedPersonKeys = Set(preservingMemberIDs.filter { !$0.isEmpty }.map(memberKey))
@@ -105,6 +92,25 @@ extension MemberShareSnapshotStore {
         let activeRemoteSnapshots = removedPersonKeys.isEmpty
             ? remoteSnapshots
             : remoteSnapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
+
+        // Proposal dates are member-supplied. Ignore future ones (rather than
+        // clamping, which would re-date them on every merge) before choosing
+        // the latest, so they can neither win nor mask a valid proposal.
+        let latestProposal = activeSnapshots.lazy
+            .compactMap(\.nameProposal)
+            .filter {
+                !removedPersonKeys.contains(memberKey($0.proposerMemberID))
+                    && club.isAdmin(memberID: $0.proposerMemberID)
+                    && !$0.name.isEmpty
+                    && $0.updatedAt <= now
+            }
+            .max(by: { $0.updatedAt < $1.updatedAt })
+        if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
+            club.name = latestProposal.name
+            club.nameUpdatedAt = latestProposal.updatedAt
+            if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
+        }
+        club.shareIsActive = true
         var latestRemoteCapturedAtByAuthor: [String: Date] = [:]
         for snap in activeRemoteSnapshots where !snap.authorMemberID.isEmpty {
             if let existing = latestRemoteCapturedAtByAuthor[snap.authorMemberID], existing >= snap.capturedAt {

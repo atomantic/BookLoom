@@ -282,16 +282,22 @@ enum MemberSnapshotAuthorization {
         }
 
         let effectiveRemovedMemberIDs = removedMemberIDs.subtracting(reactivatedMemberIDs)
+        let effectiveRemovedUsers = Set(effectiveRemovedMemberIDs.compactMap { bindings[$0] })
+            .subtracting([ownerUserRecordName])
         let directAuthorizedAdmins = ownerAdminMemberIDs
             .subtracting(departedAdminMemberIDs)
-            .subtracting(effectiveRemovedMemberIDs)
+            .filter { memberID in
+                !effectiveRemovedMemberIDs.contains(memberID)
+                    && !(bindings[memberID].map(effectiveRemovedUsers.contains) ?? false)
+            }
             .union([creatorMemberID])
         var authorizedAdminUsers = Set(directAuthorizedAdmins.compactMap { bindings[$0] })
         authorizedAdminUsers.insert(ownerUserRecordName)
         let authorizedAdmins = directAuthorizedAdmins.union(
             bindings.compactMap { memberID, userRecordName in
                 guard authorizedAdminUsers.contains(userRecordName),
-                      !effectiveRemovedMemberIDs.contains(memberID) else { return nil }
+                      !effectiveRemovedMemberIDs.contains(memberID),
+                      !effectiveRemovedUsers.contains(userRecordName) else { return nil }
                 return memberID
             }
         )
