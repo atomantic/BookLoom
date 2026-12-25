@@ -179,7 +179,9 @@ private struct MainTabs: View {
             goodreadsInbox.presentNextIfNeeded()
             #endif
         }
-        .onChange(of: activeClubStore.activeClubZoneName, initial: true) { _, zoneName in
+        // Follow the club the tabs actually show: the stored selection can go
+        // stale when a club vanishes while a pushed screen covers its tab.
+        .onChange(of: activeClubStore.resolveActiveClub(from: visibleClubs)?.cloudZoneName, initial: true) { _, zoneName in
             coordinator.activeClubDidChange(to: zoneName)
         }
         .onReceive(sharedSyncTimer) { _ in
