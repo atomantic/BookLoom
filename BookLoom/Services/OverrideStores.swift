@@ -34,9 +34,9 @@ struct SubmissionDeletionEntry: Codable, Equatable {
 }
 
 extension BookClub {
-    /// In-memory cache of recent status overrides that haven't yet been
-    /// observed in a remote snapshot for confirmation. Backed by UserDefaults
-    /// keyed on the cloud zone so the log survives app restarts.
+    /// Local cache of status overrides that have not yet durably converged in
+    /// remote snapshots. Backed by UserDefaults keyed on the cloud zone so the
+    /// log survives app restarts.
     var statusOverrideLog: [StatusOverrideEntry] {
         StatusOverrideStore.entries(forZone: cloudZoneName)
     }
@@ -61,25 +61,128 @@ extension BookClub {
         SubmissionDeletionStore.append(entry, forZone: cloudZoneName)
     }
 
-    func pruneAcknowledgedStatusOverrides(merged: [MemberShareSnapshot.StatusOverride]) {
-        let keys: Set<String> = Set(merged.map { "\($0.submissionSelectionID)|\($0.occurredAt.timeIntervalSince1970)" })
-        StatusOverrideStore.pruneEntries(forZone: cloudZoneName, where: { entry in
-            keys.contains("\(entry.submissionSelectionID)|\(entry.occurredAt.timeIntervalSince1970)")
-        })
+    /// Prunes local override entries once remote snapshots confirm durable
+    /// convergence (or supersession by a strictly newer remote override).
+    /// Callers must pass only remote snapshots — never the local unpublished
+    /// overlay — and must skip pruning while any bound participant's snapshot
+    /// is missing.
+    func pruneConvergedOverrides(remoteSnapshots: [MemberShareSnapshot]) {
+        guard !remoteSnapshots.isEmpty else { return }
+        guard !statusOverrideLog.isEmpty
+            || !submissionDetailsOverrideLog.isEmpty
+            || !submissionDeletionLog.isEmpty else {
+            return
+        }
+        let convergence = RemoteOverrideConvergence(remoteSnapshots: remoteSnapshots)
+        StatusOverrideStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
+        SubmissionDetailsOverrideStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
+        SubmissionDeletionStore.pruneEntries(forZone: cloudZoneName) { convergence.shouldPrune($0) }
+    }
+}
+
+private struct RemoteOverrideConvergence {
+    let submissionsByID: [String: MemberShareSnapshot.SubmissionPayload]
+    let statusOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.StatusOverride)]]
+    let detailsOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.SubmissionDetailsOverride)]]
+
+    init(remoteSnapshots: [MemberShareSnapshot]) {
+        var submissionsByID: [String: MemberShareSnapshot.SubmissionPayload] = [:]
+        var statusOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.StatusOverride)]] = [:]
+        var detailsOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.SubmissionDetailsOverride)]] = [:]
+
+        for snapshot in remoteSnapshots {
+            for submission in snapshot.submissions {
+                submissionsByID[submission.selectionID] = submission
+            }
+            for override in snapshot.statusOverrides {
+                statusOverridesByID[override.submissionSelectionID, default: []].append(
+                    (authorMemberID: snapshot.authorMemberID, override: override)
+                )
+            }
+            for override in snapshot.detailsOverrides ?? [] {
+                detailsOverridesByID[override.submissionSelectionID, default: []].append(
+                    (authorMemberID: snapshot.authorMemberID, override: override)
+                )
+            }
+        }
+
+        self.submissionsByID = submissionsByID
+        self.statusOverridesByID = statusOverridesByID
+        self.detailsOverridesByID = detailsOverridesByID
     }
 
-    func pruneAcknowledgedSubmissionDetailsOverrides(merged: [MemberShareSnapshot.SubmissionDetailsOverride]) {
-        let keys: Set<String> = Set(merged.map { "\($0.submissionSelectionID)|\($0.updatedAt.timeIntervalSince1970)" })
-        SubmissionDetailsOverrideStore.pruneEntries(forZone: cloudZoneName, where: { entry in
-            keys.contains("\(entry.submissionSelectionID)|\(entry.updatedAt.timeIntervalSince1970)")
-        })
+    func shouldPrune(_ entry: SubmissionDeletionEntry) -> Bool {
+        submissionsByID[entry.submissionSelectionID] == nil
     }
 
-    func pruneAcknowledgedSubmissionDeletions(merged: [MemberShareSnapshot.SubmissionDeletion]) {
-        let keys: Set<String> = Set(merged.map { "\($0.submissionSelectionID)|\($0.deletedAt.timeIntervalSince1970)" })
-        SubmissionDeletionStore.pruneEntries(forZone: cloudZoneName, where: { entry in
-            keys.contains("\(entry.submissionSelectionID)|\(entry.deletedAt.timeIntervalSince1970)")
-        })
+    func shouldPrune(_ entry: StatusOverrideEntry) -> Bool {
+        guard let submission = submissionsByID[entry.submissionSelectionID] else {
+            return true
+        }
+        let remoteOverrides = statusOverridesByID[entry.submissionSelectionID] ?? []
+        if remoteOverrides.contains(where: { $0.override.occurredAt > entry.occurredAt }) {
+            return true
+        }
+        let submissionMatches = submission.initialStatusRaw == entry.statusRaw
+            && submission.initialPickedAt == entry.pickedAt
+            && submission.initialCompletedAt == entry.completedAt
+        guard submissionMatches else { return false }
+        let hasOtherRemoteOverride = remoteOverrides.contains { remote in
+            !isSelfEcho(remote.override, authorMemberID: remote.authorMemberID, of: entry)
+        }
+        return !hasOtherRemoteOverride
+    }
+
+    func shouldPrune(_ entry: SubmissionDetailsOverrideEntry) -> Bool {
+        guard let submission = submissionsByID[entry.submissionSelectionID] else {
+            return true
+        }
+        let remoteOverrides = detailsOverridesByID[entry.submissionSelectionID] ?? []
+        if remoteOverrides.contains(where: { $0.override.updatedAt > entry.updatedAt }) {
+            return true
+        }
+        let submissionMatches = submission.title == entry.title
+            && submission.author == entry.author
+            && submission.isbn == entry.isbn
+            && submission.bookDescription == entry.bookDescription
+            && submission.publishedYear == entry.publishedYear
+            && submission.coverURL == entry.coverURL
+            && submission.externalProvider == entry.externalProvider
+            && submission.externalID == entry.externalID
+        guard submissionMatches else { return false }
+        let hasOtherRemoteOverride = remoteOverrides.contains { remote in
+            !isSelfEcho(remote.override, authorMemberID: remote.authorMemberID, of: entry)
+        }
+        return !hasOtherRemoteOverride
+    }
+
+    private func isSelfEcho(
+        _ remote: MemberShareSnapshot.StatusOverride,
+        authorMemberID: String,
+        of entry: StatusOverrideEntry
+    ) -> Bool {
+        authorMemberID == entry.actorMemberID
+            && remote.occurredAt == entry.occurredAt
+            && remote.statusRaw == entry.statusRaw
+            && remote.pickedAt == entry.pickedAt
+            && remote.completedAt == entry.completedAt
+    }
+
+    private func isSelfEcho(
+        _ remote: MemberShareSnapshot.SubmissionDetailsOverride,
+        authorMemberID: String,
+        of entry: SubmissionDetailsOverrideEntry
+    ) -> Bool {
+        authorMemberID == entry.actorMemberID
+            && remote.updatedAt == entry.updatedAt
+            && remote.title == entry.title
+            && remote.author == entry.author
+            && remote.isbn == entry.isbn
+            && remote.bookDescription == entry.bookDescription
+            && remote.publishedYear == entry.publishedYear
+            && remote.coverURL == entry.coverURL
+            && remote.externalProvider == entry.externalProvider
+            && remote.externalID == entry.externalID
     }
 }
 
@@ -108,8 +211,13 @@ private struct ZoneOverrideStore<Entry: Codable> {
 
     func pruneEntries(forZone zone: String, where shouldRemove: (Entry) -> Bool) {
         guard !zone.isEmpty else { return }
-        let kept = entries(forZone: zone).filter { !shouldRemove($0) }
-        if let data = try? JSONEncoder().encode(kept) {
+        let current = entries(forZone: zone)
+        guard !current.isEmpty else { return }
+        let kept = current.filter { !shouldRemove($0) }
+        guard kept.count != current.count else { return }
+        if kept.isEmpty {
+            UserDefaults.standard.removeObject(forKey: prefix + zone)
+        } else if let data = try? JSONEncoder().encode(kept) {
             UserDefaults.standard.set(data, forKey: prefix + zone)
         }
     }

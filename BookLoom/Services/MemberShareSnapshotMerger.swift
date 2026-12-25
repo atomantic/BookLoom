@@ -8,7 +8,8 @@ extension MemberShareSnapshotStore {
     /// Contributions from `preservingMemberIDs` are likewise retained when a
     /// bound member's remote record is temporarily absent from a complete query.
     static func merge(
-        snapshots: [MemberShareSnapshot],
+        snapshots remoteSnapshots: [MemberShareSnapshot],
+        localSnapshot: MemberShareSnapshot? = nil,
         into club: BookClub,
         context: ModelContext,
         localMemberID: String,
@@ -20,8 +21,10 @@ extension MemberShareSnapshotStore {
             Task { await BookLoomUserNotifications.schedule(events) }
         }
     ) throws {
+        let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
+
         // 1. Apply club meta from the snapshot that carries it (the owner's).
-        if let metaSnapshot = snapshots
+        if let metaSnapshot = allSnapshots
             .filter({ $0.clubMeta != nil })
             .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
            let meta = metaSnapshot.clubMeta {
@@ -80,7 +83,7 @@ extension MemberShareSnapshotStore {
         // Proposal dates are member-supplied. Ignore future ones (rather than
         // clamping, which would re-date them on every merge) before choosing
         // the latest, so they can neither win nor mask a valid proposal.
-        let latestProposal = snapshots.lazy
+        let latestProposal = allSnapshots.lazy
             .compactMap(\.nameProposal)
             .filter { validProposers.contains($0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
             .max(by: { $0.updatedAt < $1.updatedAt })
@@ -99,8 +102,11 @@ extension MemberShareSnapshotStore {
         let removedAuthors = club.removedMemberIDs
         let removedPersonKeys = Set(removedAuthors.map(memberKey))
         let activeSnapshots = removedPersonKeys.isEmpty
-            ? snapshots
-            : snapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
+            ? allSnapshots
+            : allSnapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
+        let activeRemoteSnapshots = removedPersonKeys.isEmpty
+            ? remoteSnapshots
+            : remoteSnapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
 
         // 2. Index existing local rows by stable ID for upsert.
         //
@@ -460,16 +466,14 @@ extension MemberShareSnapshotStore {
         }
         club.knownMemberRoster = roster
 
-        // Once a status override has appeared in a remote snapshot, we no
-        // longer need to keep echoing it from local cache.
-        let allOverrides = statusOverridesByID.values.flatMap { $0 }
-        club.pruneAcknowledgedStatusOverrides(merged: allOverrides)
-        let allDetailsOverrides = detailsOverridesByID.values.flatMap { $0 }
-        club.pruneAcknowledgedSubmissionDetailsOverrides(merged: allDetailsOverrides)
-        let allDeletions = deletionsByID.values.flatMap { $0 }
-        club.pruneAcknowledgedSubmissionDeletions(merged: allDeletions)
-
         try context.save()
+        // Prune local override caches only after the SwiftData merge saves,
+        // when every bound participant's remote snapshot is accounted for and
+        // remote state has durably converged. Never evaluate pruning against
+        // `localSnapshot`.
+        if preservingMemberIDs.isEmpty, !activeRemoteSnapshots.isEmpty {
+            club.pruneConvergedOverrides(remoteSnapshots: activeRemoteSnapshots)
+        }
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)
 
         if !notificationEvents.isEmpty {
