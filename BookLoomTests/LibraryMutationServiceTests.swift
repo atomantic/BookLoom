@@ -198,30 +198,66 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertTrue((club.submissions ?? []).isEmpty)
     }
 
-    func test_addBookClubProposedWithPersistedClubUpdatesSameContext() throws {
+    func test_addBookClubProposedWithPersistedClubPreservesConcurrentSubmissions() throws {
         let container = try makeInMemoryContainer()
-        let context = ModelContext(container)
+        let context = container.mainContext
         let club = BookClub(name: "Tuesday")
         context.insert(club)
         try context.save()
+        // Preload the caller's cached submissions before another context writes.
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+
+        let otherContext = ModelContext(container)
+        otherContext.autosaveEnabled = false
+        let otherClub = try XCTUnwrap(otherContext.model(for: club.persistentModelID) as? BookClub)
+        let concurrentSubmission = BookSubmission(
+            title: "Jonathan Strange",
+            author: "Susanna Clarke",
+            submittedBy: "Sam",
+            submittedByMemberID: "member-2"
+        )
+        otherClub.addSubmission(concurrentSubmission)
+        otherContext.insert(concurrentSubmission)
+        try otherContext.save()
 
         let book = try addBook(.clubProposed, club: club, context: context)
 
         XCTAssertFalse(context.hasChanges)
         XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).map(\.libraryID), [book.libraryID])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title), ["Piranesi"])
-        XCTAssertEqual((club.submissions ?? []).map(\.title), ["Piranesi"])
-        XCTAssertEqual(try persisted(BookSubmission.self, in: container).count, 1)
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
+        let persistedClubs = try persisted(BookClub.self, in: container)
+        XCTAssertEqual(
+            Set((persistedClubs.first?.submissions ?? []).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
     }
 
-    func test_addToClubWithPersistedClubUpdatesSameContext() throws {
+    func test_addToClubWithPersistedClubPreservesConcurrentSubmissions() throws {
         let container = try makeInMemoryContainer()
-        let context = ModelContext(container)
+        let context = container.mainContext
         let club = BookClub(name: "Tuesday")
         let book = LibraryBook(title: "Piranesi", author: "Susanna Clarke")
         context.insert(club)
         context.insert(book)
         try context.save()
+        // Preload the caller's cached submissions before another context writes.
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+
+        let otherContext = ModelContext(container)
+        otherContext.autosaveEnabled = false
+        let otherClub = try XCTUnwrap(otherContext.model(for: club.persistentModelID) as? BookClub)
+        let concurrentSubmission = BookSubmission(
+            title: "Jonathan Strange",
+            author: "Susanna Clarke",
+            submittedBy: "Sam",
+            submittedByMemberID: "member-2"
+        )
+        otherClub.addSubmission(concurrentSubmission)
+        otherContext.insert(concurrentSubmission)
+        try otherContext.save()
 
         try LibraryMutationService.addToClub(
             book,
@@ -232,9 +268,15 @@ final class LibraryMutationServiceTests: XCTestCase {
         )
 
         XCTAssertFalse(context.hasChanges)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title), ["Piranesi"])
-        XCTAssertEqual((club.submissions ?? []).map(\.title), ["Piranesi"])
-        XCTAssertEqual(try persisted(BookSubmission.self, in: container).count, 1)
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
+        let persistedClubs = try persisted(BookClub.self, in: container)
+        XCTAssertEqual(
+            Set((persistedClubs.first?.submissions ?? []).map(\.title)),
+            ["Jonathan Strange", "Piranesi"]
+        )
     }
 
     func test_failedPendingImportRollsBackTheBook() throws {

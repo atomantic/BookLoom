@@ -103,7 +103,6 @@ enum LibraryMutationService {
             isolated.insert(submission)
             CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
             try commit("save this book and update the club", context: isolated)
-            syncPersistedSubmission(submission.persistentModelID, into: activeClub, context: context)
             SharedClubSync.publishIfNeeded(
                 isolatedClub,
                 context: isolated,
@@ -150,7 +149,6 @@ enum LibraryMutationService {
             isolated.insert(submission)
             CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
             try commit("add this book to the club", context: isolated)
-            syncPersistedSubmission(submission.persistentModelID, into: club, context: context)
             SharedClubSync.publishIfNeeded(
                 isolatedClub,
                 context: isolated,
@@ -198,26 +196,6 @@ enum LibraryMutationService {
         let isolated = ModelContext(context.container)
         isolated.autosaveEnabled = false
         return isolated
-    }
-
-    /// Synchronizes a submission already persisted via an isolated context into
-    /// the caller's in-memory `BookClub` relationship so observers see it right
-    /// away. Never throws after the isolated commit has already succeeded, and
-    /// rolls back `context` if the local refresh save fails so the caller's
-    /// context is never left dirty.
-    private static func syncPersistedSubmission(
-        _ submissionID: PersistentIdentifier,
-        into club: BookClub,
-        context: ModelContext
-    ) {
-        guard let syncedSubmission = context.model(for: submissionID) as? BookSubmission else { return }
-        guard !(club.submissions ?? []).contains(where: { $0.persistentModelID == submissionID }) else { return }
-        club.addSubmission(syncedSubmission)
-        do {
-            try context.save()
-        } catch {
-            context.rollback()
-        }
     }
 
     private static func commit(_ operation: String, context: ModelContext) throws {
