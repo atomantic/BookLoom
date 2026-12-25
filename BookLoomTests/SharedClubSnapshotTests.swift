@@ -3872,10 +3872,10 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(remoteEvents.first?.kind, .proposal)
     }
 
-    func test_mergeDeletesSiblingDeviceRowsOmittedByNewerAuthoritativeSnapshot() throws {
+    func test_mergePreservesUnpublishedSiblingRowsEvenAfterClockRollback() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")
-        club.cloudZoneName = "BookClub-SiblingAuthoritativeDelete"
+        club.cloudZoneName = "BookClub-SiblingClockRollback"
         club.creatorMemberID = "member-eve-phone"
         club.memberIdentityBindings = [
             "member-eve-phone": "cloud-eve",
@@ -3906,12 +3906,14 @@ final class SharedClubSnapshotTests: XCTestCase {
         context.insert(sharedMeeting)
         club.addMeeting(sharedMeeting)
 
-        let oldTimestamp = Date(timeIntervalSince1970: 1_500)
-        let siblingRating = Rating(memberID: "member-eve-phone", memberName: "Eve", stars: 4, createdAt: oldTimestamp)
+        // Device A's clock moved backward after capturing an earlier snapshot,
+        // so the unpublished row carries a timestamp older than `capturedAt`.
+        let rolledBackTimestamp = Date(timeIntervalSince1970: 1_500)
+        let siblingRating = Rating(memberID: "member-eve-phone", memberName: "Eve", stars: 4, createdAt: rolledBackTimestamp)
         siblingRating.submission = sharedSubmission
         context.insert(siblingRating)
 
-        let siblingNote = BookNote(memberID: "member-eve-phone", memberName: "Eve", text: "Old note", createdAt: oldTimestamp)
+        let siblingNote = BookNote(memberID: "member-eve-phone", memberName: "Eve", text: "Unpublished note", createdAt: rolledBackTimestamp)
         siblingNote.submission = sharedSubmission
         context.insert(siblingNote)
 
@@ -3919,7 +3921,7 @@ final class SharedClubSnapshotTests: XCTestCase {
             memberID: "member-eve-phone",
             memberName: "Eve",
             rankedSubmissionIDs: [sharedSubmission.selectionID],
-            updatedAt: oldTimestamp
+            updatedAt: rolledBackTimestamp
         )
         siblingVote.poll = sharedPoll
         context.insert(siblingVote)
@@ -3928,14 +3930,13 @@ final class SharedClubSnapshotTests: XCTestCase {
             memberID: "member-eve-phone",
             memberName: "Eve",
             status: .attending,
-            updatedAt: oldTimestamp
+            updatedAt: rolledBackTimestamp
         )
         siblingRSVP.meeting = sharedMeeting
         context.insert(siblingRSVP)
         try context.save()
 
-        // Eve's phone publishes a newer authoritative snapshot omitting those rows.
-        let newerPhoneSnapshot = MemberShareSnapshot(
+        let earlierSnapshotWithAheadClock = MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 3_000),
             authorMemberID: "member-eve-phone",
             authorName: "Eve"
@@ -3995,16 +3996,16 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
 
         try MemberShareSnapshotStore.merge(
-            snapshots: [newerPhoneSnapshot, otherSnapshot],
+            snapshots: [earlierSnapshotWithAheadClock, otherSnapshot],
             into: club,
             context: context,
             localMemberID: "member-eve-mac"
         )
 
-        XCTAssertTrue(try context.fetch(FetchDescriptor<Rating>()).isEmpty)
-        XCTAssertTrue(try context.fetch(FetchDescriptor<BookNote>()).isEmpty)
-        XCTAssertTrue(try context.fetch(FetchDescriptor<BookVote>()).isEmpty)
-        XCTAssertTrue(try context.fetch(FetchDescriptor<MeetingRSVP>()).isEmpty)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Rating>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookNote>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookVote>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MeetingRSVP>()).count, 1)
     }
 
     func test_mergeDoesNotPreserveSiblingDeviceRowsWhenLocalAccountIsRemoved() throws {
@@ -4054,7 +4055,8 @@ final class SharedClubSnapshotTests: XCTestCase {
             snapshots: [ownerSnapshot],
             into: club,
             context: context,
-            localMemberID: "member-eve-mac"
+            localMemberID: "member-eve-mac",
+            preservingMemberIDs: ["member-eve-mac"]
         )
 
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)

@@ -111,28 +111,12 @@ extension MemberShareSnapshotStore {
             if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
         }
         club.shareIsActive = true
-        var latestRemoteCapturedAtByAuthor: [String: Date] = [:]
-        for snap in activeRemoteSnapshots where !snap.authorMemberID.isEmpty {
-            if let existing = latestRemoteCapturedAtByAuthor[snap.authorMemberID], existing >= snap.capturedAt {
-                continue
-            }
-            latestRemoteCapturedAtByAuthor[snap.authorMemberID] = snap.capturedAt
-        }
-        let isPreservedAuthor: (String, Date) -> Bool = { recordedMemberID, rowTimestamp in
+        let isPreservedAuthor: (String) -> Bool = { recordedMemberID in
             guard !recordedMemberID.isEmpty else { return false }
             if isAuthor(localMemberID, of: recordedMemberID) { return true }
             let key = memberKey(recordedMemberID)
-            if preservedPersonKeys.contains(key) { return true }
-            guard key == localPersonKey, !removedPersonKeys.contains(key) else { return false }
-            // A sibling device's mirrored row is unpublished if no remote
-            // snapshot from that device exists yet, or if its latest remote
-            // snapshot was captured at or before the row's own timestamp.
-            // A strictly newer snapshot from that same device that omits the
-            // row is an authoritative deletion.
-            guard let capturedAt = latestRemoteCapturedAtByAuthor[recordedMemberID] else {
-                return true
-            }
-            return capturedAt <= rowTimestamp
+            guard !removedPersonKeys.contains(key) else { return false }
+            return key == localPersonKey || preservedPersonKeys.contains(key)
         }
 
         // 2. Index existing local rows by stable ID for upsert.
@@ -302,7 +286,7 @@ extension MemberShareSnapshotStore {
         // 5. Delete local submissions not in canonical, except those authored
         //    locally (might be unpublished new additions).
         for (selectionID, sub) in submissionsByID where canonicalSubmissions[selectionID] == nil {
-            if isPreservedAuthor(sub.submittedByMemberID, sub.submittedAt) { continue }
+            if isPreservedAuthor(sub.submittedByMemberID) { continue }
             deletedCoverURLs.append(sub.coverURL)
             context.delete(sub)
         }
@@ -328,7 +312,7 @@ extension MemberShareSnapshotStore {
             prompt.submission = parent
         }
         for (promptID, prompt) in promptsByID where canonicalPrompts[promptID] == nil {
-            if isPreservedAuthor(prompt.createdByMemberID, prompt.createdAt) { continue }
+            if isPreservedAuthor(prompt.createdByMemberID) { continue }
             // Starter prompts (empty createdByMemberID) are auto-generated locally
             // and not synced — leave them in place.
             if prompt.createdByMemberID.isEmpty { continue }
@@ -360,7 +344,7 @@ extension MemberShareSnapshotStore {
             }
         }
         for (pollID, poll) in pollsByID where canonicalPolls[pollID] == nil {
-            if isPreservedAuthor(poll.createdByMemberID, poll.createdAt) { continue }
+            if isPreservedAuthor(poll.createdByMemberID) { continue }
             context.delete(poll)
         }
 
@@ -392,7 +376,7 @@ extension MemberShareSnapshotStore {
             }
         }
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
-            if isPreservedAuthor(meeting.hostMemberID, meeting.createdAt) { continue }
+            if isPreservedAuthor(meeting.hostMemberID) { continue }
             context.delete(meeting)
         }
 
@@ -530,11 +514,10 @@ extension MemberShareSnapshotStore {
         existingChildren: (Parent) -> [Existing],
         existingKey: (Existing) -> String,
         existingMemberID: (Existing) -> String,
-        existingTimestamp: (Existing) -> Date,
         canonicalKey: (Payload) -> String,
         canonicalMemberID: (Payload) -> String,
         localMemberID: String,
-        isPreservedAuthor: (String, Date) -> Bool,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: (String) -> String,
         context: ModelContext,
         update: (Existing, Payload, String) -> Void,
@@ -564,7 +547,7 @@ extension MemberShareSnapshotStore {
                 guard let payload = canonicalByKey[key] else {
                     let keeperMemberID = existingMemberID(keeper)
                     if keeperMemberID != localMemberID,
-                       !isPreservedAuthor(keeperMemberID, existingTimestamp(keeper)) {
+                       !isPreservedAuthor(keeperMemberID) {
                         context.delete(keeper)
                     }
                     continue
@@ -594,7 +577,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.RatingPayload],
         submissionsByID: [String: BookSubmission],
         localMemberID: String,
-        isPreservedAuthor: (String, Date) -> Bool,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -606,7 +589,6 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.ratings ?? [] },
             existingKey: { memberKey($0.memberID) },
             existingMemberID: \.memberID,
-            existingTimestamp: \.createdAt,
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
@@ -639,7 +621,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.NotePayload],
         submissionsByID: [String: BookSubmission],
         localMemberID: String,
-        isPreservedAuthor: (String, Date) -> Bool,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -654,7 +636,6 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.notes ?? [] },
             existingKey: { noteKey(memberKey($0.memberID), $0.createdAt) },
             existingMemberID: \.memberID,
-            existingTimestamp: \.createdAt,
             canonicalKey: { noteKey(memberKey($0.memberID), $0.createdAt) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
@@ -686,7 +667,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.VotePayload],
         pollsByID: [String: SelectionPoll],
         localMemberID: String,
-        isPreservedAuthor: (String, Date) -> Bool,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -698,7 +679,6 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.votes ?? [] },
             existingKey: { memberKey($0.memberID) },
             existingMemberID: \.memberID,
-            existingTimestamp: \.updatedAt,
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
@@ -731,7 +711,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.RSVPPayload],
         meetingsByID: [String: ClubMeeting],
         localMemberID: String,
-        isPreservedAuthor: (String, Date) -> Bool,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -743,7 +723,6 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.rsvps ?? [] },
             existingKey: { memberKey($0.memberID) },
             existingMemberID: \.memberID,
-            existingTimestamp: \.updatedAt,
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,

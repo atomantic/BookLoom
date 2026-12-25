@@ -170,6 +170,19 @@ final class ClubAdminServiceTests: XCTestCase {
         )
         XCTAssertFalse(nonAdminApplied)
         XCTAssertEqual(club.name, "Sunday Mornings")
+
+        // A removed participant's sibling device loses admin rights even if a
+        // stale admin grant remains on one of its device IDs.
+        club.removedMemberIDs = ["member-sam-phone"]
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam-mac"))
+        XCTAssertFalse(try ClubAdminService.rename(
+            club,
+            to: "Removed Admin Rename",
+            context: context,
+            localMemberID: "member-sam-mac",
+            localMemberName: "Sam"
+        ))
+        XCTAssertEqual(club.name, "Sunday Mornings")
     }
 
     // MARK: - setAdmin

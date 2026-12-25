@@ -159,7 +159,9 @@ final class BookClub {
     func isAdmin(memberID: String) -> Bool {
         guard !memberID.isEmpty else { return false }
         if isCreator(memberID: memberID) { return true }
-        return !relatedMemberIDs(to: memberID).isDisjoint(with: adminMemberIDs)
+        let related = relatedMemberIDs(to: memberID)
+        guard related.isDisjoint(with: removedMemberIDs) else { return false }
+        return !related.isDisjoint(with: adminMemberIDs)
     }
 
     func isCreator(memberID: String) -> Bool {
