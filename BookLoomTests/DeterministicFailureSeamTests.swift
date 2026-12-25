@@ -344,7 +344,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
     func test_pendingCleanupWaitsForProofOfLocalDeletionAfterFetchFailure() throws {
         let club = BookClub(name: "Keep")
         var pending = BookLoomDataReset.PendingCleanup(
-            targets: [ClubCleanupTarget(club)], memberID: "stable-id", isCommitted: false
+            targets: [ClubCleanupTarget(club, localMemberID: "stable-id")], memberID: "stable-id", isCommitted: false
         )
         let unavailable = StubResetStore(clubs: [club], books: [], failure: .fetch)
         XCTAssertThrowsError(try pending.confirmLocalDeletion(in: unavailable))

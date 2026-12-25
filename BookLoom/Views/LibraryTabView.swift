@@ -287,25 +287,13 @@ struct LibraryTabView: View {
     }
 
     private func addToClub(_ book: LibraryBook) -> ShelfClubAddOutcome {
-        guard let activeClub else {
-            return .failed("Choose an active club before adding shelf books to club proposals.")
-        }
-        guard !activeClub.containsLibraryBook(book) else {
-            return .alreadyAdded(activeClub.name)
-        }
-
-        do {
-            try LibraryMutationService.addToClub(
-                book,
-                club: activeClub,
-                memberID: memberIdentity.memberID,
-                memberName: memberIdentity.name,
-                context: context
-            )
-            return .added(activeClub.name)
-        } catch {
-            return .failed(error.localizedDescription)
-        }
+        .adding(
+            book,
+            to: activeClub,
+            memberID: memberIdentity.memberID,
+            memberName: memberIdentity.name,
+            context: context
+        )
     }
 
     private func saveNewBook(_ draft: AddBookDraft, action: AddBookComposerAction) throws {

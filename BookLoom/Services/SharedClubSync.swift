@@ -651,7 +651,7 @@ enum SharedClubSync {
                     try await CloudKitSharingService.shared.leaveShare(
                         zoneName: target.zoneName,
                         ownerUserRecordName: target.ownerUserRecordName,
-                        localMemberID: localMemberID
+                        memberIDs: target.memberIDs.union([localMemberID])
                     )
                 }
             } catch {
@@ -676,15 +676,30 @@ struct ClubCleanupTarget: Codable, Equatable, Sendable {
     let clubName: String
     let ownerUserRecordName: String?
     let shareIsActive: Bool
+    /// Every device identity of the local person, captured while the club is
+    /// still live so a leave (or a later retry) can delete all their snapshots.
+    let memberIDs: Set<String>
 
     var isOwner: Bool { ownerUserRecordName == nil }
 
     @MainActor
-    init(_ club: BookClub) {
+    init(_ club: BookClub, localMemberID: String) {
         zoneName = club.cloudZoneName
         clubName = club.name
         ownerUserRecordName = club.ownerUserRecordName
         shareIsActive = club.shareIsActive
+        memberIDs = club.relatedMemberIDs(to: localMemberID)
+            .union(localMemberID.isEmpty ? [] : [localMemberID])
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        zoneName = try container.decode(String.self, forKey: .zoneName)
+        clubName = try container.decode(String.self, forKey: .clubName)
+        ownerUserRecordName = try container.decodeIfPresent(String.self, forKey: .ownerUserRecordName)
+        shareIsActive = try container.decode(Bool.self, forKey: .shareIsActive)
+        // Pending cleanups persisted by earlier builds have no member IDs.
+        memberIDs = try container.decodeIfPresent(Set<String>.self, forKey: .memberIDs) ?? []
     }
 }
 
@@ -725,7 +740,7 @@ enum ClubAdminService {
     ) async throws {
         let zoneName = club.cloudZoneName
         let isActive = zoneName == activeClubStore.activeClubZoneName
-        try await sideEffects.cleanupClub(ClubCleanupTarget(club), localMemberID)
+        try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
         context.delete(club)
         try context.save()
         if isActive {
