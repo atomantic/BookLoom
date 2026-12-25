@@ -495,8 +495,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 }
             )
             XCTFail("Expected cloudKitDeferred error")
-        } catch DataResetError.cloudKitDeferred(let underlying) {
+        } catch DataResetError.cloudKitDeferred(let underlying, let localCleanupError) {
             XCTAssertEqual(underlying as? TestFailure, .expected)
+            XCTAssertNil(localCleanupError)
         } catch {
             XCTFail("Unexpected error: \(error)")
         }

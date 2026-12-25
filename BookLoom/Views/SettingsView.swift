@@ -142,9 +142,14 @@ struct SettingsView: View {
                         replayWelcome = true
                     }
                 )
-            } catch DataResetError.cloudKitDeferred(let underlying) {
-                resetAlertTitle = "Local data deleted"
-                resetErrorMessage = "Local data was deleted; iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(underlying.localizedDescription)"
+            } catch DataResetError.cloudKitDeferred(let underlying, let localCleanupError) {
+                if let localCleanupError {
+                    resetAlertTitle = "Cleanup incomplete"
+                    resetErrorMessage = "Your clubs and settings were deleted, but some local cache files could not be removed. iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(localCleanupError.localizedDescription)\n\(underlying.localizedDescription)"
+                } else {
+                    resetAlertTitle = "Local data deleted"
+                    resetErrorMessage = "Local data was deleted; iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(underlying.localizedDescription)"
+                }
             } catch DataResetError.localCleanupIncomplete(let underlying) {
                 resetAlertTitle = "Local cleanup incomplete"
                 resetErrorMessage = "Your clubs and settings were deleted, but some local cache files could not be removed.\n\n\(underlying.localizedDescription)"

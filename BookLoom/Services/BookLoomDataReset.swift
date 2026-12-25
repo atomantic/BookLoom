@@ -4,13 +4,17 @@ import UserNotifications
 import os
 
 enum DataResetError: LocalizedError {
-    case cloudKitDeferred(underlying: Error)
+    case cloudKitDeferred(underlying: Error, localCleanupError: Error? = nil)
     case localCleanupIncomplete(underlying: Error)
 
     var errorDescription: String? {
         switch self {
-        case .cloudKitDeferred(let underlying),
-             .localCleanupIncomplete(let underlying):
+        case .cloudKitDeferred(let underlying, let localCleanupError):
+            if let localCleanupError {
+                return "\(localCleanupError.localizedDescription)\n\(underlying.localizedDescription)"
+            }
+            return underlying.localizedDescription
+        case .localCleanupIncomplete(let underlying):
             return underlying.localizedDescription
         }
     }
@@ -249,7 +253,7 @@ enum BookLoomDataReset {
             if managesPendingCleanup { removePendingCleanup(id: pendingBatchID) }
         } catch {
             logger.error("Local data deleted; iCloud cleanup deferred: \(error.localizedDescription, privacy: .public)")
-            throw DataResetError.cloudKitDeferred(underlying: error)
+            throw DataResetError.cloudKitDeferred(underlying: error, localCleanupError: localCleanupError)
         }
 
         if let localCleanupError {

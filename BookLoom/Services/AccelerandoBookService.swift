@@ -199,7 +199,6 @@ struct AccelerandoBookService {
 
     static func purgeCache(cacheURL: URL? = nil) throws {
         let target = cacheURL ?? defaultCacheURL().deletingLastPathComponent()
-        guard FileManager.default.fileExists(atPath: target.path) else { return }
         do {
             try FileManager.default.removeItem(at: target)
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
