@@ -517,10 +517,12 @@ enum SharedClubSync {
                 context: context,
                 localMemberID: localMemberID,
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
+                retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
                 preservingMemberIDs: authorization.missingMemberIDs
             )
             let membershipMetadataChanged = bindingsChanged
                 || !authorization.reactivatedMemberIDs.isEmpty
+                || !authorization.retiredAdminMemberIDs.isEmpty
             if membershipMetadataChanged {
                 if club.isShareOwner {
                     let now = Date.now
