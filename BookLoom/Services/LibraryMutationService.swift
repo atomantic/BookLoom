@@ -38,17 +38,31 @@ enum LibraryMutationService {
         candidate: BookMetadataCandidate,
         context: ModelContext
     ) throws -> LibraryBook? {
-        if let match = try existingBook(matching: item, context: context) {
-            return match
+        let candidateProvider = candidate.provider.rawValue
+        let candidateExternalID = candidate.externalID.trimmedOrNil
+
+        if let candidateExternalID,
+           let exactMatch = try firstBook(
+               #Predicate { $0.externalProvider == candidateProvider && $0.externalID == candidateExternalID },
+               context: context
+           ) {
+            return exactMatch
         }
-        let provider = candidate.provider.rawValue
-        guard let externalID = candidate.externalID.trimmedOrNil else {
+
+        guard let fallback = try existingBook(matching: item, context: context) else {
             return nil
         }
-        return try firstBook(
-            #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
-            context: context
-        )
+
+        if let candidateExternalID {
+            let existingProvider = fallback.externalProvider.trimmedOrNil
+            let existingExternalID = fallback.externalID.trimmedOrNil
+            let providerConflicts = existingProvider != nil && existingProvider != candidateProvider
+            let externalIDConflicts = existingExternalID != nil && existingExternalID != candidateExternalID
+            if providerConflicts || externalIDConflicts {
+                return nil
+            }
+        }
+        return fallback
     }
 
     private static func firstBook(
@@ -92,11 +106,12 @@ enum LibraryMutationService {
             if let existing = try existingBook(matching: pendingItem, candidate: candidate, context: context) {
                 existing.didRead = existing.didRead || asRead
                 if let externalID = candidate.externalID.trimmedOrNil {
-                    if existing.externalProvider.trimmedOrNil == nil {
+                    let existingProvider = existing.externalProvider.trimmedOrNil
+                    let existingExternalID = existing.externalID.trimmedOrNil
+                    let providerCompatible = existingProvider == nil || existingProvider == candidate.provider.rawValue
+                    let externalIDCompatible = existingExternalID == nil || existingExternalID == externalID
+                    if providerCompatible && externalIDCompatible {
                         existing.externalProvider = candidate.provider.rawValue
-                    }
-                    if existing.externalID.trimmedOrNil == nil,
-                       existing.externalProvider == candidate.provider.rawValue {
                         existing.externalID = externalID
                     }
                 }
@@ -146,15 +161,13 @@ enum LibraryMutationService {
         if destinationClubs.isEmpty {
             try commit("save this import to your Shelf", context: context)
         } else {
-            for club in destinationClubs {
-                try commitClub(
-                    "save this import",
-                    club: club,
-                    memberID: memberID,
-                    memberName: memberName,
-                    context: context
-                )
-            }
+            try commitClubs(
+                "save this import",
+                clubs: destinationClubs,
+                memberID: memberID,
+                memberName: memberName,
+                context: context
+            )
         }
 
         return savedBook
@@ -254,16 +267,33 @@ enum LibraryMutationService {
         memberName: String,
         context: ModelContext
     ) throws {
-        do {
-            try SharedClubSync.saveAndPublish(
+        try commitClubs(
+            operation,
+            clubs: [club],
+            memberID: memberID,
+            memberName: memberName,
+            context: context
+        )
+    }
+
+    private static func commitClubs(
+        _ operation: String,
+        clubs: [BookClub],
+        memberID: String,
+        memberName: String,
+        context: ModelContext
+    ) throws {
+        for club in clubs {
+            CoverDataCleanup.clearPersistedCoverData(in: club)
+        }
+        try commit(operation, context: context)
+        for club in clubs {
+            SharedClubSync.publishIfNeeded(
+                club,
                 context: context,
-                club: club,
                 localMemberID: memberID,
                 localMemberName: memberName
             )
-        } catch {
-            context.rollback()
-            throw LibraryMutationError(operation: operation, underlying: error)
         }
     }
 }

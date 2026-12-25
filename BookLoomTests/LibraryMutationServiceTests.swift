@@ -314,6 +314,81 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(books.first?.libraryID, existing.libraryID)
     }
 
+    func test_saveGoodreadsImportPrefersExactCandidateIdentityOverLegacyURLRow() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        let legacyByURL = LibraryBook(
+            title: "Piranesi (Legacy)",
+            author: "Susanna Clarke",
+            sourceURLString: item.url.absoluteString
+        )
+        let exactByID = LibraryBook(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953"
+        )
+        context.insert(legacyByURL)
+        context.insert(exactByID)
+        try context.save()
+
+        let saved = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: true,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        XCTAssertEqual(saved?.libraryID, exactByID.libraryID)
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 2)
+        let persistedLegacy = try XCTUnwrap(books.first { $0.libraryID == legacyByURL.libraryID })
+        let persistedExact = try XCTUnwrap(books.first { $0.libraryID == exactByID.libraryID })
+        XCTAssertEqual(persistedLegacy.externalProvider, "")
+        XCTAssertEqual(persistedLegacy.externalID, "")
+        XCTAssertTrue(persistedExact.didRead)
+    }
+
+    func test_saveGoodreadsImportDoesNotReuseOrCorruptURLRowWithConflictingExternalID() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        let conflicting = LibraryBook(
+            title: "Other Edition",
+            author: "Susanna Clarke",
+            externalProvider: "",
+            externalID: "99999999",
+            sourceURLString: item.url.absoluteString
+        )
+        context.insert(conflicting)
+        try context.save()
+
+        let saved = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        XCTAssertNotEqual(saved?.libraryID, conflicting.libraryID)
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 2)
+        let persistedConflicting = try XCTUnwrap(books.first { $0.libraryID == conflicting.libraryID })
+        XCTAssertEqual(persistedConflicting.externalProvider, "")
+        XCTAssertEqual(persistedConflicting.externalID, "99999999")
+    }
+
     func test_saveGoodreadsImportSkipsClubAlreadyContainingMatchingSubmission() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
