@@ -471,7 +471,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertFalse(restores("Unrelated-Zone"))
     }
 
-    /// A joined club with two books submitted by the owner.
+    /// A joined club holding one book submitted by the owner.
     private func makeJoinedClub(in context: ModelContext) throws -> (BookClub, BookSubmission) {
         let club = BookClub(name: "Joined Club")
         club.ownerUserRecordName = "cloud-owner"
