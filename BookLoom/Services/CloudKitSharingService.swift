@@ -619,7 +619,11 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             throw SharingError.notOwner
         }
         share.removeParticipant(target)
-        _ = try await privateDB.modifyRecords(saving: [share], deleting: [])
+        let result = try await privateDB.modifyRecords(saving: [share], deleting: [])
+        // A per-record failure does not throw on its own, and access must be
+        // revoked before any snapshot is deleted. An omitted result is not a
+        // failure (see `ShareSaveResultResolver`).
+        _ = try result.saveResults[share.recordID]?.get()
         Self.logger.info("🚫 Revoked share access for \(memberIDs.count) member ID(s) in \(club.cloudZoneName, privacy: .public)")
         return share
     }
