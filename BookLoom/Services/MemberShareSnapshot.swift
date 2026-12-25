@@ -132,6 +132,22 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let name: String
         let updatedAt: Date
         let proposerMemberID: String
+        /// The owner-published `ClubMeta.nameUpdatedAt` version this proposal
+        /// was based on (`Date.distantPast` when the club had never been
+        /// renamed). `nil` for legacy payloads written by older app versions.
+        let baseNameUpdatedAt: Date?
+
+        init(
+            name: String,
+            updatedAt: Date,
+            proposerMemberID: String,
+            baseNameUpdatedAt: Date? = nil
+        ) {
+            self.name = name
+            self.updatedAt = updatedAt
+            self.proposerMemberID = proposerMemberID
+            self.baseNameUpdatedAt = baseNameUpdatedAt
+        }
     }
 
     struct SubmissionPayload: Codable, Equatable, Sendable {

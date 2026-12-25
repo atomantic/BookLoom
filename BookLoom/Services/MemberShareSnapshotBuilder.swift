@@ -159,11 +159,14 @@ enum MemberShareSnapshotStore {
         let nameProposal: MemberShareSnapshot.NameProposal? = {
             guard !includeClubMeta else { return nil }
             guard club.isAdmin(memberID: authorMemberID) else { return nil }
-            guard club.nameUpdatedAt > .distantPast, !club.name.isEmpty else { return nil }
+            guard let baseNameUpdatedAt = club.nameProposalBaseUpdatedAt,
+                  club.nameUpdatedAt > .distantPast,
+                  !club.name.isEmpty else { return nil }
             return MemberShareSnapshot.NameProposal(
                 name: club.name,
                 updatedAt: club.nameUpdatedAt,
-                proposerMemberID: authorMemberID
+                proposerMemberID: authorMemberID,
+                baseNameUpdatedAt: baseNameUpdatedAt
             )
         }()
 

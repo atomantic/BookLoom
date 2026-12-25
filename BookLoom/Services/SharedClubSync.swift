@@ -827,6 +827,11 @@ enum ClubAdminService {
         guard club.isOwner || club.isAdmin(memberID: localMemberID),
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
+        if club.isOwner {
+            club.nameProposalBaseUpdatedAt = nil
+        } else if club.nameProposalBaseUpdatedAt == nil {
+            club.nameProposalBaseUpdatedAt = club.nameUpdatedAt
+        }
         club.name = trimmed
         club.advanceNameUpdatedAt()
         if club.isOwner { club.advanceClubMetaUpdatedAt() }

@@ -928,7 +928,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         return club
     }
 
-    private func lenaProposal(_ name: String, at date: Date) -> MemberShareSnapshot {
+    private func lenaProposal(_ name: String, at date: Date, baseNameUpdatedAt: Date? = nil) -> MemberShareSnapshot {
         MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 5_000),
             authorMemberID: "member-lena",
@@ -936,9 +936,264 @@ final class SharedClubSnapshotTests: XCTestCase {
             nameProposal: MemberShareSnapshot.NameProposal(
                 name: name,
                 updatedAt: date,
-                proposerMemberID: "member-lena"
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: baseNameUpdatedAt
             )
         )
+    }
+
+    func test_versionedProposalFromEarlierVersionNeverReplacesOwnerRenameEvenAfterProposalDate() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        let initialVersion = Date(timeIntervalSince1970: 5_000)
+        club.nameUpdatedAt = initialVersion
+        context.insert(club)
+
+        // Admin's clock is running a day ahead when proposing against initialVersion.
+        let futureProposalDate = Date.now.addingTimeInterval(86_400)
+        let staleProposal = lenaProposal("Stale Admin Name", at: futureProposalDate, baseNameUpdatedAt: initialVersion)
+
+        // Owner renames the club today, advancing the name version.
+        XCTAssertTrue(try ClubAdminService.rename(
+            club,
+            to: "Owner's Choice",
+            context: context,
+            localMemberID: "member-alex",
+            localMemberName: "Alex"
+        ))
+        let ownerVersion = club.nameUpdatedAt
+        XCTAssertNotEqual(ownerVersion, initialVersion)
+
+        // Even after the merge clock passes the proposal's date, the stale base never wins.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [staleProposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: futureProposalDate.addingTimeInterval(3_600)
+        )
+
+        XCTAssertEqual(club.name, "Owner's Choice")
+        XCTAssertEqual(club.nameUpdatedAt, ownerVersion)
+    }
+
+    func test_versionedProposalAppliedWhenClubHasFarFutureNameUpdatedAt() throws {
+        let context = try makeContext()
+        let farFuture = Date.now.addingTimeInterval(10 * 365 * 86_400)
+
+        let ownerClub = makeClubWithAdminLena()
+        ownerClub.nameUpdatedAt = farFuture
+        ownerClub.clubMetaUpdatedAt = Date(timeIntervalSince1970: 9_000)
+        context.insert(ownerClub)
+
+        // Admin device has synced the owner's far-future nameUpdatedAt, then renames.
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = farFuture
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Admin Fixed Name",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.nameProposalBaseUpdatedAt, farFuture)
+
+        let adminSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(adminSnapshot.nameProposal?.baseNameUpdatedAt, farFuture)
+
+        let mergeNow = Date.now
+        try MemberShareSnapshotStore.merge(
+            snapshots: [adminSnapshot],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: mergeNow
+        )
+
+        XCTAssertEqual(ownerClub.name, "Admin Fixed Name")
+        XCTAssertGreaterThan(ownerClub.nameUpdatedAt, farFuture)
+        XCTAssertGreaterThan(ownerClub.clubMetaUpdatedAt, Date(timeIntervalSince1970: 9_000))
+    }
+
+    func test_appliedVersionedProposalIsNotReappliedOnLaterMerges() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        club.nameUpdatedAt = baseVersion
+        context.insert(club)
+
+        let proposal = lenaProposal("Sunday Mornings", at: Date(timeIntervalSince1970: 5_500), baseNameUpdatedAt: baseVersion)
+        let firstMergeNow = Date(timeIntervalSince1970: 6_000)
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [proposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: firstMergeNow
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        let adoptedNameVersion = club.nameUpdatedAt
+        let adoptedMetaVersion = club.clubMetaUpdatedAt
+        XCTAssertGreaterThan(adoptedNameVersion, baseVersion)
+
+        // Re-merging the exact same proposal at a later clock must be a no-op.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [proposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: firstMergeNow.addingTimeInterval(120)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        XCTAssertEqual(club.nameUpdatedAt, adoptedNameVersion)
+        XCTAssertEqual(club.clubMetaUpdatedAt, adoptedMetaVersion)
+    }
+
+    func test_competingVersionedProposalsChooseByUpdatedAtThenProposerID() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+
+        func makeAdminSnapshot(memberID: String, name: String, updatedAt: Date) -> MemberShareSnapshot {
+            MemberShareSnapshot(
+                capturedAt: Date(timeIntervalSince1970: 6_000),
+                authorMemberID: memberID,
+                authorName: memberID,
+                nameProposal: MemberShareSnapshot.NameProposal(
+                    name: name,
+                    updatedAt: updatedAt,
+                    proposerMemberID: memberID,
+                    baseNameUpdatedAt: baseVersion
+                )
+            )
+        }
+
+        // Different updatedAt: newer updatedAt wins regardless of snapshot order.
+        let earlier = makeAdminSnapshot(memberID: "member-zoe", name: "Earlier Name", updatedAt: Date(timeIntervalSince1970: 5_100))
+        let later = makeAdminSnapshot(memberID: "member-bob", name: "Later Name", updatedAt: Date(timeIntervalSince1970: 5_200))
+        for order in [[earlier, later], [later, earlier]] {
+            let club = makeClubWithAdminLena()
+            club.setAdmin(true, memberID: "member-bob")
+            club.setAdmin(true, memberID: "member-zoe")
+            club.nameUpdatedAt = baseVersion
+            context.insert(club)
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: order,
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: Date(timeIntervalSince1970: 6_000)
+            )
+            XCTAssertEqual(club.name, "Later Name")
+        }
+
+        // Tied updatedAt: lexicographically greater proposerMemberID wins stably.
+        let tiedAt = Date(timeIntervalSince1970: 5_300)
+        let bob = makeAdminSnapshot(memberID: "member-bob", name: "Bob's Club", updatedAt: tiedAt)
+        let lena = makeAdminSnapshot(memberID: "member-lena", name: "Lena's Club", updatedAt: tiedAt)
+        for order in [[bob, lena], [lena, bob]] {
+            let club = makeClubWithAdminLena()
+            club.setAdmin(true, memberID: "member-bob")
+            club.nameUpdatedAt = baseVersion
+            context.insert(club)
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: order,
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: Date(timeIntervalSince1970: 6_000)
+            )
+            XCTAssertEqual(club.name, "Lena's Club")
+        }
+    }
+
+    func test_adminMultipleRenamesPreserveBaseAndClearAfterOwnerPublishesNewVersion() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = baseVersion
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "First Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.nameProposalBaseUpdatedAt, baseVersion)
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Second Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.nameProposalBaseUpdatedAt, baseVersion, "A second rename before owner adoption keeps the original owner base version")
+
+        let pendingSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(pendingSnapshot.nameProposal?.name, "Second Draft")
+        XCTAssertEqual(pendingSnapshot.nameProposal?.baseNameUpdatedAt, baseVersion)
+
+        // Once the owner publishes a new name version, the admin's pending base clears.
+        let ownerAdopted = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 7_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Second Draft",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 6_500)
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerAdopted],
+            localSnapshot: pendingSnapshot,
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date(timeIntervalSince1970: 7_000)
+        )
+
+        XCTAssertNil(adminClub.nameProposalBaseUpdatedAt)
+        XCTAssertEqual(adminClub.nameUpdatedAt, Date(timeIntervalSince1970: 6_500))
+        let postAdoptionSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertNil(postAdoptionSnapshot.nameProposal)
     }
 
     func test_nonAdminNameProposalIsIgnored() throws {

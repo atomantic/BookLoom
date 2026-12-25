@@ -77,6 +77,12 @@ final class BookClub {
     /// timestamp and any admin's `nameProposal.updatedAt`.
     var nameUpdatedAt: Date = Date.distantPast
 
+    /// Owner-published `nameUpdatedAt` version that a non-owner admin's pending
+    /// local rename proposal was based on. `nil` when no local rename proposal
+    /// is pending (or on the owner device). Cleared once the owner's `ClubMeta`
+    /// advances to a different `nameUpdatedAt`.
+    var nameProposalBaseUpdatedAt: Date? = nil
+
     @Relationship(deleteRule: .cascade, inverse: \BookSubmission.bookClub)
     var submissions: [BookSubmission]? = nil
 
