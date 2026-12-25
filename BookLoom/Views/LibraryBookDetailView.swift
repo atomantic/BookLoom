@@ -128,6 +128,7 @@ struct LibraryBookDetailView: View {
             )
             .focused($isPriceFocused)
             .onChange(of: isPriceFocused) { priceDraft.accept(book) }
+            .onChange(of: book.purchasePriceCents) { priceDraft.refresh(book) }
             .onSubmit { priceDraft.accept(book) }
             TextField("Purchased from", text: $book.purchaseSource)
             Button {

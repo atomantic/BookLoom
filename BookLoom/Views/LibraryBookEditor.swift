@@ -35,6 +35,13 @@ struct ShelfPriceDraft {
         knownCents = book.purchasePriceCents
     }
 
+    /// Shows a price changed elsewhere. The draft's own writes leave the
+    /// typed text alone.
+    mutating func refresh(_ book: LibraryBook) {
+        guard book.purchasePriceCents != knownCents else { return }
+        self = ShelfPriceDraft(book)
+    }
+
     /// Makes the book's current price the one to fall back to.
     mutating func accept(_ book: LibraryBook) {
         fallbackCents = book.purchasePriceCents

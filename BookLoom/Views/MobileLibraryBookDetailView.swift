@@ -279,6 +279,7 @@ struct MobileLibraryBookDetailView: View {
             )
             .focused($isPriceFocused)
             .onChange(of: isPriceFocused) { priceDraft.accept(book) }
+            .onChange(of: book.purchasePriceCents) { priceDraft.refresh(book) }
             BookLoomCompactTextField("Purchased from", text: $book.purchaseSource)
 
             if hasPurchaseDetails {
