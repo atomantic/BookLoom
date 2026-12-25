@@ -197,4 +197,281 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
         XCTAssertTrue((club.submissions ?? []).isEmpty)
     }
+
+    // MARK: - Goodreads import saves
+
+    private func makeGoodreadsFixture(
+        urlString: String = "https://www.goodreads.com/book/show/50202953",
+        externalID: String = "50202953",
+        includeItemProvider: Bool = true
+    ) throws -> (SharedImportInbox.PendingImport, BookMetadataCandidate) {
+        let url = try XCTUnwrap(URL(string: urlString))
+        var item = SharedImportInbox.PendingImport(url: url, enqueuedAt: .now)
+        item.title = "Piranesi"
+        item.author = "Susanna Clarke"
+        if includeItemProvider {
+            item.externalProvider = BookMetadataProvider.goodreads.rawValue
+            item.externalID = externalID
+        }
+        let candidate = BookMetadataCandidate(
+            provider: .goodreads,
+            externalID: externalID,
+            title: "Piranesi",
+            authors: ["Susanna Clarke"],
+            publishedYear: 2020,
+            isbn: "9781635575637",
+            coverURL: nil,
+            description: "The House is infinite.",
+            sourceURL: url
+        )
+        return (item, candidate)
+    }
+
+    func test_saveGoodreadsImportReusesShelfBookMatchingBySourceURL() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        let existing = LibraryBook(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            sourceURLString: item.url.absoluteString
+        )
+        context.insert(existing)
+        try context.save()
+
+        let saved = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: true,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(saved?.libraryID, existing.libraryID)
+        XCTAssertEqual(books.first?.libraryID, existing.libraryID)
+        XCTAssertEqual(books.first?.didRead, true)
+    }
+
+    func test_saveGoodreadsImportReusesShelfBookMatchingByProviderAndExternalID() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture(
+            urlString: "https://www.goodreads.com/book/show/50202953-piranesi",
+            includeItemProvider: false
+        )
+
+        let existing = LibraryBook(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953"
+        )
+        context.insert(existing)
+        try context.save()
+
+        let saved = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(saved?.libraryID, existing.libraryID)
+        XCTAssertEqual(books.first?.libraryID, existing.libraryID)
+    }
+
+    func test_saveGoodreadsImportSkipsClubAlreadyContainingMatchingSubmission() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        let clubWithBook = BookClub(name: "Already Has It")
+        let existingSubmission = BookSubmission(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953",
+            submittedBy: "Jordan",
+            submittedByMemberID: "member-2"
+        )
+        clubWithBook.addSubmission(existingSubmission)
+        let clubWithoutBook = BookClub(name: "Needs It")
+        context.insert(clubWithBook)
+        context.insert(existingSubmission)
+        context.insert(clubWithoutBook)
+        try context.save()
+
+        _ = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [clubWithBook, clubWithoutBook],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).count, 1)
+        let submissions = try persisted(BookSubmission.self, in: container)
+        XCTAssertEqual(submissions.count, 2)
+        XCTAssertEqual(submissions.filter { $0.bookClub?.name == "Already Has It" }.count, 1)
+        let added = submissions.filter { $0.bookClub?.name == "Needs It" }
+        XCTAssertEqual(added.count, 1)
+        XCTAssertEqual(added.first?.status, .proposed)
+        XCTAssertEqual(added.first?.submittedByMemberID, "member-1")
+    }
+
+    func test_saveGoodreadsImportClubOnlySkipsShelfAndMarksCompletedWhenAsRead() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        let club = BookClub(name: "Tuesday")
+        context.insert(club)
+        try context.save()
+
+        let savedBook = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: false,
+            destinationClubs: [club],
+            asRead: true,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        XCTAssertNil(savedBook)
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+        let submissions = try persisted(BookSubmission.self, in: container)
+        XCTAssertEqual(submissions.count, 1)
+        XCTAssertEqual(submissions.first?.status, .completed)
+        XCTAssertNotNil(submissions.first?.completedAt)
+    }
+
+    func test_failedGoodreadsImportSaveRollsBackShelfAndClubObjects() throws {
+        let container = try makeReadOnlyContainer { context in
+            context.insert(BookClub(name: "Tuesday"))
+            context.insert(BookClub(name: "Thursday"))
+        }
+        let context = ModelContext(container)
+        let clubs = try context.fetch(FetchDescriptor<BookClub>())
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        assertRollsBack("save this import", context: context) {
+            try LibraryMutationService.saveGoodreadsImport(
+                pendingItem: item,
+                candidate: candidate,
+                saveToShelf: true,
+                destinationClubs: clubs,
+                asRead: false,
+                memberID: "member-1",
+                memberName: "Alex",
+                context: context
+            )
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertTrue(clubs.allSatisfy { ($0.submissions ?? []).isEmpty })
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+        XCTAssertTrue(try persisted(BookSubmission.self, in: container).isEmpty)
+    }
+
+    func test_failedGoodreadsImportShelfOnlyRollsBackInsertedBook() throws {
+        let container = try makeReadOnlyContainer { _ in }
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        assertRollsBack("save this import to your Shelf", context: context) {
+            try LibraryMutationService.saveGoodreadsImport(
+                pendingItem: item,
+                candidate: candidate,
+                saveToShelf: true,
+                destinationClubs: [],
+                asRead: false,
+                memberID: "member-1",
+                memberName: "Alex",
+                context: context
+            )
+        }
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
+        XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
+    }
+
+    func test_retryAfterFailedGoodreadsImportDoesNotDuplicateClubProposals() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LibraryMutationServiceTests-Retry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("library.store")
+
+        let seedContainer = try makeContainer(
+            ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)
+        )
+        let seedContext = ModelContext(seedContainer)
+        seedContext.insert(BookClub(name: "Tuesday"))
+        try seedContext.save()
+
+        let readOnlyContainer = try makeContainer(
+            ModelConfiguration(schema: BookLoomApp.appSchema, url: url, allowsSave: false, cloudKitDatabase: .none)
+        )
+        let readOnlyContext = ModelContext(readOnlyContainer)
+        let readOnlyClub = try XCTUnwrap(readOnlyContext.fetch(FetchDescriptor<BookClub>()).first)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        // Two failed attempts on the same context must both roll back cleanly.
+        for _ in 0..<2 {
+            assertRollsBack("save this import", context: readOnlyContext) {
+                try LibraryMutationService.saveGoodreadsImport(
+                    pendingItem: item,
+                    candidate: candidate,
+                    saveToShelf: true,
+                    destinationClubs: [readOnlyClub],
+                    asRead: false,
+                    memberID: "member-1",
+                    memberName: "Alex",
+                    context: readOnlyContext
+                )
+            }
+            XCTAssertTrue((readOnlyClub.submissions ?? []).isEmpty)
+            XCTAssertTrue(try readOnlyContext.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        }
+
+        // Once saves succeed again, retrying persists exactly one Shelf book and one club proposal.
+        let writableContainer = try makeContainer(
+            ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)
+        )
+        let writableContext = ModelContext(writableContainer)
+        let writableClub = try XCTUnwrap(writableContext.fetch(FetchDescriptor<BookClub>()).first)
+
+        try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [writableClub],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: writableContext
+        )
+
+        XCTAssertEqual(try persisted(LibraryBook.self, in: writableContainer).count, 1)
+        XCTAssertEqual(try persisted(BookSubmission.self, in: writableContainer).count, 1)
+        XCTAssertEqual((writableClub.submissions ?? []).count, 1)
+    }
 }

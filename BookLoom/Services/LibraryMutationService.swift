@@ -22,21 +22,126 @@ enum LibraryMutationService {
         matching item: SharedImportInbox.PendingImport,
         context: ModelContext
     ) throws -> LibraryBook? {
-        func first(_ predicate: Predicate<LibraryBook>) throws -> LibraryBook? {
-            var descriptor = FetchDescriptor<LibraryBook>(predicate: predicate)
-            descriptor.fetchLimit = 1
-            return try context.fetch(descriptor).first
-        }
-
         let url = item.url.absoluteString
-        if !url.isEmpty, let match = try first(#Predicate { $0.sourceURLString == url }) {
+        if !url.isEmpty, let match = try firstBook(#Predicate { $0.sourceURLString == url }, context: context) {
             return match
         }
         guard let provider = item.externalProvider?.trimmedOrNil,
               let externalID = item.externalID?.trimmedOrNil else {
             return nil
         }
-        return try first(#Predicate { $0.externalProvider == provider && $0.externalID == externalID })
+        return try firstBook(#Predicate { $0.externalProvider == provider && $0.externalID == externalID }, context: context)
+    }
+
+    private static func existingBook(
+        matching item: SharedImportInbox.PendingImport,
+        candidate: BookMetadataCandidate,
+        context: ModelContext
+    ) throws -> LibraryBook? {
+        if let match = try existingBook(matching: item, context: context) {
+            return match
+        }
+        let provider = candidate.provider.rawValue
+        guard let externalID = candidate.externalID.trimmedOrNil else {
+            return nil
+        }
+        return try firstBook(
+            #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
+            context: context
+        )
+    }
+
+    private static func firstBook(
+        _ predicate: Predicate<LibraryBook>,
+        context: ModelContext
+    ) throws -> LibraryBook? {
+        var descriptor = FetchDescriptor<LibraryBook>(predicate: predicate)
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
+    }
+
+    @discardableResult
+    static func saveGoodreadsImport(
+        pendingItem: SharedImportInbox.PendingImport,
+        candidate: BookMetadataCandidate,
+        saveToShelf: Bool,
+        destinationClubs: [BookClub],
+        asRead: Bool,
+        memberID: String,
+        memberName: String,
+        context: ModelContext,
+        now: Date = .now
+    ) throws -> LibraryBook? {
+        let candidateBook = LibraryBook(
+            title: candidate.title,
+            author: candidate.authorLine,
+            isbn: candidate.primaryISBN,
+            bookDescription: candidate.description ?? "",
+            publishedYear: candidate.publishedYear,
+            coverURL: candidate.coverURL?.absoluteString ?? "",
+            externalProvider: candidate.provider.rawValue,
+            externalID: candidate.externalID,
+            sourceURLString: pendingItem.url.absoluteString,
+            addedAt: now
+        )
+
+        var savedBook: LibraryBook?
+        var reusedBook: LibraryBook?
+
+        if saveToShelf {
+            if let existing = try existingBook(matching: pendingItem, candidate: candidate, context: context) {
+                existing.didRead = existing.didRead || asRead
+                existing.updatedAt = now
+                savedBook = existing
+                reusedBook = existing
+            } else {
+                candidateBook.didRead = asRead
+                context.insert(candidateBook)
+                savedBook = candidateBook
+            }
+        }
+
+        for club in destinationClubs {
+            let alreadyInClub = club.containsLibraryBook(candidateBook)
+                || (reusedBook.map { club.containsLibraryBook($0) } ?? false)
+            guard !alreadyInClub else { continue }
+
+            let submission = BookSubmission(
+                title: candidate.title,
+                author: candidate.authorLine,
+                isbn: candidate.primaryISBN,
+                bookDescription: candidate.description ?? "",
+                publishedYear: candidate.publishedYear,
+                coverURL: candidate.coverURL?.absoluteString ?? "",
+                externalProvider: candidate.provider.rawValue,
+                externalID: candidate.externalID,
+                submittedBy: memberName,
+                submittedByMemberID: memberID,
+                submittedAt: now,
+                status: asRead ? .completed : .proposed
+            )
+            if asRead {
+                submission.completedAt = now
+            }
+            club.addSubmission(submission)
+            context.insert(submission)
+        }
+
+        if destinationClubs.isEmpty {
+            try commit("save this import to your Shelf", context: context)
+        } else {
+            for club in destinationClubs {
+                try commitClub(
+                    "save this import",
+                    club: club,
+                    memberID: memberID,
+                    memberName: memberName,
+                    context: context
+                )
+            }
+        }
+
+        return savedBook
     }
 
     static func savePendingImport(
