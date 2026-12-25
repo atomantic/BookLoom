@@ -173,12 +173,13 @@ final class GoodreadsImportInbox {
                 resolved = entry
             }
             if written, let resolved {
-                Self.logger.info("📚 Prefetched \(url.absoluteString, privacy: .public): \(candidate.title, privacy: .public)")
+                Self.logger.info("📚 Prefetched \(url.absoluteString, privacy: .private): \(candidate.title, privacy: .private)")
                 spliceInPlace(resolved)
             }
         } catch {
             failedThisSession.insert(url)
-            Self.logger.error("⚠️ Prefetch failed for \(url.absoluteString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            let nsError = error as NSError
+            Self.logger.error("⚠️ Prefetch failed for \(url.absoluteString, privacy: .private) (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
         }
     }
 
