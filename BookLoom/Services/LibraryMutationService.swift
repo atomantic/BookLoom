@@ -87,10 +87,13 @@ enum LibraryMutationService {
         let distinctExternalIDs = Set(compatibleMatches.compactMap { $0.externalID.trimmedOrNil })
         guard distinctProviders.count <= 1, distinctExternalIDs.count <= 1 else {
             if externalID == nil {
-                return compatibleMatches.first {
+                let idLessMatches = compatibleMatches.filter {
                     $0.externalID.trimmedOrNil == nil
-                        && ($0.externalProvider.trimmedOrNil == nil || $0.externalProvider.trimmedOrNil == provider)
+                        && (provider == nil
+                            || $0.externalProvider.trimmedOrNil == nil
+                            || $0.externalProvider.trimmedOrNil == provider)
                 }
+                return idLessMatches.count == 1 ? idLessMatches.first : nil
             }
             return nil
         }

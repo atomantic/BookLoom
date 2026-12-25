@@ -2175,15 +2175,27 @@ final class SharedClubSnapshotTests: XCTestCase {
         aliceClub.cloudZoneName = "BookClub-DeletionConvergence-Alice"
         aliceClub.shareIsActive = true
         aliceContext.insert(aliceClub)
+        let alicePersisted = BookSubmission(
+            title: "Annihilation",
+            author: "Jeff VanderMeer",
+            submittedBy: "Alex",
+            submittedByMemberID: "member-alex",
+            submittedAt: Date(timeIntervalSince1970: 1_500)
+        )
+        alicePersisted.selectionID = "sel-annihilation"
+        aliceClub.addSubmission(alicePersisted)
+        aliceContext.insert(alicePersisted)
         try aliceContext.save()
 
-        let aliceSubmission = ownerSubmissionPayload(selectionID: "sel-annihilation", title: "Annihilation")
-        let aliceStale = MemberShareSnapshot(
-            capturedAt: Date(timeIntervalSince1970: 2_000),
+        let aliceStale = MemberShareSnapshotStore.snapshot(
+            from: aliceClub,
+            context: aliceContext,
             authorMemberID: "member-alex",
             authorName: "Alex",
-            submissions: [aliceSubmission]
+            includeClubMeta: true,
+            capturedAt: Date(timeIntervalSince1970: 2_000)
         )
+        XCTAssertEqual(aliceStale.submissions.map(\.selectionID), ["sel-annihilation"])
 
         // Bob imports Alice's submission, then deletes it locally.
         try MemberShareSnapshotStore.merge(
@@ -2253,6 +2265,7 @@ final class SharedClubSnapshotTests: XCTestCase {
             context: aliceContext,
             localMemberID: "member-alex"
         )
+        XCTAssertTrue(try aliceContext.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
         let aliceConverged = MemberShareSnapshotStore.snapshot(
             from: aliceClub,
             context: aliceContext,
