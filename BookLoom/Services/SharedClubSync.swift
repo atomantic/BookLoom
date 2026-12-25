@@ -483,8 +483,8 @@ enum SharedClubSync {
             }
             return true
         }
-        // Never merge over unpublished changes: the merge would acknowledge
-        // their override logs and hide the publish failure.
+        // Never merge over unpublished changes: the batch may predate them, and
+        // a completed refresh would hide the publish failure.
         guard club.modelContext != nil,
               !fetchedWhilePending,
               !PendingPublishStore.contains(target.zoneName) else { return true }
