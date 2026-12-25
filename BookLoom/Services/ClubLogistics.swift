@@ -106,6 +106,8 @@ enum SelectionPollCoordinator {
         if poll.pollID.isEmpty {
             poll.pollID = UUID().uuidString
         }
+        poll.statusUpdatedAt = updatedAt
+        poll.statusUpdatedByMemberID = actorMemberID
         club.recordPollOverride(
             PollOverrideEntry(
                 pollID: poll.pollID,
@@ -202,7 +204,7 @@ enum BookSubmissionDetailsEditor {
 }
 
 enum ClubMeetingEditor {
-    static func recordOverride(
+    static func recordDetailsOverride(
         _ meeting: ClubMeeting,
         in club: BookClub,
         actorMemberID: String = "",
@@ -211,6 +213,13 @@ enum ClubMeetingEditor {
         if meeting.meetingID.isEmpty {
             meeting.meetingID = UUID().uuidString
         }
+        meeting.detailsUpdatedAt = updatedAt
+        meeting.detailsUpdatedByMemberID = actorMemberID
+        let existing = club.meetingOverrideLog.first {
+            $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
+        }
+        let preservedCompletionAt = existing?.effectiveCompletionUpdatedAt
+        let preservedCompletedAt = preservedCompletionAt != nil ? existing?.completedAt : meeting.completedAt
         club.recordMeetingOverride(
             MeetingOverrideEntry(
                 meetingID: meeting.meetingID,
@@ -221,9 +230,45 @@ enum ClubMeetingEditor {
                 meetingURL: meeting.meetingURL,
                 reminderOffsetsRaw: meeting.reminderOffsetsRaw,
                 agenda: meeting.agenda,
+                completedAt: preservedCompletedAt,
+                updatedAt: max(existing?.updatedAt ?? .distantPast, updatedAt),
+                actorMemberID: actorMemberID,
+                detailsUpdatedAt: updatedAt,
+                completionUpdatedAt: preservedCompletionAt
+            )
+        )
+    }
+
+    static func recordCompletionOverride(
+        _ meeting: ClubMeeting,
+        in club: BookClub,
+        actorMemberID: String = "",
+        updatedAt: Date = .now
+    ) {
+        if meeting.meetingID.isEmpty {
+            meeting.meetingID = UUID().uuidString
+        }
+        meeting.completionUpdatedAt = updatedAt
+        meeting.completionUpdatedByMemberID = actorMemberID
+        let existing = club.meetingOverrideLog.first {
+            $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
+        }
+        let preservedDetailsAt = existing?.effectiveDetailsUpdatedAt
+        club.recordMeetingOverride(
+            MeetingOverrideEntry(
+                meetingID: meeting.meetingID,
+                title: preservedDetailsAt != nil ? (existing?.title ?? meeting.title) : meeting.title,
+                scheduledAt: preservedDetailsAt != nil ? (existing?.scheduledAt ?? meeting.scheduledAt) : meeting.scheduledAt,
+                hostName: preservedDetailsAt != nil ? (existing?.hostName ?? meeting.hostName) : meeting.hostName,
+                location: preservedDetailsAt != nil ? (existing?.location ?? meeting.location) : meeting.location,
+                meetingURL: preservedDetailsAt != nil ? (existing?.meetingURL ?? meeting.meetingURL) : meeting.meetingURL,
+                reminderOffsetsRaw: preservedDetailsAt != nil ? (existing?.reminderOffsetsRaw ?? meeting.reminderOffsetsRaw) : meeting.reminderOffsetsRaw,
+                agenda: preservedDetailsAt != nil ? (existing?.agenda ?? meeting.agenda) : meeting.agenda,
                 completedAt: meeting.completedAt,
-                updatedAt: updatedAt,
-                actorMemberID: actorMemberID
+                updatedAt: max(existing?.updatedAt ?? .distantPast, updatedAt),
+                actorMemberID: actorMemberID,
+                detailsUpdatedAt: preservedDetailsAt,
+                completionUpdatedAt: updatedAt
             )
         )
     }

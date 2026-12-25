@@ -33,6 +33,18 @@ struct SubmissionDeletionEntry: Codable, Equatable {
     let actorMemberID: String
 }
 
+struct OverrideRevision: Equatable, Comparable, Sendable {
+    let updatedAt: Date
+    let actorMemberID: String
+
+    static func < (lhs: OverrideRevision, rhs: OverrideRevision) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt {
+            return lhs.updatedAt < rhs.updatedAt
+        }
+        return lhs.actorMemberID < rhs.actorMemberID
+    }
+}
+
 struct PollOverrideEntry: Codable, Equatable {
     let pollID: String
     let statusRaw: String
@@ -53,6 +65,46 @@ struct MeetingOverrideEntry: Codable, Equatable {
     let completedAt: Date?
     let updatedAt: Date
     let actorMemberID: String
+    let detailsUpdatedAt: Date?
+    let completionUpdatedAt: Date?
+
+    init(
+        meetingID: String,
+        title: String,
+        scheduledAt: Date,
+        hostName: String,
+        location: String,
+        meetingURL: String,
+        reminderOffsetsRaw: String,
+        agenda: String,
+        completedAt: Date?,
+        updatedAt: Date,
+        actorMemberID: String,
+        detailsUpdatedAt: Date? = nil,
+        completionUpdatedAt: Date? = nil
+    ) {
+        self.meetingID = meetingID
+        self.title = title
+        self.scheduledAt = scheduledAt
+        self.hostName = hostName
+        self.location = location
+        self.meetingURL = meetingURL
+        self.reminderOffsetsRaw = reminderOffsetsRaw
+        self.agenda = agenda
+        self.completedAt = completedAt
+        self.updatedAt = updatedAt
+        self.actorMemberID = actorMemberID
+        self.detailsUpdatedAt = detailsUpdatedAt
+        self.completionUpdatedAt = completionUpdatedAt
+    }
+
+    var effectiveDetailsUpdatedAt: Date? {
+        detailsUpdatedAt ?? (completionUpdatedAt == nil ? updatedAt : nil)
+    }
+
+    var effectiveCompletionUpdatedAt: Date? {
+        completionUpdatedAt ?? (detailsUpdatedAt == nil ? updatedAt : nil)
+    }
 }
 
 extension BookClub {
@@ -125,15 +177,25 @@ extension BookClub {
         remoteOverridesByID: [String: [MemberShareSnapshot.PollOverride]]
     ) {
         PollOverrideStore.pruneEntries(forZone: cloudZoneName) { entry in
+            let entryRevision = OverrideRevision(updatedAt: entry.updatedAt, actorMemberID: entry.actorMemberID)
             let remoteOverrides = (remoteOverridesByID[entry.pollID] ?? [])
                 .filter { $0.actorMemberID != entry.actorMemberID }
-            if remoteOverrides.contains(where: { $0.updatedAt > entry.updatedAt }) {
+            if remoteOverrides.contains(where: {
+                OverrideRevision(updatedAt: $0.updatedAt, actorMemberID: $0.actorMemberID) > entryRevision
+            }) {
                 return true
             }
-            guard remoteOverrides.isEmpty,
-                  let canonical = canonicalPolls[entry.pollID] else {
+            guard let canonical = canonicalPolls[entry.pollID] else {
                 return false
             }
+            if let canonicalUpdatedAt = canonical.statusUpdatedAt {
+                let canonicalRevision = OverrideRevision(
+                    updatedAt: canonicalUpdatedAt,
+                    actorMemberID: canonical.statusUpdatedByMemberID ?? canonical.createdByMemberID
+                )
+                return canonicalRevision >= entryRevision
+            }
+            guard remoteOverrides.isEmpty else { return false }
             return canonical.statusRaw == entry.statusRaw
                 && canonical.winnerSubmissionID == entry.winnerSubmissionID
         }
@@ -146,22 +208,60 @@ extension BookClub {
         MeetingOverrideStore.pruneEntries(forZone: cloudZoneName) { entry in
             let remoteOverrides = (remoteOverridesByID[entry.meetingID] ?? [])
                 .filter { $0.actorMemberID != entry.actorMemberID }
-            if remoteOverrides.contains(where: { $0.updatedAt > entry.updatedAt }) {
-                return true
-            }
-            guard remoteOverrides.isEmpty,
-                  let canonical = canonicalMeetings[entry.meetingID] else {
-                return false
-            }
-            return canonical.title == entry.title
-                && Self.overrideDatesMatch(canonical.scheduledAt, entry.scheduledAt)
-                && canonical.hostName == entry.hostName
-                && canonical.location == entry.location
-                && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
-                    == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
-                && canonical.reminderOffsetsRaw == entry.reminderOffsetsRaw
-                && canonical.agenda == entry.agenda
-                && Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
+            let canonical = canonicalMeetings[entry.meetingID]
+
+            let detailsConverged: Bool = {
+                guard let entryDetailsAt = entry.effectiveDetailsUpdatedAt else { return true }
+                let entryRevision = OverrideRevision(updatedAt: entryDetailsAt, actorMemberID: entry.actorMemberID)
+                let remoteDetails = remoteOverrides.compactMap { override -> OverrideRevision? in
+                    guard let at = override.effectiveDetailsUpdatedAt else { return nil }
+                    return OverrideRevision(updatedAt: at, actorMemberID: override.actorMemberID)
+                }
+                if remoteDetails.contains(where: { $0 > entryRevision }) {
+                    return true
+                }
+                guard let canonical else { return false }
+                if let canonicalDetailsAt = canonical.detailsUpdatedAt {
+                    let canonicalRevision = OverrideRevision(
+                        updatedAt: canonicalDetailsAt,
+                        actorMemberID: canonical.detailsUpdatedByMemberID ?? canonical.hostMemberID
+                    )
+                    return canonicalRevision >= entryRevision
+                }
+                guard remoteDetails.isEmpty else { return false }
+                return canonical.title == entry.title
+                    && Self.overrideDatesMatch(canonical.scheduledAt, entry.scheduledAt)
+                    && canonical.hostName == entry.hostName
+                    && canonical.location == entry.location
+                    && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
+                        == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
+                    && canonical.reminderOffsetsRaw == entry.reminderOffsetsRaw
+                    && canonical.agenda == entry.agenda
+            }()
+
+            let completionConverged: Bool = {
+                guard let entryCompletionAt = entry.effectiveCompletionUpdatedAt else { return true }
+                let entryRevision = OverrideRevision(updatedAt: entryCompletionAt, actorMemberID: entry.actorMemberID)
+                let remoteCompletions = remoteOverrides.compactMap { override -> OverrideRevision? in
+                    guard let at = override.effectiveCompletionUpdatedAt else { return nil }
+                    return OverrideRevision(updatedAt: at, actorMemberID: override.actorMemberID)
+                }
+                if remoteCompletions.contains(where: { $0 > entryRevision }) {
+                    return true
+                }
+                guard let canonical else { return false }
+                if let canonicalCompletionAt = canonical.completionUpdatedAt {
+                    let canonicalRevision = OverrideRevision(
+                        updatedAt: canonicalCompletionAt,
+                        actorMemberID: canonical.completionUpdatedByMemberID ?? canonical.hostMemberID
+                    )
+                    return canonicalRevision >= entryRevision
+                }
+                guard remoteCompletions.isEmpty else { return false }
+                return Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
+            }()
+
+            return detailsConverged && completionConverged
         }
     }
 

@@ -240,7 +240,7 @@ struct ScheduleMeetingView: View {
         meeting.meetingURL = meetingURL.trimmed
         meeting.reminderOffsets = Array(selectedReminderOffsets)
         meeting.agenda = agenda.trimmed
-        ClubMeetingEditor.recordOverride(
+        ClubMeetingEditor.recordDetailsOverride(
             meeting,
             in: club,
             actorMemberID: memberIdentity.memberID
@@ -395,7 +395,7 @@ struct MeetingDetailView: View {
                 Button {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
                     if let club = meeting.bookClub {
-                        ClubMeetingEditor.recordOverride(
+                        ClubMeetingEditor.recordCompletionOverride(
                             meeting,
                             in: club,
                             actorMemberID: memberIdentity.memberID

@@ -118,7 +118,9 @@ enum MemberShareSnapshotStore {
                         statusRaw: poll.statusRaw,
                         isAnonymousResults: poll.isAnonymousResults,
                         candidateIDsRaw: poll.candidateIDsRaw,
-                        winnerSubmissionID: poll.winnerSubmissionID
+                        winnerSubmissionID: poll.winnerSubmissionID,
+                        statusUpdatedAt: poll.statusUpdatedAt,
+                        statusUpdatedByMemberID: poll.statusUpdatedByMemberID
                     )
                 )
             }
@@ -229,7 +231,9 @@ enum MemberShareSnapshotStore {
                     agenda: $0.agenda,
                     completedAt: $0.completedAt,
                     updatedAt: $0.updatedAt,
-                    actorMemberID: $0.actorMemberID
+                    actorMemberID: $0.actorMemberID,
+                    detailsUpdatedAt: $0.detailsUpdatedAt,
+                    completionUpdatedAt: $0.completionUpdatedAt
                 )
             }
 
@@ -290,7 +294,11 @@ enum MemberShareSnapshotStore {
             agenda: meeting.agenda,
             createdAt: meeting.createdAt,
             completedAt: meeting.completedAt,
-            submissionSelectionID: meeting.bookSubmission?.selectionID
+            submissionSelectionID: meeting.bookSubmission?.selectionID,
+            detailsUpdatedAt: meeting.detailsUpdatedAt,
+            detailsUpdatedByMemberID: meeting.detailsUpdatedByMemberID,
+            completionUpdatedAt: meeting.completionUpdatedAt,
+            completionUpdatedByMemberID: meeting.completionUpdatedByMemberID
         )
     }
 
