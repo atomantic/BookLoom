@@ -2941,6 +2941,192 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(club.submissionDeletionLog.isEmpty)
     }
 
+    func test_overrideRetainedWhenSecondSnapshotDuplicatesSelectionIDWithMatchingPayload() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-AmbiguousPayload", in: context)
+        let timestamp = Date(timeIntervalSince1970: 3_000)
+
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.completed.rawValue,
+                pickedAt: nil,
+                completedAt: timestamp,
+                occurredAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Updated",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+
+        // Submitter Alice still carries stale fields, while a second snapshot
+        // duplicates the selection ID with matching fields.
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        let charlieDuplicate = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_100),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Updated",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.completed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: timestamp,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, charlieDuplicate],
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+    }
+
+    func test_identicalOverridesFromDifferentAuthorsAtSameTimestampPruneAfterConvergence() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-IdenticalTie", in: context)
+        let timestamp = Date(timeIntervalSince1970: 3_000)
+
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.completed.rawValue,
+                pickedAt: nil,
+                completedAt: timestamp,
+                occurredAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Deluxe",
+                author: "Susanna Clarke",
+                isbn: "9781635575637",
+                bookDescription: "Updated",
+                publishedYear: 2021,
+                coverURL: "https://example.com/new.jpg",
+                externalProvider: "Google Books",
+                externalID: "gb-1",
+                updatedAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+
+        let aliceConverged = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_500),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Deluxe",
+                    author: "Susanna Clarke",
+                    isbn: "9781635575637",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.completed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: timestamp,
+                    bookDescription: "Updated",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/new.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-1"
+                )
+            ]
+        )
+        let bobRemote = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+        let charlieIdentical = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_200),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: nil,
+                    completedAt: timestamp,
+                    occurredAt: timestamp
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Piranesi: Deluxe",
+                    author: "Susanna Clarke",
+                    isbn: "9781635575637",
+                    bookDescription: "Updated",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/new.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-1",
+                    updatedAt: timestamp,
+                    actorMemberID: "member-charlie"
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote, charlieIdentical],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        XCTAssertTrue(
+            club.statusOverrideLog.isEmpty,
+            "Identical status overrides at the same timestamp must prune cleanly once submitter converges"
+        )
+        XCTAssertTrue(
+            club.submissionDetailsOverrideLog.isEmpty,
+            "Identical details overrides at the same timestamp must prune cleanly once submitter converges"
+        )
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: BookClub.self,

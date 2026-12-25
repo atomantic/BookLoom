@@ -81,28 +81,31 @@ extension BookClub {
 }
 
 private struct RemoteOverrideConvergence {
-    let submissionsByID: [String: MemberShareSnapshot.SubmissionPayload]
-    let statusOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.StatusOverride)]]
-    let detailsOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.SubmissionDetailsOverride)]]
+    private struct RemoteSubmission {
+        let authorMemberID: String
+        let payload: MemberShareSnapshot.SubmissionPayload
+    }
+
+    private let submissionsByID: [String: [RemoteSubmission]]
+    private let statusOverridesByID: [String: [MemberShareSnapshot.StatusOverride]]
+    private let detailsOverridesByID: [String: [MemberShareSnapshot.SubmissionDetailsOverride]]
 
     init(remoteSnapshots: [MemberShareSnapshot]) {
-        var submissionsByID: [String: MemberShareSnapshot.SubmissionPayload] = [:]
-        var statusOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.StatusOverride)]] = [:]
-        var detailsOverridesByID: [String: [(authorMemberID: String, override: MemberShareSnapshot.SubmissionDetailsOverride)]] = [:]
+        var submissionsByID: [String: [RemoteSubmission]] = [:]
+        var statusOverridesByID: [String: [MemberShareSnapshot.StatusOverride]] = [:]
+        var detailsOverridesByID: [String: [MemberShareSnapshot.SubmissionDetailsOverride]] = [:]
 
         for snapshot in remoteSnapshots {
             for submission in snapshot.submissions {
-                submissionsByID[submission.selectionID] = submission
+                submissionsByID[submission.selectionID, default: []].append(
+                    RemoteSubmission(authorMemberID: snapshot.authorMemberID, payload: submission)
+                )
             }
             for override in snapshot.statusOverrides {
-                statusOverridesByID[override.submissionSelectionID, default: []].append(
-                    (authorMemberID: snapshot.authorMemberID, override: override)
-                )
+                statusOverridesByID[override.submissionSelectionID, default: []].append(override)
             }
             for override in snapshot.detailsOverrides ?? [] {
-                detailsOverridesByID[override.submissionSelectionID, default: []].append(
-                    (authorMemberID: snapshot.authorMemberID, override: override)
-                )
+                detailsOverridesByID[override.submissionSelectionID, default: []].append(override)
             }
         }
 
@@ -112,34 +115,38 @@ private struct RemoteOverrideConvergence {
     }
 
     func shouldPrune(_ entry: SubmissionDeletionEntry) -> Bool {
-        submissionsByID[entry.submissionSelectionID] == nil
+        (submissionsByID[entry.submissionSelectionID] ?? []).isEmpty
     }
 
     func shouldPrune(_ entry: StatusOverrideEntry) -> Bool {
-        guard let submission = submissionsByID[entry.submissionSelectionID] else {
+        let submissions = submissionsByID[entry.submissionSelectionID] ?? []
+        guard !submissions.isEmpty else { return true }
+        let remoteOverrides = statusOverridesByID[entry.submissionSelectionID] ?? []
+        if remoteOverrides.contains(where: { $0.occurredAt > entry.occurredAt }) {
             return true
         }
-        let remoteOverrides = statusOverridesByID[entry.submissionSelectionID] ?? []
-        if remoteOverrides.contains(where: { $0.override.occurredAt > entry.occurredAt }) {
-            return true
+        guard let submission = authoritativeSubmission(from: submissions) else {
+            return false
         }
         let submissionMatches = submission.initialStatusRaw == entry.statusRaw
             && submission.initialPickedAt == entry.pickedAt
             && submission.initialCompletedAt == entry.completedAt
         guard submissionMatches else { return false }
-        let hasOtherRemoteOverride = remoteOverrides.contains { remote in
-            !isSelfEcho(remote.override, authorMemberID: remote.authorMemberID, of: entry)
+        let hasConflictingRemoteOverride = remoteOverrides.contains { remote in
+            !matchesStatusFields(remote, entry: entry)
         }
-        return !hasOtherRemoteOverride
+        return !hasConflictingRemoteOverride
     }
 
     func shouldPrune(_ entry: SubmissionDetailsOverrideEntry) -> Bool {
-        guard let submission = submissionsByID[entry.submissionSelectionID] else {
+        let submissions = submissionsByID[entry.submissionSelectionID] ?? []
+        guard !submissions.isEmpty else { return true }
+        let remoteOverrides = detailsOverridesByID[entry.submissionSelectionID] ?? []
+        if remoteOverrides.contains(where: { $0.updatedAt > entry.updatedAt }) {
             return true
         }
-        let remoteOverrides = detailsOverridesByID[entry.submissionSelectionID] ?? []
-        if remoteOverrides.contains(where: { $0.override.updatedAt > entry.updatedAt }) {
-            return true
+        guard let submission = authoritativeSubmission(from: submissions) else {
+            return false
         }
         let submissionMatches = submission.title == entry.title
             && submission.author == entry.author
@@ -150,32 +157,40 @@ private struct RemoteOverrideConvergence {
             && submission.externalProvider == entry.externalProvider
             && submission.externalID == entry.externalID
         guard submissionMatches else { return false }
-        let hasOtherRemoteOverride = remoteOverrides.contains { remote in
-            !isSelfEcho(remote.override, authorMemberID: remote.authorMemberID, of: entry)
+        let hasConflictingRemoteOverride = remoteOverrides.contains { remote in
+            !matchesDetailsFields(remote, entry: entry)
         }
-        return !hasOtherRemoteOverride
+        return !hasConflictingRemoteOverride
     }
 
-    private func isSelfEcho(
+    /// Returns the single unambiguous submitter-owned payload for a selection
+    /// ID, or `nil` when ownership is unverified or conflicting across snapshots.
+    private func authoritativeSubmission(
+        from submissions: [RemoteSubmission]
+    ) -> MemberShareSnapshot.SubmissionPayload? {
+        guard submissions.count == 1,
+              let only = submissions.first,
+              !only.authorMemberID.isEmpty,
+              only.authorMemberID == only.payload.submittedByMemberID else {
+            return nil
+        }
+        return only.payload
+    }
+
+    private func matchesStatusFields(
         _ remote: MemberShareSnapshot.StatusOverride,
-        authorMemberID: String,
-        of entry: StatusOverrideEntry
+        entry: StatusOverrideEntry
     ) -> Bool {
-        authorMemberID == entry.actorMemberID
-            && remote.occurredAt == entry.occurredAt
-            && remote.statusRaw == entry.statusRaw
+        remote.statusRaw == entry.statusRaw
             && remote.pickedAt == entry.pickedAt
             && remote.completedAt == entry.completedAt
     }
 
-    private func isSelfEcho(
+    private func matchesDetailsFields(
         _ remote: MemberShareSnapshot.SubmissionDetailsOverride,
-        authorMemberID: String,
-        of entry: SubmissionDetailsOverrideEntry
+        entry: SubmissionDetailsOverrideEntry
     ) -> Bool {
-        authorMemberID == entry.actorMemberID
-            && remote.updatedAt == entry.updatedAt
-            && remote.title == entry.title
+        remote.title == entry.title
             && remote.author == entry.author
             && remote.isbn == entry.isbn
             && remote.bookDescription == entry.bookDescription
