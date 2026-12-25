@@ -31,6 +31,9 @@ struct ClubScopedScaffold<Content: View>: View {
         return Group {
             if let club = activeClubStore.resolveActiveClub(from: visible) {
                 content(club)
+                    // A different club is a new session: drop the previous
+                    // club's search text, drafts, and presented sheets.
+                    .id(club.cloudZoneName)
                     .navigationTitle(title)
                     .bookLoomNavigationBar()
                     .toolbar {
@@ -38,9 +41,7 @@ struct ClubScopedScaffold<Content: View>: View {
                             ClubSwitcherButton(club: club, action: presentSwitcher)
                         }
                         ToolbarItem(placement: .secondaryAction) {
-                            NavigationLink {
-                                ClubManagementView(club: club)
-                            } label: {
+                            NavigationLink(value: ClubManagementRoute(clubZoneName: club.cloudZoneName)) {
                                 Label("Manage Club", systemImage: "gearshape.fill")
                             }
                         }
@@ -51,6 +52,12 @@ struct ClubScopedScaffold<Content: View>: View {
                 })
                     .navigationTitle(title)
                     .bookLoomNavigationBar()
+            }
+        }
+        // Value-based so that resetting a tab's path also pops Manage Club.
+        .navigationDestination(for: ClubManagementRoute.self) { route in
+            if let club = visible.first(where: { $0.cloudZoneName == route.clubZoneName }) {
+                ClubManagementView(club: club)
             }
         }
         #if os(macOS)
@@ -144,6 +151,11 @@ struct ClubScopedScaffold<Content: View>: View {
         return .navigation
         #endif
     }
+}
+
+/// Navigation value for a club's Manage Club screen.
+struct ClubManagementRoute: Hashable {
+    let clubZoneName: String
 }
 
 #if os(macOS)

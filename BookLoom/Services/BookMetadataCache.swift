@@ -175,10 +175,12 @@ actor BookCoverCache {
         return Self.manualCoverURL(identifier: trimmedID, version: manualCoverVersion)
     }
 
-    func removeManual(identifier: String) {
+    /// Synchronous so cleanup can run in the same main-actor turn as its
+    /// reference check.
+    nonisolated func removeManual(identifier: String) {
         let trimmedID = Self.sanitizedIdentifier(identifier)
         guard !trimmedID.isEmpty else { return }
-        try? fileManager.removeItem(at: Self.manualFileURL(identifier: trimmedID, in: manualRootURL))
+        try? FileManager.default.removeItem(at: Self.manualFileURL(identifier: trimmedID, in: manualRootURL))
     }
 
     func purgeAll() {

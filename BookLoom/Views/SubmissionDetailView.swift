@@ -50,7 +50,7 @@ struct SubmissionDetailView: View {
                 SubmissionBookEditCard(
                     submission: submission,
                     onFindDetails: { showingMetadataSearch = true },
-                    onSave: saveBookDetails
+                    onSave: { saveBookDetails() }
                 )
             } header: {
                 SectionTitle(title: "Book")
@@ -261,8 +261,9 @@ struct SubmissionDetailView: View {
         dismiss()
     }
 
-    private func saveBookDetails() {
-        guard let club = submission.bookClub else { return }
+    @discardableResult
+    private func saveBookDetails() -> Bool {
+        guard let club = submission.bookClub else { return false }
         submission.title = submission.title.trimmed
         submission.author = submission.author.trimmed
         submission.isbn = submission.isbn.trimmed
@@ -271,23 +272,29 @@ struct SubmissionDetailView: View {
             in: club,
             actorMemberID: memberIdentity.memberID
         )
-        saveSubmissionChanges()
+        return saveSubmissionChanges()
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        let previousCoverURL = submission.coverURL
         submission.applyMetadata(candidate)
-        saveBookDetails()
+        if saveBookDetails() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
         guard let club = submission.bookClub else { return }
+        let previousCoverURL = submission.coverURL
         submission.coverURL = newCoverURL
         BookSubmissionDetailsEditor.recordDetailsOverride(
             submission,
             in: club,
             actorMemberID: memberIdentity.memberID
         )
-        saveSubmissionChanges()
+        if saveSubmissionChanges() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private func deleteSubmission() {
@@ -297,6 +304,7 @@ struct SubmissionDetailView: View {
             in: club,
             actorMemberID: memberIdentity.memberID
         )
+        let coverURL = submission.coverURL
         context.delete(submission)
         do {
             try SharedClubSync.saveAndPublish(
@@ -305,6 +313,7 @@ struct SubmissionDetailView: View {
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             )
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
             dismiss()
         } catch {
             assertionFailure("Failed to delete submission: \(error.localizedDescription)")
@@ -352,11 +361,14 @@ struct SubmissionDetailView: View {
         saveSubmissionChanges()
     }
 
-    private func saveSubmissionChanges() {
+    @discardableResult
+    private func saveSubmissionChanges() -> Bool {
         do {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
+            return true
         } catch {
             assertionFailure("Failed to save submission changes: \(error.localizedDescription)")
+            return false
         }
     }
 }

@@ -106,6 +106,30 @@ struct StartPollView: View {
     }
 }
 
+/// The three ranking pickers, edited and reloaded as one ballot so a merge can
+/// never produce a mix of two ballots.
+struct PollBallot: Equatable {
+    var first = ""
+    var second = ""
+    var third = ""
+
+    var rankedIDs: [String] { [first, second, third] }
+
+    init() {}
+
+    /// The member's stored ballot, limited to the poll's candidates. A candidate
+    /// whose book has not synced yet keeps its rank.
+    init(poll: SelectionPoll, memberID: String, memberName: String) {
+        let ranks = SelectionPoll.uniqueRankedIDs(
+            poll.vote(for: memberID, memberName: memberName)?.rankedSubmissionIDs ?? [],
+            allowedIDs: Set(poll.candidateIDs)
+        )
+        first = ranks[safe: 0] ?? ""
+        second = ranks[safe: 1] ?? ""
+        third = ranks[safe: 2] ?? ""
+    }
+}
+
 struct SelectionPollDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
@@ -113,9 +137,7 @@ struct SelectionPollDetailView: View {
     @Bindable var poll: SelectionPoll
     let candidates: [BookSubmission]
 
-    @State private var firstPickID: String = ""
-    @State private var secondPickID: String = ""
-    @State private var thirdPickID: String = ""
+    @State private var ballot = SyncedDraft(PollBallot())
 
     var body: some View {
         let candidateIDs = poll.candidateIDs
@@ -141,9 +163,9 @@ struct SelectionPollDetailView: View {
             if poll.isOpen {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
-                        rankPicker("First choice", selection: $firstPickID, candidates: orderedCandidates, allowEmpty: false)
-                        rankPicker("Second choice", selection: $secondPickID, candidates: orderedCandidates, allowEmpty: true)
-                        rankPicker("Third choice", selection: $thirdPickID, candidates: orderedCandidates, allowEmpty: true)
+                        rankPicker("First choice", selection: $ballot.value.first, candidates: orderedCandidates, allowEmpty: false)
+                        rankPicker("Second choice", selection: $ballot.value.second, candidates: orderedCandidates, allowEmpty: true)
+                        rankPicker("Third choice", selection: $ballot.value.third, candidates: orderedCandidates, allowEmpty: true)
 
                         Button {
                             saveVote()
@@ -152,7 +174,7 @@ struct SelectionPollDetailView: View {
                         }
                         .buttonStyle(BookLoomProminentButtonStyle())
                         .bookLoomActionWidth()
-                        .disabled(firstPickID.isEmpty)
+                        .disabled(!candidateIDs.contains(ballot.value.first))
                     }
                     .bookLoomCard(padding: 12)
                 } header: {
@@ -221,35 +243,37 @@ struct SelectionPollDetailView: View {
                 .disabled(!canPromote(tally))
             }
         }
-        .onAppear(perform: loadOwnVote)
+        .onChange(of: storedBallot, initial: true) { _, stored in
+            ballot.load(stored)
+        }
     }
 
     @ViewBuilder
     private func rankPicker(_ title: String, selection: Binding<String>, candidates: [BookSubmission], allowEmpty: Bool) -> some View {
         Picker(title, selection: selection) {
-            if allowEmpty {
-                Text("None").tag("")
-            }
+            // An unranked picker needs a matching row even where a choice is required.
+            Text(allowEmpty ? "None" : "Choose a book").tag("")
             ForEach(candidates) { candidate in
                 Text(candidate.displayTitle).tag(candidate.selectionID)
+            }
+            let picked = selection.wrappedValue
+            if !picked.isEmpty && !candidates.contains(where: { $0.selectionID == picked }) {
+                Text("Unknown book").tag(picked)
             }
         }
     }
 
-    private func loadOwnVote() {
-        guard let vote = poll.vote(for: memberIdentity.memberID, memberName: memberIdentity.name) else { return }
-        let ranks = vote.rankedSubmissionIDs
-        firstPickID = ranks[safe: 0] ?? ""
-        secondPickID = ranks[safe: 1] ?? ""
-        thirdPickID = ranks[safe: 2] ?? ""
+    private var storedBallot: PollBallot {
+        PollBallot(poll: poll, memberID: memberIdentity.memberID, memberName: memberIdentity.name)
     }
 
     private func saveVote() {
         poll.replaceVote(
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
-            rankedSubmissionIDs: [firstPickID, secondPickID, thirdPickID]
+            rankedSubmissionIDs: ballot.value.rankedIDs
         )
+        ballot.reset(storedBallot)
         savePollChanges()
     }
 

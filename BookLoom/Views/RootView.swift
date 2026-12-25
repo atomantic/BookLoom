@@ -179,6 +179,11 @@ private struct MainTabs: View {
             goodreadsInbox.presentNextIfNeeded()
             #endif
         }
+        // Follow the club the tabs actually show: the stored selection can go
+        // stale when a club vanishes while a pushed screen covers its tab.
+        .onChange(of: activeClubStore.resolveActiveClub(from: visibleClubs)?.cloudZoneName, initial: true) { _, zoneName in
+            coordinator.activeClubDidChange(to: zoneName)
+        }
         .onReceive(sharedSyncTimer) { _ in
             guard scenePhase == .active else { return }
             Task { await refreshSharedClubs() }
@@ -281,7 +286,7 @@ private struct MainTabs: View {
         }
         coordinator.applyScreenshotRoute(
             route,
-            hasClub: club != nil,
+            clubZoneName: club?.cloudZoneName,
             presentFirstPendingImport: {
                 if let firstPending = goodreadsInbox.pending.first {
                     goodreadsInbox.present(firstPending.url)

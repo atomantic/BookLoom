@@ -279,14 +279,6 @@ struct DesktopLibraryView: View {
         )
     }
 
-    private func saveContext() {
-        do {
-            try LibraryMutationService.savePersonalLibraryChanges(context: context)
-        } catch {
-            presentMutationError(error)
-        }
-    }
-
     private func presentMutationError(_ error: Error) {
         mutationError = error as? LibraryMutationError
             ?? LibraryMutationError(operation: "save your Shelf changes", underlying: error)

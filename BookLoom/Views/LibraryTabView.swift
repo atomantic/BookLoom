@@ -323,11 +323,14 @@ struct LibraryTabView: View {
         )
     }
 
-    private func saveContext() {
+    @discardableResult
+    private func saveContext() -> Bool {
         do {
             try LibraryMutationService.savePersonalLibraryChanges(context: context)
+            return true
         } catch {
             presentMutationError(error)
+            return false
         }
     }
 

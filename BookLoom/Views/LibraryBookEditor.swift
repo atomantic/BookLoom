@@ -1,6 +1,65 @@
 import Foundation
 import SwiftUI
 
+/// The "Paid" field's text. Each user edit is written to the book right away,
+/// like the other detail fields, so leaving the screen never drops it. Nothing
+/// is written on dismissal, so a deleted or remotely updated book isn't touched.
+struct ShelfPriceDraft {
+    private(set) var text: String
+    /// Restored while the text is unparseable, so a valid prefix typed on the
+    /// way there (the "12" of "12x") doesn't replace the earlier price.
+    private var fallbackCents: Int?
+    /// The price this draft last saw or wrote; a different one on the book
+    /// was changed elsewhere and must not be replaced by the fallback.
+    private var knownCents: Int?
+
+    init(_ book: LibraryBook) {
+        text = LibraryBookEditor.priceText(for: book)
+        fallbackCents = book.purchasePriceCents
+        knownCents = book.purchasePriceCents
+    }
+
+    /// Applies a user edit, leaving the typed text exactly as entered.
+    mutating func type(_ newText: String, into book: LibraryBook) {
+        // Fields can write their unchanged text back on focus changes.
+        guard newText != text else { return }
+        text = newText
+        let previousCents = book.purchasePriceCents
+        if previousCents != knownCents {
+            fallbackCents = previousCents
+        }
+        if CurrencyTextCodec.parse(newText, currencyCode: book.purchaseCurrencyCode) == .invalid {
+            book.purchasePriceCents = fallbackCents
+        } else {
+            LibraryBookEditor(book).applyPrice(from: newText)
+        }
+        knownCents = book.purchasePriceCents
+        if knownCents != previousCents {
+            book.updatedAt = .now
+        }
+    }
+
+    /// Shows a price changed elsewhere. The draft's own writes leave the
+    /// typed text alone.
+    mutating func refresh(_ book: LibraryBook) {
+        guard book.purchasePriceCents != knownCents else { return }
+        self = ShelfPriceDraft(book)
+    }
+
+    /// Makes the book's current price the one to fall back to.
+    mutating func accept(_ book: LibraryBook) {
+        refresh(book)
+        fallbackCents = book.purchasePriceCents
+    }
+
+    mutating func clear(_ book: LibraryBook) {
+        book.purchasePriceCents = nil
+        text = ""
+        fallbackCents = nil
+        knownCents = nil
+    }
+}
+
 /// Shared edit logic for a single `LibraryBook`, used by both the iOS
 /// (`MobileLibraryBookDetailView`) and macOS (`LibraryBookDetailView`) detail
 /// screens. Both platforms previously carried byte-identical copies of the

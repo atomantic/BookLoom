@@ -14,7 +14,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         var decodedRecordNames: [String] = []
 
         do {
-            _ = try await CloudKitSharingService.fetchMemberSnapshots(
+            _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
                 decode: { record in
@@ -41,7 +41,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         )
 
         do {
-            _ = try await CloudKitSharingService.fetchMemberSnapshots(
+            _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
                 decode: { _ in MemberShareSnapshot(authorMemberID: "member", authorName: "Reader") }
@@ -61,7 +61,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         var decodedCount = 0
 
         do {
-            _ = try await CloudKitSharingService.fetchMemberSnapshots(
+            _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
                 zoneID: .default,
                 query: query,
                 decode: { record in
