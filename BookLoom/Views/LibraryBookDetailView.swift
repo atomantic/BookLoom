@@ -9,7 +9,8 @@ struct LibraryBookDetailView: View {
     let onAddToClub: () -> ShelfClubAddOutcome
     let onDelete: () -> Void
 
-    @State private var priceText: String
+    @State private var priceDraft: ShelfPriceDraft
+    @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var mutationError: LibraryMutationError?
@@ -27,7 +28,7 @@ struct LibraryBookDetailView: View {
         self.activeClub = activeClub
         self.onAddToClub = onAddToClub
         self.onDelete = onDelete
-        _priceText = State(initialValue: LibraryBookEditor.priceText(for: book))
+        _priceDraft = State(initialValue: ShelfPriceDraft(book))
     }
 
     var body: some View {
@@ -119,9 +120,16 @@ struct LibraryBookDetailView: View {
             propertyButtonGrid
             TextField(
                 "Paid",
-                text: $priceText,
+                text: Binding(
+                    get: { priceDraft.text },
+                    set: { priceDraft.type($0, into: book) }
+                ),
                 prompt: Text(CurrencyTextCodec.editableText(for: 0))
             )
+            .focused($isPriceFocused)
+            .onChange(of: isPriceFocused) { priceDraft.accept(book) }
+            .onChange(of: book.purchasePriceCents) { priceDraft.refresh(book) }
+            .onSubmit { priceDraft.accept(book) }
             TextField("Purchased from", text: $book.purchaseSource)
             Button {
                 clearPrice()
@@ -129,7 +137,7 @@ struct LibraryBookDetailView: View {
                 Label("Clear Price", systemImage: "xmark.circle")
             }
             .buttonStyle(BookLoomSecondaryButtonStyle())
-            .disabled(priceText.trimmed.isEmpty && book.purchasePriceCents == nil)
+            .disabled(priceDraft.text.trimmed.isEmpty && book.purchasePriceCents == nil)
         }
         .textFieldStyle(.roundedBorder)
         .bookLoomCard(padding: 12)
@@ -243,22 +251,21 @@ struct LibraryBookDetailView: View {
 
     @discardableResult
     private func saveChanges() -> Bool {
-        editor.applyPrice(from: priceText)
         book.updatedAt = .now
         do {
             try LibraryMutationService.savePersonalLibraryChanges(context: context)
+            priceDraft.accept(book)
             return true
         } catch {
             mutationError = error as? LibraryMutationError
                 ?? LibraryMutationError(operation: "save this book", underlying: error)
-            priceText = LibraryBookEditor.priceText(for: book)
+            priceDraft = ShelfPriceDraft(book)
             return false
         }
     }
 
     private func clearPrice() {
-        priceText = ""
-        book.purchasePriceCents = nil
+        priceDraft.clear(book)
         saveChanges()
     }
 

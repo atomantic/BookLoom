@@ -9,7 +9,8 @@ struct MobileLibraryBookDetailView: View {
     let onDelete: () -> Void
     let onSave: () -> Bool
     @Environment(\.modelContext) private var context
-    @State private var priceText: String
+    @State private var priceDraft: ShelfPriceDraft
+    @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
     @State private var clubAddOutcome: ShelfClubAddOutcome?
@@ -29,7 +30,7 @@ struct MobileLibraryBookDetailView: View {
         self.onAddToClub = onAddToClub
         self.onDelete = onDelete
         self.onSave = onSave
-        _priceText = State(initialValue: LibraryBookEditor.priceText(for: book))
+        _priceDraft = State(initialValue: ShelfPriceDraft(book))
     }
 
     var body: some View {
@@ -273,10 +274,16 @@ struct MobileLibraryBookDetailView: View {
         MobileBookEditCard(title: "Purchase", systemImage: "creditcard.fill") {
             BookLoomCompactTextField(
                 "Paid",
-                text: $priceText,
+                text: Binding(
+                    get: { priceDraft.text },
+                    set: { priceDraft.type($0, into: book) }
+                ),
                 placeholder: CurrencyTextCodec.editableText(for: 0),
                 keyboard: .decimalPad
             )
+            .focused($isPriceFocused)
+            .onChange(of: isPriceFocused) { priceDraft.accept(book) }
+            .onChange(of: book.purchasePriceCents) { priceDraft.refresh(book) }
             BookLoomCompactTextField("Purchased from", text: $book.purchaseSource)
 
             if hasPurchaseDetails {
@@ -329,9 +336,8 @@ struct MobileLibraryBookDetailView: View {
             .disabled(activeClub == nil || isInActiveClub)
 
             Button {
-                editor.applyPrice(from: priceText)
                 book.updatedAt = .now
-                onSave()
+                _ = onSave()
                 dismiss()
             } label: {
                 Label("Save Changes", systemImage: "square.and.arrow.down")
@@ -347,7 +353,7 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private var hasPurchaseDetails: Bool {
-        !priceText.trimmed.isEmpty || book.purchasePriceCents != nil || !book.purchaseSource.trimmed.isEmpty
+        !priceDraft.text.trimmed.isEmpty || book.purchasePriceCents != nil || !book.purchaseSource.trimmed.isEmpty
     }
 
     private var hasGiftDetails: Bool {
@@ -379,8 +385,7 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private func clearPrice() {
-        priceText = ""
-        book.purchasePriceCents = nil
+        priceDraft.clear(book)
         book.purchaseSource = ""
         book.updatedAt = .now
         _ = onSave()
