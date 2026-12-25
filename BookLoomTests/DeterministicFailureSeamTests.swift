@@ -483,12 +483,16 @@ final class DeterministicFailureSeamTests: XCTestCase {
         let identity = StubIdentity(name: "Reader", memberID: "old-id")
         let effects = ResetEffectsRecorder(cloudKitError: TestFailure.expected)
 
+        var localErasureNotifiedBeforeCloudKit = false
         do {
             try await BookLoomDataReset.resetAllData(
                 store: ModelContextDataResetStore(context: context),
                 memberIdentity: identity,
                 sideEffects: effects.sideEffects,
-                persistCleanupRecovery: true
+                persistCleanupRecovery: true,
+                onLocalErasureComplete: {
+                    localErasureNotifiedBeforeCloudKit = !effects.events.contains("cleanupCloudKit")
+                }
             )
             XCTFail("Expected cloudKitDeferred error")
         } catch DataResetError.cloudKitDeferred(let underlying) {
@@ -497,6 +501,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
+        XCTAssertTrue(localErasureNotifiedBeforeCloudKit)
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
         XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
         XCTAssertEqual(identity.name, "")
@@ -512,9 +517,24 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(persisted.isCommitted)
         XCTAssertEqual(persisted.memberID, "old-id")
         XCTAssertEqual(persisted.targets.map(\.zoneName), ["BookClub-Offline"])
+
+        // A follow-up reset with no remaining clubs must not clear the prior
+        // deferred CloudKit cleanup record.
+        let followUpEffects = ResetEffectsRecorder()
+        try await BookLoomDataReset.resetAllData(
+            store: ModelContextDataResetStore(context: context),
+            memberIdentity: identity,
+            sideEffects: followUpEffects.sideEffects,
+            persistCleanupRecovery: true
+        )
+        let stillPersistedData = try XCTUnwrap(UserDefaults.standard.data(forKey: BookLoomDataReset.pendingCleanupKey))
+        let stillPersisted = try JSONDecoder().decode(BookLoomDataReset.PendingCleanup.self, from: stillPersistedData)
+        XCTAssertTrue(stillPersisted.isCommitted)
+        XCTAssertEqual(stillPersisted.memberID, "old-id")
+        XCTAssertEqual(stillPersisted.targets.map(\.zoneName), ["BookClub-Offline"])
     }
 
-    func test_accelerandoPurgeCacheAndSharedImportInboxClearRemoveFilesAndLock() throws {
+    func test_accelerandoPurgeCacheAndSharedImportInboxClearRemoveCachedData() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BookLoomResetArtifacts-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -539,7 +559,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
 
         SharedImportInbox.clear(defaults: defaults, fileURL: queueFile)
         XCTAssertFalse(FileManager.default.fileExists(atPath: queueFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: lockFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lockFile.path))
         XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults, fileURL: queueFile), 0)
     }
 

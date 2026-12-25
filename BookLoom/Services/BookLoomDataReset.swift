@@ -142,13 +142,15 @@ enum BookLoomDataReset {
     /// identity is not replaced until SwiftData confirms the deletion saved.
     static func resetAllData(
         context: ModelContext,
-        memberIdentity: MemberIdentity
+        memberIdentity: MemberIdentity,
+        onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async throws {
         try await resetAllData(
             store: ModelContextDataResetStore(context: context),
             memberIdentity: memberIdentity,
             sideEffects: .production,
-            persistCleanupRecovery: true
+            persistCleanupRecovery: true,
+            onLocalErasureComplete: onLocalErasureComplete
         )
     }
 
@@ -156,7 +158,8 @@ enum BookLoomDataReset {
         store: any DataResetStore,
         memberIdentity: any ResetMemberIdentity,
         sideEffects: DataResetSideEffects,
-        persistCleanupRecovery: Bool = false
+        persistCleanupRecovery: Bool = false,
+        onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async throws {
         logger.info("Beginning full data reset")
         let memberID = memberIdentity.memberID
@@ -169,7 +172,8 @@ enum BookLoomDataReset {
         // Capture the value-only CloudKit cleanup inputs while they are live,
         // but defer the actual side effect until after the save succeeds.
         let cleanupTargets = clubs.map(ClubCleanupTarget.init)
-        if persistCleanupRecovery, !cleanupTargets.isEmpty {
+        let managesPendingCleanup = persistCleanupRecovery && !cleanupTargets.isEmpty
+        if managesPendingCleanup {
             savePendingCleanup(PendingCleanup(targets: cleanupTargets, memberID: memberID, isCommitted: false))
         }
 
@@ -186,7 +190,7 @@ enum BookLoomDataReset {
         do {
             try store.save()
         } catch {
-            if persistCleanupRecovery { clearPendingCleanup() }
+            if managesPendingCleanup { clearPendingCleanup() }
             throw error
         }
 
@@ -194,7 +198,7 @@ enum BookLoomDataReset {
         // committed, then complete all local erasure before CloudKit can fail
         // (e.g. offline). `pendingCleanupKey` is excluded from `clearOwnedDefaults`
         // so next-launch retry still finishes remote cleanup if CloudKit throws.
-        if persistCleanupRecovery, !cleanupTargets.isEmpty {
+        if managesPendingCleanup {
             savePendingCleanup(PendingCleanup(targets: cleanupTargets, memberID: memberID, isCommitted: true))
         }
 
@@ -205,10 +209,11 @@ enum BookLoomDataReset {
 
         memberIdentity.name = ""
         memberIdentity.memberID = UUID().uuidString
+        onLocalErasureComplete?()
 
         do {
             try await sideEffects.cleanupCloudKit(cleanupTargets, memberID)
-            if persistCleanupRecovery { clearPendingCleanup() }
+            if managesPendingCleanup { clearPendingCleanup() }
         } catch {
             logger.error("Local data deleted; iCloud cleanup deferred: \(error.localizedDescription, privacy: .public)")
             throw DataResetError.cloudKitDeferred(underlying: error)

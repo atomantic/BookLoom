@@ -132,10 +132,17 @@ struct SettingsView: View {
         isResetting = true
         Task { @MainActor in
             do {
-                try await BookLoomDataReset.resetAllData(context: context, memberIdentity: memberIdentity)
-                finishLocalResetUI()
+                try await BookLoomDataReset.resetAllData(
+                    context: context,
+                    memberIdentity: memberIdentity,
+                    onLocalErasureComplete: {
+                        activeClubStore.clearActiveClub()
+                        goodreadsInbox.refresh()
+                        draftName = ""
+                        replayWelcome = true
+                    }
+                )
             } catch DataResetError.cloudKitDeferred(let underlying) {
-                finishLocalResetUI()
                 resetAlertTitle = "Local data deleted"
                 resetErrorMessage = "Local data was deleted; iCloud cleanup will retry automatically when you're back online.\n\n\(underlying.localizedDescription)"
             } catch {
@@ -144,13 +151,6 @@ struct SettingsView: View {
             }
             isResetting = false
         }
-    }
-
-    private func finishLocalResetUI() {
-        activeClubStore.clearActiveClub()
-        goodreadsInbox.refresh()
-        draftName = ""
-        replayWelcome = true
     }
 
     private func saveName() {
