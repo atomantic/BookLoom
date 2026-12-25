@@ -448,24 +448,34 @@ private enum TestFailure: Error, Equatable {
 }
 
 @MainActor
-private final class StubSnapshotQuery: MemberSnapshotQuerying {
+final class StubSnapshotQuery: MemberSnapshotQuerying {
     let first: MemberSnapshotQueryPage
+    let firstError: Error?
+    let next: MemberSnapshotQueryPage
     let nextError: Error?
     private(set) var nextPageCallCount = 0
 
-    init(first: MemberSnapshotQueryPage, nextError: Error? = nil) {
+    init(
+        first: MemberSnapshotQueryPage,
+        firstError: Error? = nil,
+        next: MemberSnapshotQueryPage = MemberSnapshotQueryPage(records: [], hasMore: false),
+        nextError: Error? = nil
+    ) {
         self.first = first
+        self.firstError = firstError
+        self.next = next
         self.nextError = nextError
     }
 
     func firstPage(recordType: String, zoneID: CKRecordZone.ID) async throws -> MemberSnapshotQueryPage {
-        first
+        if let firstError { throw firstError }
+        return first
     }
 
     func nextPage() async throws -> MemberSnapshotQueryPage {
         nextPageCallCount += 1
         if let nextError { throw nextError }
-        return MemberSnapshotQueryPage(records: [], hasMore: false)
+        return next
     }
 }
 

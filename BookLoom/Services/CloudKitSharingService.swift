@@ -117,6 +117,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// 1 MB (1024 * 1024) per-record limit so the encoded record — which also
     /// carries metadata fields and CloudKit's own overhead — stays under it.
     private static let maxSnapshotBytes = 900 * 1024
+    /// CloudKit rejects a single modify request with more records than this.
+    private static let maxRecordsPerModify = 400
 
     /// Lazy so we never construct a CKContainer until a code path that has
     /// already passed the `Features.cloudKitSharing` gate calls a method.
@@ -470,7 +472,9 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// Owner-side: revoke one CloudKit participant and delete every per-device
     /// snapshot authenticated to that person. The trusted binding map is the
     /// primary identity source, so a missing snapshot cannot silently skip
-    /// CKShare revocation. All non-idempotent failures propagate to the UI.
+    /// CKShare revocation. Records the person created under other names are
+    /// swept up too. All non-idempotent failures propagate to the UI, and a
+    /// retry after a partial failure repeats the remaining cleanup.
     func removeMemberSnapshots(for club: BookClub, memberIDs: Set<String>) async throws {
         guard Features.cloudKitSharing else { return }
         guard club.isOwner else {
@@ -508,21 +512,85 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             throw SharingError.missingShareParticipantIdentity
         }
 
-        let remainingParticipantCount = try await revokeShareParticipant(
+        let share = try await revokeShareParticipant(
             for: club,
             userRecordName: participantUserRecordName,
             memberIDs: sanitizedMemberIDs
         )
+        let remainingParticipantCount = Self.acceptedParticipantCount(in: share)
 
-        do {
-            _ = try await privateDB.modifyRecords(saving: [], deleting: recordIDs)
-            Self.logger.info("✂️ Removed \(recordIDs.count) member snapshot(s) from \(club.cloudZoneName, privacy: .public)")
-        } catch {
-            guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
-            Self.logger.info("Member snapshots were already absent from \(club.cloudZoneName, privacy: .public)")
-        }
+        // Query only after revocation, so no further records can be written.
+        let createdRecordIDs = try await Self.memberSnapshotRecordIDs(
+            createdBy: participantUserRecordName,
+            currentUserRecordName: try await currentUserRecordName(in: share, databaseScope: .private),
+            zoneID: zoneID,
+            query: queryFactory(privateDB)
+        )
+        try await deleteMemberSnapshots(Array(Set(recordIDs).union(createdRecordIDs)))
+        Self.logger.info("✂️ Removed member snapshot(s) from \(club.cloudZoneName, privacy: .public)")
         if club.shareParticipantCount != remainingParticipantCount {
             club.shareParticipantCount = remainingParticipantCount
+        }
+    }
+
+    /// Every snapshot record in the zone created by `userRecordName`, whatever
+    /// its record name or payload. Never matches the current (owner) account.
+    /// Only a confirmed absence means "nothing to delete"; any other query or
+    /// per-record failure throws so the removal can be retried.
+    static func memberSnapshotRecordIDs(
+        createdBy userRecordName: String,
+        currentUserRecordName: String?,
+        zoneID: CKRecordZone.ID,
+        query: any MemberSnapshotQuerying,
+        creatorUserRecordName: (CKRecord) -> String? = { $0.creatorUserRecordID?.recordName }
+    ) async throws -> [CKRecord.ID] {
+        func normalize(_ recordName: String) -> String {
+            MemberSnapshotAuthorization.normalizeCurrentUserAlias(
+                recordName,
+                currentUserRecordName: currentUserRecordName
+            )
+        }
+        let target = normalize(userRecordName)
+        guard target != CKCurrentUserDefaultName,
+              target != currentUserRecordName else { return [] }
+
+        var recordIDs: [CKRecord.ID] = []
+        do {
+            var page = try await query.firstPage(recordType: memberSnapshotRecordType, zoneID: zoneID)
+            while true {
+                for recordResult in page.records {
+                    do {
+                        let record = try recordResult.get()
+                        if creatorUserRecordName(record).map(normalize) == target {
+                            recordIDs.append(record.recordID)
+                        }
+                    } catch {
+                        guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+                    }
+                }
+                guard page.hasMore else { break }
+                page = try await query.nextPage()
+            }
+        } catch {
+            guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+        }
+        return recordIDs
+    }
+
+    /// Delete in request-sized batches. Non-atomic so one already-absent record
+    /// cannot block the rest; per-record results do not throw on their own.
+    private func deleteMemberSnapshots(_ recordIDs: [CKRecord.ID]) async throws {
+        for start in stride(from: 0, to: recordIDs.count, by: Self.maxRecordsPerModify) {
+            let batch = Array(recordIDs[start...].prefix(Self.maxRecordsPerModify))
+            do {
+                let result = try await privateDB.modifyRecords(saving: [], deleting: batch, atomically: false)
+                for case .failure(let error) in result.deleteResults.values
+                where !CKZoneAvailability.confirmsRemoval(error) {
+                    throw error
+                }
+            } catch {
+                guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+            }
         }
     }
 
@@ -532,7 +600,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         for club: BookClub,
         userRecordName: String,
         memberIDs: Set<String>
-    ) async throws -> Int {
+    ) async throws -> CKShare {
         let zoneID = try zoneID(for: club)
         let rootID = CKRecord.ID(recordName: Self.rootRecordName, zoneID: zoneID)
         let rootRecord = try await privateDB.record(for: rootID)
@@ -544,7 +612,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             $0.userIdentity.userRecordID?.recordName == userRecordName
         }) else {
             Self.logger.info("Participant was already absent while removing \(memberIDs.count) member ID(s)")
-            return Self.acceptedParticipantCount(in: share)
+            return share
         }
         guard target.role != .owner else {
             Self.logger.warning("⚠️ Refusing to revoke owner participant for club \(club.cloudZoneName, privacy: .public)")
@@ -553,7 +621,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         share.removeParticipant(target)
         _ = try await privateDB.modifyRecords(saving: [share], deleting: [])
         Self.logger.info("🚫 Revoked share access for \(memberIDs.count) member ID(s) in \(club.cloudZoneName, privacy: .public)")
-        return Self.acceptedParticipantCount(in: share)
+        return share
     }
 
     /// Member-side cleanup: remove the local member's `MemberShareSnapshot`
@@ -679,22 +747,26 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         in database: CKDatabase,
         share: CKShare
     ) async throws -> MemberSnapshotBatch {
-        let query = queryFactory(database)
-        let snapshots = try await Self.fetchProvenancedMemberSnapshots(
-            zoneID: zoneID,
-            query: query,
-            decode: decodeMemberSnapshot
-        )
         let currentUserRecordName = try await currentUserRecordName(
             in: share,
             databaseScope: database.databaseScope
         )
-        return MemberSnapshotBatch(
-            ownerUserRecordName: share.owner.userIdentity.userRecordID?.recordName
-                ?? (database.databaseScope == .private ? currentUserRecordName : nil)
-                ?? zoneID.ownerName,
+        let ownerUserRecordName = share.owner.userIdentity.userRecordID?.recordName
+            ?? (database.databaseScope == .private ? currentUserRecordName : nil)
+            ?? zoneID.ownerName
+        let approvedParticipantUserRecordNames = Self.approvedParticipantUserRecordNames(in: share)
+        let snapshots = try await Self.fetchProvenancedMemberSnapshots(
+            zoneID: zoneID,
+            query: queryFactory(database),
+            ownerUserRecordName: ownerUserRecordName,
             currentUserRecordName: currentUserRecordName,
-            approvedParticipantUserRecordNames: Self.approvedParticipantUserRecordNames(in: share),
+            approvedParticipantUserRecordNames: approvedParticipantUserRecordNames,
+            decode: decodeMemberSnapshot
+        )
+        return MemberSnapshotBatch(
+            ownerUserRecordName: ownerUserRecordName,
+            currentUserRecordName: currentUserRecordName,
+            approvedParticipantUserRecordNames: approvedParticipantUserRecordNames,
             snapshots: snapshots
         )
     }
@@ -729,22 +801,40 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         })
     }
 
+    /// Records created by someone who is neither the owner nor an accepted
+    /// participant are inert (authorization ignores them), so they are skipped
+    /// before decoding and a malformed one cannot block sync. A record with no
+    /// creator cannot be shown to be a non-participant's, so it is still
+    /// decoded and fails closed.
     static func fetchProvenancedMemberSnapshots(
         zoneID: CKRecordZone.ID,
         query: any MemberSnapshotQuerying,
+        ownerUserRecordName: String,
+        currentUserRecordName: String?,
+        approvedParticipantUserRecordNames: Set<String>,
+        creatorUserRecordName: (CKRecord) -> String? = { $0.creatorUserRecordID?.recordName },
         decode: (CKRecord) throws -> MemberShareSnapshot
     ) async throws -> [ProvenancedMemberSnapshot] {
+        func normalize(_ recordName: String) -> String {
+            MemberSnapshotAuthorization.normalizeCurrentUserAlias(
+                recordName,
+                currentUserRecordName: currentUserRecordName
+            )
+        }
+        let activeCreators = Set(approvedParticipantUserRecordNames.union([ownerUserRecordName]).map(normalize))
         var snapshots: [ProvenancedMemberSnapshot] = []
         var page = try await query.firstPage(recordType: memberSnapshotRecordType, zoneID: zoneID)
         while true {
             for recordResult in page.records {
                 let record = try recordResult.get()
+                let creator = creatorUserRecordName(record)
+                if let creator, !activeCreators.contains(normalize(creator)) { continue }
                 snapshots.append(
                     ProvenancedMemberSnapshot(
                         snapshot: try decode(record),
                         provenance: MemberSnapshotProvenance(
                             recordName: record.recordID.recordName,
-                            creatorUserRecordName: record.creatorUserRecordID?.recordName,
+                            creatorUserRecordName: creator,
                             lastModifiedUserRecordName: record.lastModifiedUserRecordID?.recordName,
                             modificationDate: record.modificationDate
                         )
