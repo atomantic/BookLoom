@@ -469,12 +469,12 @@ enum SharedClubSync {
                 let clubName = club.name
                 logger.info("Shared zone for \(clubName, privacy: .private) is gone — removing local club")
                 SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
-                PendingPublishStore.remove(zoneName)
                 queuedPublishes.removeValue(forKey: zoneName)
                 let coverURLs = club.submissions?.map(\.coverURL) ?? []
                 let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
                 context.delete(club)
                 if saveOrLog(context, club: club, what: "orphan-club delete") {
+                    PendingPublishStore.remove(zoneName)
                     MeetingReminderScheduler.cancelReminders(matching: reminderMarkers)
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
                 }
