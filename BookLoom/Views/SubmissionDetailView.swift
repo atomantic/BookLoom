@@ -20,6 +20,7 @@ struct SubmissionDetailView: View {
     @State private var showingMetadataSearch: Bool = false
     @State private var showingDeleteConfirmation: Bool = false
     @State private var showingCoverZoom: Bool = false
+    @State private var shelfError: LibraryMutationError?
 
     var body: some View {
         let summary = submission.ratingSummary
@@ -95,7 +96,6 @@ struct SubmissionDetailView: View {
         .bookLoomScreenBackground()
         .navigationTitle(submission.displayTitle)
         .bookLoomNavigationBar()
-        #if os(macOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -106,7 +106,11 @@ struct SubmissionDetailView: View {
                 .disabled(isSavedToPersonalLibrary)
             }
         }
-        #endif
+        .alert("Shelf Change Failed", isPresented: .presence(of: $shelfError)) {
+            Button("OK") { shelfError = nil }
+        } message: {
+            Text(shelfError?.localizedDescription ?? "The book couldn't be saved to your Shelf.")
+        }
         .sheet(isPresented: $showingDiscussionMode) {
             DiscussionModeView(submissionTitle: submission.displayTitle, prompts: prompts)
         }
@@ -183,7 +187,7 @@ struct SubmissionDetailView: View {
     }
 
     private var isSavedToPersonalLibrary: Bool {
-        libraryBooks.contains { $0.matchesSubmission(submission) }
+        libraryBooks.contains { submission.matchesLibraryBook($0) }
     }
 
     private var coverZoomView: some View {
@@ -312,9 +316,10 @@ struct SubmissionDetailView: View {
         let book = LibraryBook.fromSubmission(submission)
         context.insert(book)
         do {
-            try context.save()
+            try LibraryMutationService.savePersonalLibraryChanges(context: context)
         } catch {
-            assertionFailure("Failed to save personal library book: \(error.localizedDescription)")
+            shelfError = error as? LibraryMutationError
+                ?? LibraryMutationError(operation: "save this book to your Shelf", underlying: error)
         }
     }
 
