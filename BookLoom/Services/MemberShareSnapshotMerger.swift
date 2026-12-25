@@ -80,28 +80,13 @@ extension MemberShareSnapshotStore {
             club.adminMemberIDs = nextAdmins
         }
 
-        let validProposers = club.adminMemberIDs.union(
-            club.creatorMemberID.isEmpty ? [] : [club.creatorMemberID]
-        )
-        // Proposal dates are member-supplied. Ignore future ones (rather than
-        // clamping, which would re-date them on every merge) before choosing
-        // the latest, so they can neither win nor mask a valid proposal.
-        let latestProposal = allSnapshots.lazy
-            .compactMap(\.nameProposal)
-            .filter { validProposers.contains($0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
-            .max(by: { $0.updatedAt < $1.updatedAt })
-        if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
-            club.name = latestProposal.name
-            club.nameUpdatedAt = latestProposal.updatedAt
-            if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
-        }
-        club.shareIsActive = true
-
-        // Removed members' snapshots must be filtered before building canonical
-        // sets — otherwise step 5's "delete non-canonical, non-local" pass
-        // would re-import their rows on every merge.
+        // Removed members' snapshots must be filtered before selecting name
+        // proposals or building canonical sets — otherwise a removed account's
+        // sibling device could rename the club or step 5's delete pass would
+        // re-import their rows on every merge.
         let memberKey: (String) -> String = { club.canonicalMemberKey(for: $0) }
-        let preservedPersonKeys = Set(preservingMemberIDs.map(memberKey))
+        let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
+        let preservedPersonKeys = Set(preservingMemberIDs.filter { !$0.isEmpty }.map(memberKey))
         let removedAuthors = club.removedMemberIDs
         let removedPersonKeys = Set(removedAuthors.map(memberKey))
         let activeSnapshots = removedPersonKeys.isEmpty
@@ -110,6 +95,32 @@ extension MemberShareSnapshotStore {
         let activeRemoteSnapshots = removedPersonKeys.isEmpty
             ? remoteSnapshots
             : remoteSnapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
+
+        // Proposal dates are member-supplied. Ignore future ones (rather than
+        // clamping, which would re-date them on every merge) before choosing
+        // the latest, so they can neither win nor mask a valid proposal.
+        let latestProposal = activeSnapshots.lazy
+            .compactMap(\.nameProposal)
+            .filter {
+                !removedPersonKeys.contains(memberKey($0.proposerMemberID))
+                    && club.isAdmin(memberID: $0.proposerMemberID)
+                    && !$0.name.isEmpty
+                    && $0.updatedAt <= now
+            }
+            .max(by: { $0.updatedAt < $1.updatedAt })
+        if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
+            club.name = latestProposal.name
+            club.nameUpdatedAt = latestProposal.updatedAt
+            if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
+        }
+        club.shareIsActive = true
+        let isPreservedAuthor: (String) -> Bool = { recordedMemberID in
+            guard !recordedMemberID.isEmpty else { return false }
+            if isAuthor(localMemberID, of: recordedMemberID) { return true }
+            let key = memberKey(recordedMemberID)
+            guard !removedPersonKeys.contains(key) else { return false }
+            return key == localPersonKey || preservedPersonKeys.contains(key)
+        }
 
         // 2. Index existing local rows by stable ID for upsert.
         //
@@ -278,8 +289,7 @@ extension MemberShareSnapshotStore {
         // 5. Delete local submissions not in canonical, except those authored
         //    locally (might be unpublished new additions).
         for (selectionID, sub) in submissionsByID where canonicalSubmissions[selectionID] == nil {
-            if isAuthor(localMemberID, of: sub.submittedByMemberID) { continue }
-            if preservingMemberIDs.contains(sub.submittedByMemberID) { continue }
+            if isPreservedAuthor(sub.submittedByMemberID) { continue }
             deletedCoverURLs.append(sub.coverURL)
             context.delete(sub)
         }
@@ -305,8 +315,7 @@ extension MemberShareSnapshotStore {
             prompt.submission = parent
         }
         for (promptID, prompt) in promptsByID where canonicalPrompts[promptID] == nil {
-            if isAuthor(localMemberID, of: prompt.createdByMemberID) { continue }
-            if preservingMemberIDs.contains(prompt.createdByMemberID) { continue }
+            if isPreservedAuthor(prompt.createdByMemberID) { continue }
             // Starter prompts (empty createdByMemberID) are auto-generated locally
             // and not synced — leave them in place.
             if prompt.createdByMemberID.isEmpty { continue }
@@ -338,8 +347,7 @@ extension MemberShareSnapshotStore {
             }
         }
         for (pollID, poll) in pollsByID where canonicalPolls[pollID] == nil {
-            if isAuthor(localMemberID, of: poll.createdByMemberID) { continue }
-            if preservingMemberIDs.contains(poll.createdByMemberID) { continue }
+            if isPreservedAuthor(poll.createdByMemberID) { continue }
             context.delete(poll)
         }
 
@@ -377,8 +385,7 @@ extension MemberShareSnapshotStore {
             }
         }
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
-            if isAuthor(localMemberID, of: meeting.hostMemberID) { continue }
-            if preservingMemberIDs.contains(meeting.hostMemberID) { continue }
+            if isPreservedAuthor(meeting.hostMemberID) { continue }
             endedReminderMarkers += MeetingReminderScheduler.cancellationMarkers(for: [meeting])
             context.delete(meeting)
         }
@@ -390,7 +397,7 @@ extension MemberShareSnapshotStore {
             canonical: ratingsByKey,
             submissionsByID: submissionsByID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context
         )
@@ -398,7 +405,7 @@ extension MemberShareSnapshotStore {
             canonical: notesByKey,
             submissionsByID: submissionsByID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context
         )
@@ -408,7 +415,7 @@ extension MemberShareSnapshotStore {
             canonical: votesByKey,
             pollsByID: pollsByID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context
         )
@@ -418,7 +425,7 @@ extension MemberShareSnapshotStore {
             canonical: rsvpsByKey,
             meetingsByID: meetingsByID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context
         )
@@ -442,6 +449,7 @@ extension MemberShareSnapshotStore {
                 canonicalPolls: Array(canonicalPolls.values),
                 canonicalMeetings: Array(canonicalMeetings.values),
                 localMemberID: localMemberID,
+                localMemberIDs: club.relatedMemberIDs(to: localMemberID),
                 sinceCapturedAt: baseline
             )
         } else {
@@ -521,7 +529,7 @@ extension MemberShareSnapshotStore {
         canonicalKey: (Payload) -> String,
         canonicalMemberID: (Payload) -> String,
         localMemberID: String,
-        preservedPersonKeys: Set<String>,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: (String) -> String,
         context: ModelContext,
         update: (Existing, Payload, String) -> Void,
@@ -531,7 +539,7 @@ extension MemberShareSnapshotStore {
         for payload in canonical.values {
             canonicalByParent[canonicalParentKey(payload), default: []].append(payload)
         }
-        let localPersonKey = memberKey(localMemberID)
+        let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
         for parent in parents {
             let canonicalForParent = canonicalByParent[parentKey(parent)] ?? []
             let canonicalByKey = Dictionary(
@@ -549,8 +557,9 @@ extension MemberShareSnapshotStore {
                 }
 
                 guard let payload = canonicalByKey[key] else {
-                    if existingMemberID(keeper) != localMemberID,
-                       !preservedPersonKeys.contains(memberKey(existingMemberID(keeper))) {
+                    let keeperMemberID = existingMemberID(keeper)
+                    if keeperMemberID != localMemberID,
+                       !isPreservedAuthor(keeperMemberID) {
                         context.delete(keeper)
                     }
                     continue
@@ -580,7 +589,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.RatingPayload],
         submissionsByID: [String: BookSubmission],
         localMemberID: String,
-        preservedPersonKeys: Set<String>,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -595,7 +604,7 @@ extension MemberShareSnapshotStore {
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context,
             update: { rating, payload, storedMemberID in
@@ -624,7 +633,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.NotePayload],
         submissionsByID: [String: BookSubmission],
         localMemberID: String,
-        preservedPersonKeys: Set<String>,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -642,7 +651,7 @@ extension MemberShareSnapshotStore {
             canonicalKey: { noteKey(memberKey($0.memberID), $0.createdAt) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context,
             update: { note, payload, storedMemberID in
@@ -670,7 +679,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.VotePayload],
         pollsByID: [String: SelectionPoll],
         localMemberID: String,
-        preservedPersonKeys: Set<String>,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -685,7 +694,7 @@ extension MemberShareSnapshotStore {
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context,
             update: { vote, payload, storedMemberID in
@@ -714,7 +723,7 @@ extension MemberShareSnapshotStore {
         canonical: [String: MemberShareSnapshot.RSVPPayload],
         meetingsByID: [String: ClubMeeting],
         localMemberID: String,
-        preservedPersonKeys: Set<String>,
+        isPreservedAuthor: (String) -> Bool,
         memberKey: @escaping (String) -> String,
         context: ModelContext
     ) {
@@ -729,7 +738,7 @@ extension MemberShareSnapshotStore {
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
-            preservedPersonKeys: preservedPersonKeys,
+            isPreservedAuthor: isPreservedAuthor,
             memberKey: memberKey,
             context: context,
             update: { rsvp, payload, storedMemberID in

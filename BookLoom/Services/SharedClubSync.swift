@@ -835,9 +835,7 @@ enum ClubAdminService {
         localMemberName: String
     ) throws {
         guard club.isOwner else { return }
-        for relatedMemberID in club.relatedMemberIDs(to: memberID) {
-            club.setAdmin(isAdmin, memberID: relatedMemberID)
-        }
+        club.setAdmin(isAdmin, memberID: memberID)
         club.advanceClubMetaUpdatedAt()
         try SharedClubSync.saveAndPublish(
             context: context,
@@ -856,7 +854,7 @@ enum ClubAdminService {
         localMemberID: String,
         localMemberName: String
     ) throws -> Bool {
-        guard club.isAdmin(memberID: localMemberID),
+        guard club.isOwner || club.isAdmin(memberID: localMemberID),
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
         club.name = trimmed

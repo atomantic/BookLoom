@@ -196,9 +196,6 @@ enum MemberSnapshotAuthorization {
             }
         }
         bindings = retainedBindings
-        let authorizedAdmins = ownerAdminMemberIDs
-            .subtracting(departedAdminMemberIDs)
-            .union([creatorMemberID])
 
         // Records left behind by users who are no longer share participants are
         // inert legacy data. Ignoring them lets public-share migration and the
@@ -285,6 +282,25 @@ enum MemberSnapshotAuthorization {
         }
 
         let effectiveRemovedMemberIDs = removedMemberIDs.subtracting(reactivatedMemberIDs)
+        let effectiveRemovedUsers = Set(effectiveRemovedMemberIDs.compactMap { bindings[$0] })
+            .subtracting([ownerUserRecordName])
+        let directAuthorizedAdmins = ownerAdminMemberIDs
+            .subtracting(departedAdminMemberIDs)
+            .filter { memberID in
+                !effectiveRemovedMemberIDs.contains(memberID)
+                    && !(bindings[memberID].map(effectiveRemovedUsers.contains) ?? false)
+            }
+            .union([creatorMemberID])
+        var authorizedAdminUsers = Set(directAuthorizedAdmins.compactMap { bindings[$0] })
+        authorizedAdminUsers.insert(ownerUserRecordName)
+        let authorizedAdmins = directAuthorizedAdmins.union(
+            bindings.compactMap { memberID, userRecordName in
+                guard authorizedAdminUsers.contains(userRecordName),
+                      !effectiveRemovedMemberIDs.contains(memberID),
+                      !effectiveRemovedUsers.contains(userRecordName) else { return nil }
+                return memberID
+            }
+        )
         let eligibleEnvelopes = activeEnvelopes.filter { envelope in
             !effectiveRemovedMemberIDs.contains(envelope.snapshot.authorMemberID)
                 && !staleReinviteRecordNames.contains(envelope.provenance.recordName)
