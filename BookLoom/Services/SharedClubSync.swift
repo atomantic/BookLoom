@@ -597,7 +597,12 @@ enum SharedClubSync {
 
     @discardableResult
     static func waitForPendingPublishes(zoneName: String) async -> Bool {
-        await activePublishes[zoneName]?.value ?? true
+        // Another publish can start before this caller resumes, so look again.
+        var succeeded = true
+        while let publish = activePublishes[zoneName] {
+            succeeded = await publish.value
+        }
+        return succeeded
     }
 
     static func refreshIfNeeded(
