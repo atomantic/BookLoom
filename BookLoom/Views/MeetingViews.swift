@@ -258,11 +258,12 @@ struct ScheduleMeetingView: View {
         meeting.agenda = agenda.trimmed
 
         do {
-            try SharedClubSync.saveAndPublish(
+            try ClubMeetingEditor.saveDetailsEdit(
+                meeting,
+                in: club,
                 context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
             )
         } catch {
             meetingLogger.error("Failed to update meeting: \(error.localizedDescription)")
@@ -409,7 +410,21 @@ struct MeetingDetailView: View {
 
                 Button {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
-                    saveMeetingChanges()
+                    if let club = meeting.bookClub {
+                        do {
+                            try ClubMeetingEditor.saveCompletionToggle(
+                                meeting,
+                                in: club,
+                                context: context,
+                                actorMemberID: memberIdentity.memberID,
+                                actorMemberName: memberIdentity.name
+                            )
+                        } catch {
+                            assertionFailure("Failed to save meeting changes: \(error.localizedDescription)")
+                        }
+                    } else {
+                        saveMeetingChanges()
+                    }
                 } label: {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")
                 }

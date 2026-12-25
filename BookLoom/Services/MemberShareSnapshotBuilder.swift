@@ -118,7 +118,9 @@ enum MemberShareSnapshotStore {
                         statusRaw: poll.statusRaw,
                         isAnonymousResults: poll.isAnonymousResults,
                         candidateIDsRaw: poll.candidateIDsRaw,
-                        winnerSubmissionID: poll.winnerSubmissionID
+                        winnerSubmissionID: poll.winnerSubmissionID,
+                        statusUpdatedAt: poll.statusUpdatedAt,
+                        statusUpdatedByMemberID: poll.statusUpdatedByMemberID
                     )
                 )
             }
@@ -204,6 +206,36 @@ enum MemberShareSnapshotStore {
                     actorMemberID: $0.actorMemberID
                 )
             }
+        let pollOverrides = club.pollOverrideLog
+            .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
+            .map {
+                MemberShareSnapshot.PollOverride(
+                    pollID: $0.pollID,
+                    statusRaw: $0.statusRaw,
+                    winnerSubmissionID: $0.winnerSubmissionID,
+                    updatedAt: $0.updatedAt,
+                    actorMemberID: $0.actorMemberID
+                )
+            }
+        let meetingOverrides = club.meetingOverrideLog
+            .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
+            .map {
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: $0.meetingID,
+                    title: $0.title,
+                    scheduledAt: $0.scheduledAt,
+                    hostName: $0.hostName,
+                    location: $0.location,
+                    meetingURL: $0.meetingURL,
+                    reminderOffsetsRaw: $0.reminderOffsetsRaw,
+                    agenda: $0.agenda,
+                    completedAt: $0.completedAt,
+                    updatedAt: $0.updatedAt,
+                    actorMemberID: $0.actorMemberID,
+                    detailsUpdatedAt: $0.detailsUpdatedAt,
+                    completionUpdatedAt: $0.completionUpdatedAt
+                )
+            }
 
         return MemberShareSnapshot(
             capturedAt: capturedAt,
@@ -219,8 +251,10 @@ enum MemberShareSnapshotStore {
             notes: notePayloads,
             prompts: promptPayloads,
             polls: pollPayloads,
+            pollOverrides: pollOverrides,
             votes: votePayloads,
             meetings: meetingPayloads,
+            meetingOverrides: meetingOverrides,
             rsvps: rsvpPayloads
         )
     }
@@ -260,7 +294,11 @@ enum MemberShareSnapshotStore {
             agenda: meeting.agenda,
             createdAt: meeting.createdAt,
             completedAt: meeting.completedAt,
-            submissionSelectionID: meeting.bookSubmission?.selectionID
+            submissionSelectionID: meeting.bookSubmission?.selectionID,
+            detailsUpdatedAt: meeting.detailsUpdatedAt,
+            detailsUpdatedByMemberID: meeting.detailsUpdatedByMemberID,
+            completionUpdatedAt: meeting.completionUpdatedAt,
+            completionUpdatedByMemberID: meeting.completionUpdatedByMemberID
         )
     }
 

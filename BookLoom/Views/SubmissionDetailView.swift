@@ -260,21 +260,22 @@ struct SubmissionDetailView: View {
 
     private func moveToShelf() {
         guard let club = submission.bookClub else { return }
-        guard goodreadsInbox.moveSubmissionToShelf(submission, context: context) else { return }
         do {
-            try SharedClubSync.saveAndPublish(
+            guard try BookSubmissionDetailsEditor.moveSubmissionToImports(
+                submission,
+                inbox: goodreadsInbox,
+                in: club,
                 context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
-            )
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
+            ) else { return }
+            dismiss()
         } catch {
             Self.logger.error("Failed to save after moving submission to Imports: \(error.localizedDescription)")
             context.rollback()
             saveErrorMessage = "This book couldn't be moved to Imports. Please try again."
             return
         }
-        dismiss()
     }
 
     @discardableResult

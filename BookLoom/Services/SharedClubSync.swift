@@ -674,6 +674,8 @@ enum SharedClubSync {
         StatusOverrideStore.clear(forZone: target.zoneName)
         SubmissionDetailsOverrideStore.clear(forZone: target.zoneName)
         SubmissionDeletionStore.clear(forZone: target.zoneName)
+        PollOverrideStore.clear(forZone: target.zoneName)
+        MeetingOverrideStore.clear(forZone: target.zoneName)
         queuedPublishes.removeValue(forKey: target.zoneName)
     }
 }

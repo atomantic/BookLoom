@@ -127,6 +127,15 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
                     winnerSubmissionID: ""
                 )
             ],
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-piranesi",
+                    updatedAt: Date(timeIntervalSince1970: 2_350),
+                    actorMemberID: "member-alex"
+                )
+            ],
             votes: [
                 MemberShareSnapshot.VotePayload(
                     pollID: "poll-1",
@@ -150,6 +159,21 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
                     createdAt: Date(timeIntervalSince1970: 2_400),
                     completedAt: nil,
                     submissionSelectionID: "sel-piranesi"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Piranesi Final Discussion",
+                    scheduledAt: Date(timeIntervalSince1970: 5_600),
+                    hostName: "Lena",
+                    location: "Cafe",
+                    meetingURL: "https://example.com/updated-call",
+                    reminderOffsetsRaw: "60",
+                    agenda: "Wrap-up discussion.",
+                    completedAt: Date(timeIntervalSince1970: 6_000),
+                    updatedAt: Date(timeIntervalSince1970: 2_500),
+                    actorMemberID: "member-alex"
                 )
             ],
             rsvps: [
@@ -180,6 +204,9 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertEqual(decoded.clubMeta?.memberIdentityBindings?.count, 2)
         XCTAssertEqual(decoded.detailsOverrides?.count, 1)
         XCTAssertEqual(decoded.deletedSubmissions?.first?.submissionSelectionID, "sel-old")
+        XCTAssertEqual(decoded.pollOverrides?.first?.winnerSubmissionID, "sel-piranesi")
+        XCTAssertEqual(decoded.meetingOverrides?.first?.title, "Piranesi Final Discussion")
+        XCTAssertEqual(decoded.meetingOverrides?.first?.completedAt, Date(timeIntervalSince1970: 6_000))
         XCTAssertEqual(decoded.nameProposal?.name, "Sunday Mornings")
         XCTAssertEqual(decoded.votes.first?.rankedSubmissionIDsRaw, "sel-piranesi,sel-other")
         XCTAssertEqual(decoded.rsvps.first?.bringingNote, "Snacks")
@@ -253,6 +280,8 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertNil(decoded.nameProposal, "Missing nameProposal must decode as nil")
         XCTAssertNil(decoded.detailsOverrides, "Missing detailsOverrides must decode as nil")
         XCTAssertNil(decoded.deletedSubmissions, "Missing deletedSubmissions must decode as nil")
+        XCTAssertNil(decoded.pollOverrides, "Missing pollOverrides must decode as nil")
+        XCTAssertNil(decoded.meetingOverrides, "Missing meetingOverrides must decode as nil")
     }
 
     func test_clubMetaDecodesLegacyPayloadWithoutNewerOptionalFields() throws {

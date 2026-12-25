@@ -318,7 +318,17 @@ struct SelectionPollDetailView: View {
         DiscussionPromptLibrary.ensureStarterPrompts(for: winner, context: context)
         poll.status = .closed
         poll.winnerSubmissionID = winner.selectionID
-        savePollChanges()
+        do {
+            try SelectionPollCoordinator.savePollClosure(
+                poll,
+                in: club,
+                context: context,
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
+            )
+        } catch {
+            assertionFailure("Failed to save poll changes: \(error.localizedDescription)")
+        }
     }
 
     @discardableResult

@@ -157,7 +157,9 @@ extension MemberShareSnapshotStore {
         var deletionsByID: [String: [MemberShareSnapshot.SubmissionDeletion]] = [:]
         var canonicalPrompts: [String: MemberShareSnapshot.PromptPayload] = [:]
         var canonicalPolls: [String: MemberShareSnapshot.PollPayload] = [:]
+        var pollOverridesByID: [String: [MemberShareSnapshot.PollOverride]] = [:]
         var canonicalMeetings: [String: MemberShareSnapshot.MeetingPayload] = [:]
+        var meetingOverridesByID: [String: [MemberShareSnapshot.MeetingOverride]] = [:]
         var meetingsBySubmissionID: [String: String] = [:]
         var ratingsByKey: [String: MemberShareSnapshot.RatingPayload] = [:] // "<submissionID>|<person>"
         var notesByKey: [String: MemberShareSnapshot.NotePayload] = [:] // "<submissionID>|<memberID>|<createdAt>"
@@ -183,11 +185,17 @@ extension MemberShareSnapshotStore {
             for poll in snap.polls {
                 canonicalPolls[poll.pollID] = poll
             }
+            for override in snap.pollOverrides ?? [] {
+                pollOverridesByID[override.pollID, default: []].append(override)
+            }
             for meeting in snap.meetings {
                 canonicalMeetings[meeting.meetingID] = meeting
                 if let submissionID = meeting.submissionSelectionID {
                     meetingsBySubmissionID[meeting.meetingID] = submissionID
                 }
+            }
+            for override in snap.meetingOverrides ?? [] {
+                meetingOverridesByID[override.meetingID, default: []].append(override)
             }
             for rating in snap.ratings {
                 let key = "\(rating.submissionSelectionID)|\(memberKey(rating.memberID))"
@@ -311,25 +319,59 @@ extension MemberShareSnapshotStore {
         }
 
         // 7. Upsert polls.
+        let maxOverrideRevisionDate = now.addingTimeInterval(300)
         for (pollID, payload) in canonicalPolls {
             let poll: SelectionPoll
+            let isNewPoll: Bool
             if let existing = pollsByID[pollID] {
                 poll = existing
+                isNewPoll = false
             } else {
                 poll = SelectionPoll()
                 context.insert(poll)
                 club.addSelectionPoll(poll)
                 pollsByID[pollID] = poll
+                isNewPoll = true
             }
+            let existingRevision = isNewPoll ? nil : poll.statusUpdatedAt.flatMap { at -> OverrideRevision? in
+                guard at <= maxOverrideRevisionDate else { return nil }
+                return OverrideRevision(
+                    updatedAt: at,
+                    actorMemberID: poll.statusUpdatedByMemberID ?? poll.createdByMemberID
+                )
+            }
+            let payloadHasFutureRevision = (payload.statusUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
+            let payloadStateIsValid = BookClub.isValidPollState(
+                statusRaw: payload.statusRaw,
+                winnerSubmissionID: payload.winnerSubmissionID,
+                candidateIDsRaw: payload.candidateIDsRaw
+            )
+            // Attribute canonical poll revisions to the canonical creator for
+            // ordering so a creator cannot forge another member's actor ID.
+            let payloadRevision = (!payloadHasFutureRevision && payloadStateIsValid)
+                ? payload.statusUpdatedAt.map { OverrideRevision(updatedAt: $0, actorMemberID: payload.createdByMemberID) }
+                : nil
             poll.pollID = payload.pollID
             poll.createdByMemberID = payload.createdByMemberID
             poll.title = payload.title
             poll.createdAt = payload.createdAt
             poll.closesAt = payload.closesAt
-            poll.statusRaw = payload.statusRaw
             poll.isAnonymousResults = payload.isAnonymousResults
             poll.candidateIDsRaw = payload.candidateIDsRaw
-            poll.winnerSubmissionID = payload.winnerSubmissionID
+            // Preserve accepted versioned state over unversioned legacy payloads
+            // or rejected future-dated/invalid canonical states.
+            if !payloadHasFutureRevision && payloadStateIsValid,
+               existingRevision == nil || (payloadRevision != nil && payloadRevision! >= existingRevision!) {
+                poll.statusRaw = payload.statusRaw
+                poll.winnerSubmissionID = payload.winnerSubmissionID
+                poll.statusUpdatedAt = payloadRevision?.updatedAt
+                poll.statusUpdatedByMemberID = payloadRevision?.actorMemberID
+            } else if isNewPoll {
+                poll.statusRaw = SelectionPollStatus.open.rawValue
+                poll.winnerSubmissionID = ""
+                poll.statusUpdatedAt = nil
+                poll.statusUpdatedByMemberID = nil
+            }
             if poll.bookClub?.persistentModelID != clubID {
                 club.addSelectionPoll(poll)
             }
@@ -337,31 +379,139 @@ extension MemberShareSnapshotStore {
         for (pollID, poll) in pollsByID where canonicalPolls[pollID] == nil {
             if isAuthor(localMemberID, of: poll.createdByMemberID) { continue }
             if preservingMemberIDs.contains(poll.createdByMemberID) { continue }
+            pollsByID.removeValue(forKey: pollID)
             context.delete(poll)
+        }
+        var validRemotePollOverridesByID: [String: [MemberShareSnapshot.PollOverride]] = [:]
+        for (pollID, overrides) in pollOverridesByID {
+            guard let poll = pollsByID[pollID] else { continue }
+            let valid = overrides.filter {
+                $0.updatedAt <= maxOverrideRevisionDate && isValidPollOverride($0, for: poll)
+            }
+            if !valid.isEmpty {
+                validRemotePollOverridesByID[pollID] = valid
+            }
+        }
+        var effectivePollOverridesByID = validRemotePollOverridesByID
+        for entry in club.pollOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
+            guard let poll = pollsByID[entry.pollID] else { continue }
+            let override = MemberShareSnapshot.PollOverride(
+                pollID: entry.pollID,
+                statusRaw: entry.statusRaw,
+                winnerSubmissionID: entry.winnerSubmissionID,
+                updatedAt: entry.updatedAt,
+                actorMemberID: entry.actorMemberID
+            )
+            if override.updatedAt <= maxOverrideRevisionDate && isValidPollOverride(override, for: poll) {
+                effectivePollOverridesByID[entry.pollID, default: []].append(override)
+            }
+        }
+        for (pollID, poll) in pollsByID {
+            let canonicalRevision = poll.statusUpdatedAt.flatMap { at -> OverrideRevision? in
+                guard at <= maxOverrideRevisionDate else { return nil }
+                return OverrideRevision(
+                    updatedAt: at,
+                    actorMemberID: poll.statusUpdatedByMemberID ?? poll.createdByMemberID
+                )
+            }
+            if let latestOverride = effectivePollOverridesByID[pollID]?.max(by: { lhs, rhs in
+                let lhsRev = OverrideRevision(updatedAt: lhs.updatedAt, actorMemberID: lhs.actorMemberID)
+                let rhsRev = OverrideRevision(updatedAt: rhs.updatedAt, actorMemberID: rhs.actorMemberID)
+                if lhsRev != rhsRev { return lhsRev < rhsRev }
+                return "\(lhs.statusRaw)|\(lhs.winnerSubmissionID)" < "\(rhs.statusRaw)|\(rhs.winnerSubmissionID)"
+            }) {
+                let overrideRevision = OverrideRevision(
+                    updatedAt: latestOverride.updatedAt,
+                    actorMemberID: latestOverride.actorMemberID
+                )
+                let shouldApply: Bool = {
+                    guard let canonicalRevision else { return true }
+                    if overrideRevision != canonicalRevision {
+                        return overrideRevision > canonicalRevision
+                    }
+                    return "\(latestOverride.statusRaw)|\(latestOverride.winnerSubmissionID)"
+                        > "\(poll.statusRaw)|\(poll.winnerSubmissionID)"
+                }()
+                if shouldApply {
+                    poll.statusRaw = latestOverride.statusRaw
+                    poll.winnerSubmissionID = latestOverride.winnerSubmissionID
+                    poll.statusUpdatedAt = latestOverride.updatedAt
+                    poll.statusUpdatedByMemberID = latestOverride.actorMemberID
+                }
+            }
         }
 
         // 8. Upsert meetings.
         for (meetingID, payload) in canonicalMeetings {
             let meeting: ClubMeeting
+            let isNewMeeting: Bool
             if let existing = meetingsByID[meetingID] {
                 meeting = existing
+                isNewMeeting = false
             } else {
                 meeting = ClubMeeting()
                 context.insert(meeting)
                 club.addMeeting(meeting)
                 meetingsByID[meetingID] = meeting
+                isNewMeeting = true
             }
+            let existingDetailsRevision = isNewMeeting ? nil : meeting.detailsUpdatedAt.flatMap { at -> OverrideRevision? in
+                guard at <= maxOverrideRevisionDate else { return nil }
+                return OverrideRevision(
+                    updatedAt: at,
+                    actorMemberID: meeting.detailsUpdatedByMemberID ?? meeting.hostMemberID
+                )
+            }
+            let payloadHasFutureDetails = (payload.detailsUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
+            let payloadDetailsRevision = payloadHasFutureDetails
+                ? nil
+                : payload.detailsUpdatedAt.map { OverrideRevision(updatedAt: $0, actorMemberID: payload.hostMemberID) }
+            let existingCompletionRevision = isNewMeeting ? nil : meeting.completionUpdatedAt.flatMap { at -> OverrideRevision? in
+                guard at <= maxOverrideRevisionDate else { return nil }
+                return OverrideRevision(
+                    updatedAt: at,
+                    actorMemberID: meeting.completionUpdatedByMemberID ?? meeting.hostMemberID
+                )
+            }
+            let payloadHasFutureCompletion = (payload.completionUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
+            let payloadCompletionRevision = payloadHasFutureCompletion
+                ? nil
+                : payload.completionUpdatedAt.map { OverrideRevision(updatedAt: $0, actorMemberID: payload.hostMemberID) }
             meeting.meetingID = payload.meetingID
-            meeting.title = payload.title
-            meeting.scheduledAt = payload.scheduledAt
-            meeting.hostName = payload.hostName
             meeting.hostMemberID = payload.hostMemberID
-            meeting.location = payload.location
-            meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
-            meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
-            meeting.agenda = payload.agenda
             meeting.createdAt = payload.createdAt
-            meeting.completedAt = payload.completedAt
+            if !payloadHasFutureDetails,
+               existingDetailsRevision == nil || (payloadDetailsRevision != nil && payloadDetailsRevision! >= existingDetailsRevision!) {
+                meeting.title = payload.title
+                meeting.scheduledAt = payload.scheduledAt
+                meeting.hostName = payload.hostName
+                meeting.location = payload.location
+                meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
+                meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
+                meeting.agenda = payload.agenda
+                meeting.detailsUpdatedAt = payloadDetailsRevision?.updatedAt
+                meeting.detailsUpdatedByMemberID = payloadDetailsRevision?.actorMemberID
+            } else if isNewMeeting {
+                meeting.title = payload.title
+                meeting.scheduledAt = payload.scheduledAt
+                meeting.hostName = payload.hostName
+                meeting.location = payload.location
+                meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
+                meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
+                meeting.agenda = payload.agenda
+                meeting.detailsUpdatedAt = nil
+                meeting.detailsUpdatedByMemberID = nil
+            }
+            if !payloadHasFutureCompletion,
+               existingCompletionRevision == nil || (payloadCompletionRevision != nil && payloadCompletionRevision! >= existingCompletionRevision!) {
+                meeting.completedAt = payload.completedAt
+                meeting.completionUpdatedAt = payloadCompletionRevision?.updatedAt
+                meeting.completionUpdatedByMemberID = payloadCompletionRevision?.actorMemberID
+            } else if isNewMeeting {
+                meeting.completedAt = nil
+                meeting.completionUpdatedAt = nil
+                meeting.completionUpdatedByMemberID = nil
+            }
             meeting.bookSubmission = payload.submissionSelectionID.flatMap { submissionsByID[$0] }
             if meeting.bookClub?.persistentModelID != clubID {
                 club.addMeeting(meeting)
@@ -370,7 +520,101 @@ extension MemberShareSnapshotStore {
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
             if isAuthor(localMemberID, of: meeting.hostMemberID) { continue }
             if preservingMemberIDs.contains(meeting.hostMemberID) { continue }
+            meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
+        }
+        var effectiveMeetingOverridesByID = meetingOverridesByID
+        for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
+            effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: entry.meetingID,
+                    title: entry.title,
+                    scheduledAt: entry.scheduledAt,
+                    hostName: entry.hostName,
+                    location: entry.location,
+                    meetingURL: entry.meetingURL,
+                    reminderOffsetsRaw: entry.reminderOffsetsRaw,
+                    agenda: entry.agenda,
+                    completedAt: entry.completedAt,
+                    updatedAt: entry.updatedAt,
+                    actorMemberID: entry.actorMemberID,
+                    detailsUpdatedAt: entry.detailsUpdatedAt,
+                    completionUpdatedAt: entry.completionUpdatedAt
+                )
+            )
+        }
+        for (meetingID, meeting) in meetingsByID {
+            let overrides = effectiveMeetingOverridesByID[meetingID] ?? []
+
+            let canonicalDetailsRevision = meeting.detailsUpdatedAt.flatMap { at -> OverrideRevision? in
+                guard at <= maxOverrideRevisionDate else { return nil }
+                return OverrideRevision(
+                    updatedAt: at,
+                    actorMemberID: meeting.detailsUpdatedByMemberID ?? meeting.hostMemberID
+                )
+            }
+            if let latestDetails = overrides
+                .compactMap({ override -> (MemberShareSnapshot.MeetingOverride, OverrideRevision)? in
+                    guard let at = override.effectiveDetailsUpdatedAt, at <= maxOverrideRevisionDate else { return nil }
+                    return (override, OverrideRevision(updatedAt: at, actorMemberID: override.actorMemberID))
+                })
+                .max(by: { lhs, rhs in
+                    if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
+                    return Self.meetingDetailsTieBreaker(lhs.0) < Self.meetingDetailsTieBreaker(rhs.0)
+                }) {
+                let shouldApplyDetails: Bool = {
+                    guard let canonicalDetailsRevision else { return true }
+                    if latestDetails.1 != canonicalDetailsRevision {
+                        return latestDetails.1 > canonicalDetailsRevision
+                    }
+                    return Self.meetingDetailsTieBreaker(latestDetails.0) > Self.meetingDetailsTieBreaker(meeting)
+                }()
+                if shouldApplyDetails {
+                    let override = latestDetails.0
+                    meeting.title = override.title
+                    meeting.scheduledAt = override.scheduledAt
+                    meeting.hostName = override.hostName
+                    meeting.location = override.location
+                    meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(override.meetingURL)
+                    meeting.reminderOffsetsRaw = override.reminderOffsetsRaw
+                    meeting.agenda = override.agenda
+                    meeting.detailsUpdatedAt = latestDetails.1.updatedAt
+                    meeting.detailsUpdatedByMemberID = latestDetails.1.actorMemberID
+                }
+            }
+
+            let canonicalCompletionRevision = meeting.completionUpdatedAt.flatMap { at -> OverrideRevision? in
+                guard at <= maxOverrideRevisionDate else { return nil }
+                return OverrideRevision(
+                    updatedAt: at,
+                    actorMemberID: meeting.completionUpdatedByMemberID ?? meeting.hostMemberID
+                )
+            }
+            if let latestCompletion = overrides
+                .compactMap({ override -> (MemberShareSnapshot.MeetingOverride, OverrideRevision)? in
+                    guard let at = override.effectiveCompletionUpdatedAt, at <= maxOverrideRevisionDate else { return nil }
+                    return (override, OverrideRevision(updatedAt: at, actorMemberID: override.actorMemberID))
+                })
+                .max(by: { lhs, rhs in
+                    if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
+                    return (lhs.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                        < (rhs.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                }) {
+                let shouldApplyCompletion: Bool = {
+                    guard let canonicalCompletionRevision else { return true }
+                    if latestCompletion.1 != canonicalCompletionRevision {
+                        return latestCompletion.1 > canonicalCompletionRevision
+                    }
+                    return (latestCompletion.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                        > (meeting.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                }()
+                if shouldApplyCompletion {
+                    meeting.completedAt = latestCompletion.0.completedAt
+                    meeting.completionUpdatedAt = latestCompletion.1.updatedAt
+                    meeting.completionUpdatedByMemberID = latestCompletion.1.actorMemberID
+                }
+            }
+            meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL)
         }
 
         // 9. Reconcile per-submission ratings/notes (own ratings/notes are
@@ -478,6 +722,16 @@ extension MemberShareSnapshotStore {
                 localMemberID: localMemberID,
                 allowPruning: preservingMemberIDs.isEmpty
             )
+            club.pruneConvergedPollOverrides(
+                canonicalPolls: canonicalPolls,
+                remoteOverridesByID: validRemotePollOverridesByID,
+                maxRevisionDate: maxOverrideRevisionDate
+            )
+            club.pruneConvergedMeetingOverrides(
+                canonicalMeetings: canonicalMeetings,
+                remoteOverridesByID: meetingOverridesByID,
+                maxRevisionDate: maxOverrideRevisionDate
+            )
         }
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)
 
@@ -491,6 +745,25 @@ extension MemberShareSnapshotStore {
     private static func clubMetaVersion(_ snapshot: MemberShareSnapshot) -> Date {
         guard let meta = snapshot.clubMeta else { return .distantPast }
         return meta.metadataUpdatedAt ?? snapshot.capturedAt
+    }
+
+    private static func isValidPollOverride(
+        _ override: MemberShareSnapshot.PollOverride,
+        for poll: SelectionPoll
+    ) -> Bool {
+        BookClub.isValidPollState(
+            statusRaw: override.statusRaw,
+            winnerSubmissionID: override.winnerSubmissionID,
+            candidateIDsRaw: poll.candidateIDsRaw
+        )
+    }
+
+    private static func meetingDetailsTieBreaker(_ override: MemberShareSnapshot.MeetingOverride) -> String {
+        "\(override.title)|\(override.scheduledAt.timeIntervalSinceReferenceDate)|\(override.hostName)|\(override.location)|\(ClubMeeting.sanitizedMeetingURLString(override.meetingURL))|\(override.reminderOffsetsRaw)|\(override.agenda)"
+    }
+
+    private static func meetingDetailsTieBreaker(_ meeting: ClubMeeting) -> String {
+        "\(meeting.title)|\(meeting.scheduledAt.timeIntervalSinceReferenceDate)|\(meeting.hostName)|\(meeting.location)|\(ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL))|\(meeting.reminderOffsetsRaw)|\(meeting.agenda)"
     }
 
     /// Reconcile a per-parent collection (ratings on submissions, votes on
