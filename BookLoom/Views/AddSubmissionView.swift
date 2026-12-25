@@ -11,7 +11,6 @@ struct AddSubmissionView: View {
     @Environment(MemberIdentity.self) private var memberIdentity
 
     @Bindable var club: BookClub
-    @Query(sort: \LibraryBook.updatedAt, order: .reverse) private var libraryBooks: [LibraryBook]
 
     var body: some View {
         AddBookComposerView(mode: .club(name: club.name)) { draft, action in
@@ -20,63 +19,14 @@ struct AddSubmissionView: View {
     }
 
     private func save(_ draft: AddBookDraft, action: AddBookComposerAction) throws {
-        let previousCoverURL = existingLibraryBook(for: draft)?.coverURL
-        _ = upsertLibraryBook(from: draft)
-
-        switch action {
-        case .libraryOnly:
-            try context.save()
-        case .clubProposed, .clubCompleted:
-            let status: BookSubmissionStatus = action == .clubCompleted ? .completed : .proposed
-            let submission = draft.makeSubmission(
-                memberID: memberIdentity.memberID,
-                memberName: memberIdentity.name,
-                status: status
-            )
-            club.addSubmission(submission)
-            context.insert(submission)
-            try SharedClubSync.saveAndPublish(
-                context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
-            )
-        }
-
-        if let previousCoverURL {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
-    }
-
-    private func upsertLibraryBook(from draft: AddBookDraft) -> LibraryBook {
-        if let existing = existingLibraryBook(for: draft) {
-            draft.applyLibraryFields(to: existing, preservingExistingTracking: true)
-            return existing
-        }
-
-        let book = draft.makeLibraryBook()
-        context.insert(book)
-        return book
-    }
-
-    private func existingLibraryBook(for draft: AddBookDraft) -> LibraryBook? {
-        if let provider = draft.selectedMetadata?.provider.rawValue.trimmedOrNil,
-           let externalID = draft.selectedMetadata?.externalID.trimmedOrNil,
-           let match = libraryBooks.first(where: { $0.externalProvider == provider && $0.externalID == externalID }) {
-            return match
-        }
-
-        let isbn = draft.selectedMetadata?.primaryISBN.trimmedOrNil ?? draft.isbn.trimmedOrNil
-        if let isbn, let match = libraryBooks.first(where: { $0.isbn == isbn }) {
-            return match
-        }
-
-        let title = draft.title.trimmed.lowercased()
-        let author = draft.author.trimmed.lowercased()
-        guard !title.isEmpty else { return nil }
-        return libraryBooks.first {
-            $0.displayTitle.lowercased() == title && $0.displayAuthor.lowercased() == author
-        }
+        _ = try LibraryMutationService.addBook(
+            from: draft,
+            action: action,
+            activeClub: club,
+            memberID: memberIdentity.memberID,
+            memberName: memberIdentity.name,
+            context: context
+        )
     }
 }
 

@@ -86,10 +86,7 @@ struct AddBookDraft {
         return book
     }
 
-    func applyLibraryFields(to book: LibraryBook, preservingExistingTracking: Bool = false) {
-        let existingRead = preservingExistingTracking && book.didRead
-        let existingListen = preservingExistingTracking && book.didListenToAudiobook
-
+    private func applyLibraryFields(to book: LibraryBook) {
         book.title = title.trimmed
         book.author = author.trimmed
         book.isbn = selectedMetadata?.primaryISBN.trimmedOrNil ?? isbn.trimmed
@@ -106,8 +103,8 @@ struct AddBookDraft {
         book.setOwned(isOwned)
         book.setWishlist(isWishlist)
         book.personalRatingStars = min(max(personalRatingStars, 0), 5)
-        book.didRead = existingRead || personalRatingStars > 0 || didRead || didListen
-        book.didListenToAudiobook = existingListen || didListen
+        book.didRead = personalRatingStars > 0 || didRead || didListen
+        book.didListenToAudiobook = didListen
         book.isOnLoan = isOnLoan && book.countsAsOwned
         if book.isOnLoan {
             book.loanedTo = loanedTo.trimmed
@@ -124,9 +121,7 @@ struct AddBookDraft {
         case .cents(let cents):
             book.purchasePriceCents = cents
         case .invalid:
-            if !preservingExistingTracking {
-                book.purchasePriceCents = nil
-            }
+            book.purchasePriceCents = nil
         }
         book.updatedAt = .now
     }

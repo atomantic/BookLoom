@@ -48,13 +48,30 @@ final class LibraryMutationServiceTests: XCTestCase {
         return draft
     }
 
+    private func makeMatchedDraft(externalID: String, isbn: String? = nil) -> AddBookDraft {
+        var draft = makeDraft()
+        draft.apply(BookMetadataCandidate(
+            provider: .openLibrary,
+            externalID: externalID,
+            title: "Piranesi",
+            authors: ["Susanna Clarke"],
+            publishedYear: 2020,
+            isbn: isbn,
+            coverURL: URL(string: "https://covers.openlibrary.org/b/id/1-L.jpg"),
+            description: "A house.",
+            sourceURL: nil
+        ))
+        return draft
+    }
+
     private func addBook(
         _ action: AddBookComposerAction,
+        draft: AddBookDraft? = nil,
         club: BookClub?,
         context: ModelContext
     ) throws -> LibraryBook {
         try LibraryMutationService.addBook(
-            from: makeDraft(),
+            from: draft ?? makeDraft(),
             action: action,
             activeClub: club,
             memberID: "member-1",
@@ -104,6 +121,91 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(submissions.first?.status, .proposed)
         XCTAssertEqual(submissions.first?.submittedByMemberID, "member-1")
         XCTAssertEqual(submissions.first?.bookClub?.name, "Tuesday")
+    }
+
+    // MARK: - Reusing a Shelf book
+
+    func test_addBookReusesTheShelfBookAcrossShelfAndClubAdds() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let club = BookClub(name: "Tuesday")
+        context.insert(club)
+        let draft = makeMatchedDraft(externalID: "OL1")
+
+        let first = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
+        let fromShelf = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
+        let fromClub = try addBook(.clubProposed, draft: draft, club: club, context: context)
+
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).map(\.libraryID), [first.libraryID])
+        XCTAssertEqual(fromShelf.libraryID, first.libraryID)
+        XCTAssertEqual(fromClub.libraryID, first.libraryID)
+        XCTAssertEqual(try persisted(BookSubmission.self, in: container).count, 1)
+    }
+
+    func test_addBookLeavesTheMatchedBookUnchangedAndSubmitsToTheGivenClub() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let club = BookClub(name: "Tuesday")
+        let otherClub = BookClub(name: "Friday")
+        let owned = LibraryBook(title: "My Piranesi", externalProvider: BookMetadataProvider.openLibrary.rawValue, externalID: "OL1")
+        owned.shelfLocation = "Study"
+        owned.isOnLoan = true
+        owned.loanedTo = "Sam"
+        owned.purchasePriceCents = 2_800
+        owned.privateNotes = "Signed by a friend"
+        context.insert(club)
+        context.insert(otherClub)
+        context.insert(owned)
+        try context.save()
+        let updatedAt = owned.updatedAt
+
+        _ = try addBook(.clubCompleted, draft: makeMatchedDraft(externalID: "OL1"), club: club, context: context)
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        let book = try XCTUnwrap(books.first)
+        XCTAssertEqual(book.title, "My Piranesi")
+        XCTAssertEqual(book.coverURL, "")
+        XCTAssertEqual(book.shelfLocation, "Study")
+        XCTAssertTrue(book.isOnLoan)
+        XCTAssertEqual(book.loanedTo, "Sam")
+        XCTAssertEqual(book.purchasePriceCents, 2_800)
+        XCTAssertEqual(book.privateNotes, "Signed by a friend")
+        XCTAssertEqual(book.updatedAt, updatedAt)
+        let submissions = try persisted(BookSubmission.self, in: container)
+        XCTAssertEqual(submissions.map { $0.bookClub?.name }, ["Tuesday"])
+        XCTAssertEqual(submissions.first?.status, .completed)
+    }
+
+    func test_addBookMatchesISBNIgnoringPunctuation() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let owned = LibraryBook(title: "Piranesi", isbn: "978-1-63557-563-7")
+        context.insert(owned)
+        try context.save()
+        var draft = makeDraft()
+        draft.isbn = " 9781635575637 "
+
+        let book = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
+
+        XCTAssertEqual(book.libraryID, owned.libraryID)
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).count, 1)
+    }
+
+    func test_addBookNeverMatchesOnBlankIdentityOrTitleAndAuthor() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        context.insert(LibraryBook(title: "Piranesi", author: "Susanna Clarke"))
+        context.insert(LibraryBook(title: "Piranesi", author: "Susanna Clarke", isbn: "unknown", externalID: "OL1"))
+        try context.save()
+        var draft = makeDraft()
+        draft.isbn = "n/a"
+
+        _ = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
+        _ = try addBook(.libraryOnly, draft: makeMatchedDraft(externalID: ""), club: nil, context: context)
+        _ = try addBook(.libraryOnly, draft: makeMatchedDraft(externalID: "OL1"), club: nil, context: context)
+
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).count, 5)
     }
 
     func test_savePendingImportPersistsBook() throws {
@@ -194,6 +296,25 @@ final class LibraryMutationServiceTests: XCTestCase {
         }
 
         XCTAssertTrue(try context.fetch(FetchDescriptor<LibraryBook>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+    }
+
+    func test_retryingAFailedClubAddLeavesNothingPending() throws {
+        let container = try makeReadOnlyContainer {
+            $0.insert(BookClub(name: "Tuesday"))
+            $0.insert(LibraryBook(title: "Piranesi", externalProvider: BookMetadataProvider.openLibrary.rawValue, externalID: "OL1"))
+        }
+        let context = ModelContext(container)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+
+        for _ in 1...2 {
+            assertRollsBack("save this book and update the club", context: context) {
+                _ = try addBook(.clubProposed, draft: makeMatchedDraft(externalID: "OL1"), club: club, context: context)
+            }
+        }
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).map(\.title), ["Piranesi"])
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
         XCTAssertTrue((club.submissions ?? []).isEmpty)
     }
