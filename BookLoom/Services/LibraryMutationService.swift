@@ -86,6 +86,12 @@ enum LibraryMutationService {
         let distinctProviders = Set(compatibleMatches.compactMap { $0.externalProvider.trimmedOrNil })
         let distinctExternalIDs = Set(compatibleMatches.compactMap { $0.externalID.trimmedOrNil })
         guard distinctProviders.count <= 1, distinctExternalIDs.count <= 1 else {
+            if externalID == nil {
+                return compatibleMatches.first {
+                    $0.externalID.trimmedOrNil == nil
+                        && ($0.externalProvider.trimmedOrNil == nil || $0.externalProvider.trimmedOrNil == provider)
+                }
+            }
             return nil
         }
         return compatibleMatches.first
@@ -172,6 +178,8 @@ enum LibraryMutationService {
             }
         }
 
+        var pendingStatusOverrides: [(club: BookClub, entry: StatusOverrideEntry)] = []
+
         for club in destinationClubs {
             let matchingSubmissions = (club.submissions ?? []).filter { submission in
                 submission.matchesLibraryBook(candidateBook)
@@ -181,8 +189,22 @@ enum LibraryMutationService {
                 if asRead,
                    !matchingSubmissions.contains(where: { $0.status == .completed }),
                    let target = matchingSubmissions.max(by: { $0.submittedAt < $1.submittedAt }) {
+                    let completedAt = target.completedAt ?? now
                     target.status = .completed
-                    target.completedAt = target.completedAt ?? now
+                    target.completedAt = completedAt
+                    pendingStatusOverrides.append(
+                        (
+                            club: club,
+                            entry: StatusOverrideEntry(
+                                submissionSelectionID: target.selectionID,
+                                statusRaw: BookSubmissionStatus.completed.rawValue,
+                                pickedAt: target.pickedAt,
+                                completedAt: completedAt,
+                                occurredAt: now,
+                                actorMemberID: memberID
+                            )
+                        )
+                    )
                 }
                 continue
             }
@@ -216,7 +238,12 @@ enum LibraryMutationService {
                 clubs: destinationClubs,
                 memberID: memberID,
                 memberName: memberName,
-                context: context
+                context: context,
+                afterCommit: {
+                    for item in pendingStatusOverrides {
+                        item.club.recordStatusOverride(item.entry)
+                    }
+                }
             )
         }
 
@@ -331,12 +358,14 @@ enum LibraryMutationService {
         clubs: [BookClub],
         memberID: String,
         memberName: String,
-        context: ModelContext
+        context: ModelContext,
+        afterCommit: () -> Void = {}
     ) throws {
         for club in clubs {
             CoverDataCleanup.clearPersistedCoverData(in: club)
         }
         try commit(operation, context: context)
+        afterCommit()
         for club in clubs {
             SharedClubSync.publishIfNeeded(
                 club,
