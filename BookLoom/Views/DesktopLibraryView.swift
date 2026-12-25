@@ -84,8 +84,8 @@ struct DesktopLibraryView: View {
                 AddBookComposerView(
                     mode: addBookComposerMode,
                     onCancel: { presentedSidebar = nil }
-                ) { draft, action in
-                    let book = try saveNewBook(draft, action: action)
+                ) { draft, action, choice in
+                    let book = try saveNewBook(draft, action: action, choice: choice)
                     selectedBookID = book.persistentModelID
                 }
             }
@@ -268,14 +268,19 @@ struct DesktopLibraryView: View {
         )
     }
 
-    private func saveNewBook(_ draft: AddBookDraft, action: AddBookComposerAction) throws -> LibraryBook {
+    private func saveNewBook(
+        _ draft: AddBookDraft,
+        action: AddBookComposerAction,
+        choice: AddBookShelfChoice
+    ) throws -> LibraryBook {
         try LibraryMutationService.addBook(
             from: draft,
             action: action,
             activeClub: activeClub,
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
-            context: context
+            context: context,
+            existingChoice: choice
         )
     }
 

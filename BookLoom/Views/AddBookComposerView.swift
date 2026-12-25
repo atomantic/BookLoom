@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 enum AddBookComposerAction: Equatable {
@@ -44,21 +45,22 @@ struct AddBookDraft {
     var author = ""
     var isbn = ""
     var selectedMetadata: BookMetadataCandidate?
-    var didRead = false
-    var didListen = false
-    var isOwned = true
-    var isWishlist = false
-    var format: LibraryBookFormat = .hardcover
-    var condition: LibraryBookCondition = .good
+    var didRead: Bool?
+    var didListen: Bool?
+    var isOwned: Bool?
+    var isWishlist: Bool?
+    var format: LibraryBookFormat?
+    var condition: LibraryBookCondition?
     var shelfLocation = ""
-    var isSigned = false
-    var isOnLoan = false
+    var isSigned: Bool?
+    var isOnLoan: Bool?
     var loanedTo = ""
     var personalRatingStars = 0
     var priceText = ""
     var purchaseSource = ""
 
     var trimmedTitle: String { title.trimmed }
+    var suppliedISBN: String? { selectedMetadata?.primaryISBN.trimmedOrNil ?? isbn.trimmedOrNil }
 
     mutating func apply(_ candidate: BookMetadataCandidate) {
         title = candidate.title
@@ -70,65 +72,53 @@ struct AddBookDraft {
     }
 
     func makeLibraryBook(now: Date = .now) -> LibraryBook {
-        let book = LibraryBook(
-            title: title.trimmed,
-            author: author.trimmed,
-            isbn: selectedMetadata?.primaryISBN.trimmedOrNil ?? isbn.trimmed,
-            bookDescription: selectedMetadata?.description ?? "",
-            publishedYear: selectedMetadata?.publishedYear,
-            coverURL: selectedMetadata?.coverURL?.absoluteString ?? "",
-            externalProvider: selectedMetadata?.provider.rawValue ?? "",
-            externalID: selectedMetadata?.externalID ?? "",
-            sourceURLString: selectedMetadata?.sourceURL?.absoluteString ?? "",
-            addedAt: now
-        )
-        applyLibraryFields(to: book)
+        let book = LibraryBook(addedAt: now)
+        applyEnteredFields(to: book, now: now)
         return book
     }
 
-    func applyLibraryFields(to book: LibraryBook, preservingExistingTracking: Bool = false) {
-        let existingRead = preservingExistingTracking && book.didRead
-        let existingListen = preservingExistingTracking && book.didListenToAudiobook
-
-        book.title = title.trimmed
-        book.author = author.trimmed
-        book.isbn = selectedMetadata?.primaryISBN.trimmedOrNil ?? isbn.trimmed
-        book.bookDescription = selectedMetadata?.description ?? book.bookDescription
-        book.publishedYear = selectedMetadata?.publishedYear ?? book.publishedYear
-        book.coverURL = selectedMetadata?.coverURL?.absoluteString ?? book.coverURL
-        book.externalProvider = selectedMetadata?.provider.rawValue ?? book.externalProvider
-        book.externalID = selectedMetadata?.externalID ?? book.externalID
-        book.sourceURLString = selectedMetadata?.sourceURL?.absoluteString ?? book.sourceURLString
-        book.format = format
-        book.condition = condition
-        book.shelfLocation = shelfLocation.trimmed
-        book.isSigned = isSigned
-        book.setOwned(isOwned)
-        book.setWishlist(isWishlist)
-        book.personalRatingStars = min(max(personalRatingStars, 0), 5)
-        book.didRead = existingRead || personalRatingStars > 0 || didRead || didListen
-        book.didListenToAudiobook = existingListen || didListen
-        book.isOnLoan = isOnLoan && book.countsAsOwned
-        if book.isOnLoan {
-            book.loanedTo = loanedTo.trimmed
-            book.loanedAt = book.loanedAt ?? .now
-        } else {
-            book.loanedTo = ""
-            book.loanedAt = nil
-            book.loanDueDate = nil
+    /// Empty fields leave the existing copy alone. For a new copy, the same
+    /// fields retain the LibraryBook defaults.
+    func applyEnteredFields(to book: LibraryBook, now: Date = .now) {
+        if let title = title.trimmedOrNil { book.title = title }
+        if let author = author.trimmedOrNil { book.author = author }
+        if let suppliedISBN { book.isbn = suppliedISBN }
+        if let description = selectedMetadata?.description?.trimmedOrNil { book.bookDescription = description }
+        if let year = selectedMetadata?.publishedYear { book.publishedYear = year }
+        if let coverURL = selectedMetadata?.coverURL { book.coverURL = coverURL.absoluteString }
+        if let metadata = selectedMetadata, let externalID = metadata.externalID.trimmedOrNil {
+            book.externalProvider = metadata.provider.rawValue
+            book.externalID = externalID
+        } else if let metadata = selectedMetadata, book.externalID.trimmedOrNil == nil {
+            book.externalProvider = metadata.provider.rawValue
         }
-        book.purchaseSource = purchaseSource.trimmed
-        switch CurrencyTextCodec.parse(priceText, currencyCode: book.purchaseCurrencyCode) {
-        case .empty:
-            book.purchasePriceCents = nil
-        case .cents(let cents):
-            book.purchasePriceCents = cents
-        case .invalid:
-            if !preservingExistingTracking {
-                book.purchasePriceCents = nil
+        if let sourceURL = selectedMetadata?.sourceURL { book.sourceURLString = sourceURL.absoluteString }
+
+        if let format { book.format = format }
+        if let condition { book.condition = condition }
+        if let shelfLocation = shelfLocation.trimmedOrNil { book.shelfLocation = shelfLocation }
+        if let isSigned { book.isSigned = isSigned }
+        if let isOwned { book.setOwned(isOwned) }
+        if let isWishlist { book.setWishlist(isWishlist) }
+        if let didRead { book.didRead = didRead }
+        if let didListen { book.setAudiobookListened(didListen) }
+        if personalRatingStars > 0 { book.setPersonalRatingStars(personalRatingStars) }
+        if let isOnLoan {
+            book.isOnLoan = isOnLoan && book.countsAsOwned
+            if book.isOnLoan {
+                if let borrower = loanedTo.trimmedOrNil { book.loanedTo = borrower }
+                book.loanedAt = book.loanedAt ?? now
+            } else {
+                book.loanedTo = ""
+                book.loanedAt = nil
+                book.loanDueDate = nil
             }
         }
-        book.updatedAt = .now
+        if let purchaseSource = purchaseSource.trimmedOrNil { book.purchaseSource = purchaseSource }
+        if case .cents(let cents) = CurrencyTextCodec.parse(priceText, currencyCode: book.purchaseCurrencyCode) {
+            book.purchasePriceCents = cents
+        }
+        book.updatedAt = now
     }
 
     func makeSubmission(
@@ -140,7 +130,7 @@ struct AddBookDraft {
         let submission = BookSubmission(
             title: title.trimmed,
             author: author.trimmed,
-            isbn: selectedMetadata?.primaryISBN.trimmedOrNil ?? isbn.trimmed,
+            isbn: suppliedISBN ?? "",
             bookDescription: selectedMetadata?.description ?? "",
             publishedYear: selectedMetadata?.publishedYear,
             coverURL: selectedMetadata?.coverURL?.absoluteString ?? "",
@@ -160,22 +150,30 @@ struct AddBookDraft {
 
 struct AddBookComposerView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let mode: AddBookComposerMode
     let onCancel: (() -> Void)?
-    let onSubmit: (AddBookDraft, AddBookComposerAction) async throws -> Void
+    let onSubmit: (AddBookDraft, AddBookComposerAction, AddBookShelfChoice) throws -> Void
 
     @State private var draft = AddBookDraft()
-    @State private var isSaving = false
+    @State private var pendingMatch: PendingMatch?
     @State private var saveError: String?
     @State private var showingCopyDetails = false
     @State private var showingPurchaseDetails = false
 
+    private struct PendingMatch {
+        let id: PersistentIdentifier
+        let description: String
+        let draft: AddBookDraft
+        let action: AddBookComposerAction
+    }
+
     init(
         mode: AddBookComposerMode,
         onCancel: (() -> Void)? = nil,
-        onSubmit: @escaping (AddBookDraft, AddBookComposerAction) async throws -> Void
+        onSubmit: @escaping (AddBookDraft, AddBookComposerAction, AddBookShelfChoice) throws -> Void
     ) {
         self.mode = mode
         self.onCancel = onCancel
@@ -199,6 +197,24 @@ struct AddBookComposerView: View {
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 560)
         #endif
+        .alert("Already on Your Shelf", isPresented: .presence(of: $pendingMatch), presenting: pendingMatch) { match in
+            Button("Keep Existing Copy") {
+                save(match.draft, action: match.action, choice: .keep(match.id))
+            }
+            Button("Update Existing Copy") {
+                save(match.draft, action: match.action, choice: .update(match.id))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { match in
+            switch match.action {
+            case .libraryOnly:
+                Text("\(match.description) is already on your Shelf. Update it with the details you entered?")
+            case .clubProposed:
+                Text("\(match.description) is already on your Shelf. Either choice will propose the book to your club.")
+            case .clubCompleted:
+                Text("\(match.description) is already on your Shelf. Either choice will mark the book completed in your club.")
+            }
+        }
         .alert("Couldn't Save Book", isPresented: saveErrorBinding) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -276,7 +292,7 @@ struct AddBookComposerView: View {
             }
             BookLoomCompactDivider()
             propertyButtonGrid
-            if draft.isOnLoan {
+            if draft.isOnLoan == true {
                 BookLoomCompactDivider()
                 BookLoomCompactTextField("Loaned to", text: $draft.loanedTo)
             }
@@ -288,13 +304,15 @@ struct AddBookComposerView: View {
             DisclosureGroup("Copy details", isExpanded: $showingCopyDetails) {
                 VStack(spacing: 12) {
                     Picker("Format", selection: $draft.format) {
+                        Text("Default (Hardcover)").tag(nil as LibraryBookFormat?)
                         ForEach(LibraryBookFormat.allCases) { format in
-                            Text(format.displayName).tag(format)
+                            Text(format.displayName).tag(Optional(format))
                         }
                     }
                     Picker("Condition", selection: $draft.condition) {
+                        Text("Default (Good)").tag(nil as LibraryBookCondition?)
                         ForEach(LibraryBookCondition.allCases) { condition in
-                            Text(condition.displayName).tag(condition)
+                            Text(condition.displayName).tag(Optional(condition))
                         }
                     }
                     BookLoomCompactTextField("Shelf or room", text: $draft.shelfLocation)
@@ -375,7 +393,7 @@ struct AddBookComposerView: View {
                 title: "Read",
                 systemImage: "checkmark.seal.fill",
                 tint: BookLoomStyle.sage,
-                isOn: $draft.didRead
+                isOn: propertyBinding(\.didRead)
             )
             AddBookPropertyButton(
                 title: "Audio",
@@ -387,7 +405,7 @@ struct AddBookComposerView: View {
                 title: "Signed",
                 systemImage: "signature",
                 tint: BookLoomStyle.coral,
-                isOn: $draft.isSigned
+                isOn: propertyBinding(\.isSigned)
             )
             AddBookPropertyButton(
                 title: "Loaned Out",
@@ -415,7 +433,7 @@ struct AddBookComposerView: View {
                     importCard
                     ownershipCard
                     copyCard
-                    if draft.isOnLoan {
+                    if draft.isOnLoan == true {
                         loanCard
                     }
                     purchaseCard
@@ -509,13 +527,15 @@ struct AddBookComposerView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "Copy Details")
             Picker("Format", selection: $draft.format) {
+                Text("Default (Hardcover)").tag(nil as LibraryBookFormat?)
                 ForEach(LibraryBookFormat.allCases) { format in
-                    Text(format.displayName).tag(format)
+                    Text(format.displayName).tag(Optional(format))
                 }
             }
             Picker("Condition", selection: $draft.condition) {
+                Text("Default (Good)").tag(nil as LibraryBookCondition?)
                 ForEach(LibraryBookCondition.allCases) { condition in
-                    Text(condition.displayName).tag(condition)
+                    Text(condition.displayName).tag(Optional(condition))
                 }
             }
             TextField("Shelf or room", text: $draft.shelfLocation)
@@ -547,12 +567,12 @@ struct AddBookComposerView: View {
 
     @ViewBuilder
     private var actionButtons: some View {
-        let disabled = draft.trimmedTitle.isEmpty || isSaving
+        let disabled = draft.trimmedTitle.isEmpty
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 submit(.libraryOnly)
             } label: {
-                Label(isSaving ? "Saving..." : "Save to Library", systemImage: "books.vertical.fill")
+                Label("Save to Library", systemImage: "books.vertical.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(BookLoomProminentButtonStyle())
@@ -562,7 +582,7 @@ struct AddBookComposerView: View {
                 Button {
                     submit(.clubProposed)
                 } label: {
-                    Label(isSaving ? "Saving..." : "Save to Library + Propose to Club", systemImage: "plus.circle.fill")
+                    Label("Save to Library + Propose to Club", systemImage: "plus.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
@@ -571,7 +591,7 @@ struct AddBookComposerView: View {
                 Button {
                     submit(.clubCompleted)
                 } label: {
-                    Label(isSaving ? "Saving..." : "Save to Library + Mark Completed in Club", systemImage: "checkmark.seal.fill")
+                    Label("Save to Library + Mark Completed in Club", systemImage: "checkmark.seal.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.sage))
@@ -596,13 +616,13 @@ struct AddBookComposerView: View {
 
     private var ownedBinding: Binding<Bool> {
         Binding(
-            get: { draft.isOwned },
+            get: { draft.isOwned ?? true },
             set: {
                 draft.isOwned = $0
                 if $0 {
                     draft.isWishlist = false
                 } else {
-                    draft.isOnLoan = false
+                    draft.isOnLoan = nil
                     draft.loanedTo = ""
                 }
             }
@@ -611,12 +631,12 @@ struct AddBookComposerView: View {
 
     private var wishlistBinding: Binding<Bool> {
         Binding(
-            get: { draft.isWishlist },
+            get: { draft.isWishlist ?? false },
             set: {
                 draft.isWishlist = $0
                 if $0 {
                     draft.isOwned = false
-                    draft.isOnLoan = false
+                    draft.isOnLoan = nil
                     draft.loanedTo = ""
                 }
             }
@@ -625,7 +645,7 @@ struct AddBookComposerView: View {
 
     private var audiobookBinding: Binding<Bool> {
         Binding(
-            get: { draft.didListen },
+            get: { draft.didListen ?? false },
             set: {
                 draft.didListen = $0
                 if $0 {
@@ -637,7 +657,7 @@ struct AddBookComposerView: View {
 
     private var loanBinding: Binding<Bool> {
         Binding(
-            get: { draft.isOnLoan && draft.isOwned },
+            get: { draft.isOnLoan == true },
             set: {
                 draft.isOnLoan = $0
                 if $0 {
@@ -662,23 +682,37 @@ struct AddBookComposerView: View {
         )
     }
 
+    private func propertyBinding(_ field: WritableKeyPath<AddBookDraft, Bool?>) -> Binding<Bool> {
+        Binding(
+            get: { draft[keyPath: field] ?? false },
+            set: { draft[keyPath: field] = $0 }
+        )
+    }
+
     private func submit(_ action: AddBookComposerAction) {
-        guard !draft.trimmedTitle.isEmpty, !isSaving else { return }
-        isSaving = true
-        saveError = nil
-        Task {
-            do {
-                try await onSubmit(draft, action)
-                await MainActor.run {
-                    isSaving = false
-                    closeComposer()
-                }
-            } catch {
-                await MainActor.run {
-                    isSaving = false
-                    saveError = error.localizedDescription
-                }
+        guard !draft.trimmedTitle.isEmpty else { return }
+        do {
+            if let book = try LibraryMutationService.existingShelfBook(matching: draft, context: context) {
+                let description = [book.displayTitle, book.author.trimmedOrNil, book.format.displayName]
+                    .compactMap { $0 }
+                    .joined(separator: " · ")
+                pendingMatch = PendingMatch(
+                    id: book.persistentModelID, description: description, draft: draft, action: action
+                )
+            } else {
+                save(draft, action: action, choice: .addNew)
             }
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+
+    private func save(_ draft: AddBookDraft, action: AddBookComposerAction, choice: AddBookShelfChoice) {
+        do {
+            try onSubmit(draft, action, choice)
+            closeComposer()
+        } catch {
+            saveError = error.localizedDescription
         }
     }
 
