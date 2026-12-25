@@ -70,7 +70,7 @@ enum LibraryMutationService {
 
         guard !sourceURLString.isEmpty else { return nil }
         let urlMatches = try books(#Predicate { $0.sourceURLString == sourceURLString }, context: context)
-        return urlMatches.first { book in
+        let compatibleMatches = urlMatches.filter { book in
             if let provider,
                let existingProvider = book.externalProvider.trimmedOrNil,
                existingProvider != provider {
@@ -83,6 +83,11 @@ enum LibraryMutationService {
             }
             return true
         }
+        let distinctExternalIDs = Set(compatibleMatches.compactMap { $0.externalID.trimmedOrNil })
+        guard distinctExternalIDs.count <= 1 else {
+            return nil
+        }
+        return compatibleMatches.first
     }
 
     private static func books(
