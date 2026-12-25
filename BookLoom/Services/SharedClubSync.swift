@@ -445,8 +445,11 @@ enum SharedClubSync {
                 logger.info("Shared zone for \(clubName, privacy: .private) is gone — removing local club")
                 SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
                 queuedPublishes.removeValue(forKey: zoneName)
+                let coverURLs = club.submissions?.map(\.coverURL) ?? []
                 context.delete(club)
-                saveOrLog(context, club: club, what: "orphan-club delete")
+                if saveOrLog(context, club: club, what: "orphan-club delete") {
+                    BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
+                }
                 return false
             } else {
                 let description = CloudKitErrorDescriber.describe(error)
@@ -744,8 +747,10 @@ enum ClubAdminService {
         let zoneName = club.cloudZoneName
         let isActive = zoneName == activeClubStore.activeClubZoneName
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
+        let coverURLs = club.submissions?.map(\.coverURL) ?? []
         context.delete(club)
         try context.save()
+        BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
         if isActive {
             activeClubStore.clearActiveClub()
         }

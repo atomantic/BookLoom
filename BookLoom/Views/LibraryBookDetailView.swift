@@ -226,24 +226,33 @@ struct LibraryBookDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        let previousCoverURL = book.coverURL
         book.applyMetadata(candidate)
-        saveChanges()
+        if saveChanges() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
+        let previousCoverURL = book.coverURL
         book.coverURL = newCoverURL
-        saveChanges()
+        if saveChanges() {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
     }
 
-    private func saveChanges() {
+    @discardableResult
+    private func saveChanges() -> Bool {
         editor.applyPrice(from: priceText)
         book.updatedAt = .now
         do {
             try LibraryMutationService.savePersonalLibraryChanges(context: context)
+            return true
         } catch {
             mutationError = error as? LibraryMutationError
                 ?? LibraryMutationError(operation: "save this book", underlying: error)
             priceText = LibraryBookEditor.priceText(for: book)
+            return false
         }
     }
 

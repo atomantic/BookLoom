@@ -37,6 +37,8 @@ final class GoodreadsImportInbox {
     private var failedThisSession: Set<URL> = []
     private var prefetchTask: Task<Void, Never>?
     private let defaults: UserDefaults?
+    /// Lets removing an entry also remove a manual cover only it referenced.
+    @ObservationIgnored var modelContext: ModelContext?
 
     init(defaults: UserDefaults? = SharedImportInbox.defaults) {
         self.defaults = defaults
@@ -123,17 +125,28 @@ final class GoodreadsImportInbox {
 
     func dismiss(saved: Bool) {
         if saved, let url = presentedItem?.url {
-            SharedImportInbox.remove(url, defaults: defaults)
-            forget(url)
+            discard(url)
         }
         presentedItem = nil
         refresh()
     }
 
     func remove(_ url: URL) {
+        discard(url)
+        refresh()
+    }
+
+    private func discard(_ url: URL) {
+        let coverURL = pending.first { $0.url == url }?.coverURLString
         SharedImportInbox.remove(url, defaults: defaults)
         forget(url)
-        refresh()
+        if let coverURL, let modelContext {
+            BookCoverCache.pruneUnreferencedManualCovers(
+                previously: [coverURL],
+                in: modelContext,
+                importDefaults: defaults
+            )
+        }
     }
 
     /// Idempotent: callers can fire this on every foreground without worrying

@@ -93,10 +93,13 @@ final class ClubActionCoordinator {
     // MARK: - Deletion
 
     func delete(_ items: [BookSubmission], at offsets: IndexSet, in club: BookClub) {
+        let coverURLs = offsets.map { items[$0].coverURL }
         for index in offsets {
             delete(items[index], in: club, shouldSave: false)
         }
-        saveClubChanges(club)
+        if saveClubChanges(club) {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
+        }
     }
 
     func delete(_ submission: BookSubmission, in club: BookClub, shouldSave: Bool = true) {
@@ -105,9 +108,10 @@ final class ClubActionCoordinator {
             in: club,
             actorMemberID: localMemberID
         )
+        let coverURL = submission.coverURL
         context.delete(submission)
-        if shouldSave {
-            saveClubChanges(club)
+        if shouldSave, saveClubChanges(club) {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
         }
     }
 
