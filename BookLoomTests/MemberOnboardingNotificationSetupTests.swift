@@ -51,10 +51,11 @@ final class MemberOnboardingNotificationSetupTests: XCTestCase {
         )
 
         XCTAssertEqual(authorizationRequests, 0)
-        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.proposalKey), false)
-        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.selectionKey), true)
-        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.discussionKey), false)
-        XCTAssertEqual(defaults.bool(forKey: BookLoomNotificationPreferences.wrapKey), true)
+        // Compare raw stored values: bool(forKey:) reads a deleted key the same as a saved false.
+        XCTAssertEqual(defaults.object(forKey: BookLoomNotificationPreferences.proposalKey) as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: BookLoomNotificationPreferences.selectionKey) as? Bool, true)
+        XCTAssertEqual(defaults.object(forKey: BookLoomNotificationPreferences.discussionKey) as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: BookLoomNotificationPreferences.wrapKey) as? Bool, true)
     }
 
     func test_freshOnboardingEnabledAndGrantedWritesAllKeysOn() async {
