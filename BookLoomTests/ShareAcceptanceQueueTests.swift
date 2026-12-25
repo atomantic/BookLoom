@@ -417,18 +417,22 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         )
         let info = joinedInfo(zoneName: club.cloudZoneName, snapshots: [], participantCount: 3)
 
+        var reacceptStarted = false
         let reaccept = Task { @MainActor in
-            try await ShareAcceptance.importAcceptedShare(
+            reacceptStarted = true
+            return try await ShareAcceptance.importAcceptedShare(
                 info,
                 context: context,
                 localMemberID: "member-eve",
                 localMemberName: "Eve"
             )
         }
-        for _ in 0..<200 where service.release == nil {
+        for _ in 0..<200 where service.release == nil || !reacceptStarted {
             try await Task.sleep(for: .milliseconds(5))
         }
-        try await Task.sleep(for: .milliseconds(20))
+        // Everything here shares the main actor, so a started re-accept has
+        // already run up to its first suspension.
+        XCTAssertTrue(reacceptStarted)
         XCTAssertEqual(club.shareParticipantCount, 2, "Re-accept must not mutate during a publish")
 
         let release = try XCTUnwrap(service.release)
