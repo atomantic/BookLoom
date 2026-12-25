@@ -161,6 +161,82 @@ final class ClubAdminServiceTests: XCTestCase {
         XCTAssertFalse(club.isAdmin(memberID: "member-attacker"))
     }
 
+    // MARK: - monotonic metadata clock
+
+    func test_setAdminFalse_isNotRolledBackByOtherOwnerDeviceWithFutureClock() throws {
+        let context = try makeContext()
+        let (club, otherDevice) = try makeClubSyncedWithFutureOwnerDevice(context: context)
+
+        try ClubAdminService.setAdmin(
+            false,
+            memberID: "member-sam",
+            in: club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve"
+        )
+        try mergeOwnerDevices(club, otherDevice: otherDevice, context: context)
+
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam"))
+    }
+
+    func test_removeMember_isNotRolledBackByOtherOwnerDeviceWithFutureClock() async throws {
+        let context = try makeContext()
+        let (club, otherDevice) = try makeClubSyncedWithFutureOwnerDevice(context: context)
+
+        try await ClubAdminService.removeMember(
+            "member-sam",
+            from: club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve"
+        )
+        try mergeOwnerDevices(club, otherDevice: otherDevice, context: context)
+
+        XCTAssertTrue(club.removedMemberIDs.contains("member-sam"))
+        XCTAssertFalse(club.isAdmin(memberID: "member-sam"))
+    }
+
+    /// A club with admin Sam whose metadata clock already matches a snapshot
+    /// from a second owner device running ahead of this one.
+    private func makeClubSyncedWithFutureOwnerDevice(
+        context: ModelContext
+    ) throws -> (BookClub, MemberShareSnapshot) {
+        let club = makeOwnedActiveClub(creator: "member-eve")
+        club.setAdmin(true, memberID: "member-sam")
+        club.clubMetaUpdatedAt = Date.now.addingTimeInterval(86_400)
+        context.insert(club)
+        try context.save()
+        let snapshot = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-eve-mac",
+            authorName: "Eve",
+            includeClubMeta: true
+        )
+        return (club, snapshot)
+    }
+
+    private func mergeOwnerDevices(
+        _ club: BookClub,
+        otherDevice: MemberShareSnapshot,
+        context: ModelContext
+    ) throws {
+        let local = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-eve",
+            authorName: "Eve",
+            includeClubMeta: true
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [otherDevice, local],
+            into: club,
+            context: context,
+            localMemberID: "member-eve"
+        )
+    }
+
     // MARK: - removeMember
 
     func test_removeMember_marksMemberRemovedAndStripsAdmin() async throws {

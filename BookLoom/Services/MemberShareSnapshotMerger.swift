@@ -12,6 +12,7 @@ extension MemberShareSnapshotStore {
         into club: BookClub,
         context: ModelContext,
         localMemberID: String,
+        now: Date = .now,
         reactivatedMemberIDs: Set<String> = [],
         preservingMemberIDs: Set<String> = [],
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
@@ -65,16 +66,17 @@ extension MemberShareSnapshotStore {
         let validProposers = club.adminMemberIDs.union(
             club.creatorMemberID.isEmpty ? [] : [club.creatorMemberID]
         )
+        // Proposal dates are member-supplied. Ignore future ones (rather than
+        // clamping, which would re-date them on every merge) before choosing
+        // the latest, so they can neither win nor mask a valid proposal.
         let latestProposal = snapshots.lazy
             .compactMap(\.nameProposal)
-            .filter { validProposers.contains($0.proposerMemberID) && !$0.name.isEmpty }
+            .filter { validProposers.contains($0.proposerMemberID) && !$0.name.isEmpty && $0.updatedAt <= now }
             .max(by: { $0.updatedAt < $1.updatedAt })
         if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
             club.name = latestProposal.name
             club.nameUpdatedAt = latestProposal.updatedAt
-            if club.isOwner, club.clubMetaUpdatedAt < latestProposal.updatedAt {
-                club.clubMetaUpdatedAt = latestProposal.updatedAt
-            }
+            if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
         }
         club.shareIsActive = true
 
