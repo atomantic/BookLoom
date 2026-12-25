@@ -496,6 +496,112 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertTrue((publishedMeta.adminMemberIDs ?? []).isEmpty)
     }
 
+    func test_refreshIfNeeded_preservesUnconvergedOverridesFromLocalSnapshot() async throws {
+        let context = try makeContext()
+        let club = makeActiveSharedClub(name: "Sunday Pages")
+        club.ownerUserRecordName = "cloud-owner"
+        club.creatorMemberID = "member-owner"
+        club.memberIdentityBindings = [
+            "member-owner": "cloud-owner",
+            "member-bob": "cloud-bob"
+        ]
+        context.insert(club)
+        defer {
+            StatusOverrideStore.clear(forZone: club.cloudZoneName)
+            SubmissionDetailsOverrideStore.clear(forZone: club.cloudZoneName)
+            SubmissionDeletionStore.clear(forZone: club.cloudZoneName)
+        }
+
+        let completedAt = Date(timeIntervalSince1970: 4_000)
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-owner-book",
+                statusRaw: BookSubmissionStatus.completed.rawValue,
+                pickedAt: nil,
+                completedAt: completedAt,
+                occurredAt: completedAt,
+                actorMemberID: "member-bob"
+            )
+        )
+        try context.save()
+
+        let remoteOwner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: .init(
+                name: "Sunday Pages",
+                createdAt: club.createdAt,
+                cloudZoneName: club.cloudZoneName,
+                shareParticipantCount: 2,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: [],
+                removedMemberIDs: [],
+                memberIdentityBindings: [
+                    .init(memberID: "member-owner", cloudKitUserRecordName: "cloud-owner"),
+                    .init(memberID: "member-bob", cloudKitUserRecordName: "cloud-bob")
+                ],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 3_000),
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 3_000)
+            ),
+            submissions: [
+                .init(
+                    selectionID: "sel-owner-book",
+                    title: "Piranesi",
+                    author: "Susanna Clarke",
+                    isbn: "",
+                    submittedBy: "Owner",
+                    submittedByMemberID: "member-owner",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "",
+                    publishedYear: 2020,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ]
+        )
+        let remoteBob = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_500),
+            authorMemberID: "member-bob",
+            authorName: "Bob"
+        )
+        let service = CapturingAuthorizedBatchSnapshotService(
+            batch: MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner", "cloud-bob"],
+                snapshots: [
+                    envelope(remoteOwner, creator: "cloud-owner"),
+                    envelope(remoteBob, creator: "cloud-bob")
+                ]
+            )
+        )
+
+        await SharedClubSync.refreshIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-bob",
+            localMemberName: "Bob",
+            service: service,
+            isEnabled: true
+        )
+
+        let submission = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-owner-book" }
+        )
+        XCTAssertEqual(submission.status, .completed)
+        XCTAssertEqual(submission.completedAt, completedAt)
+        XCTAssertEqual(
+            club.statusOverrideLog.count,
+            1,
+            "refreshIfNeeded must pass localSnapshot separately so offline overrides are never pruned"
+        )
+    }
+
     // MARK: - saveAndPublish synchronous half
 
     /// `saveAndPublish` clears persisted cover bytes and persists before it
