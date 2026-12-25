@@ -1,7 +1,10 @@
+import OSLog
 import SwiftUI
 import SwiftData
 
 struct SubmissionDetailView: View {
+    private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "SubmissionDetailView")
+
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(MemberIdentity.self) private var memberIdentity
@@ -21,8 +24,8 @@ struct SubmissionDetailView: View {
     @State private var showingDeleteConfirmation: Bool = false
     @State private var showingCoverZoom: Bool = false
     @State private var showingKeepInLibraryConfirmation: Bool = false
-    @State private var mutationError: LibraryMutationError?
-    @State private var mutationErrorTitle: String = ""
+    @State private var saveErrorTitle: String = ""
+    @State private var saveErrorMessage: String?
     @State private var isRemoved: Bool = false
 
     var body: some View {
@@ -120,10 +123,14 @@ struct SubmissionDetailView: View {
                 .disabled(shelfCopy?.didRead == true)
             }
         }
-        .alert(mutationErrorTitle, isPresented: .presence(of: $mutationError)) {
-            Button("OK") { mutationError = nil }
-        } message: {
-            Text(mutationError?.localizedDescription ?? "The change couldn't be saved.")
+        .alert(
+            saveErrorTitle,
+            isPresented: .presence(of: $saveErrorMessage),
+            presenting: saveErrorMessage
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
         }
         .keepOnShelfDialog(isPresented: $showingKeepInLibraryConfirmation, onSave: saveToPersonalLibrary)
         .sheet(isPresented: $showingDiscussionMode) {
@@ -296,8 +303,8 @@ struct SubmissionDetailView: View {
         let coordinator = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
         let succeeded = action(coordinator)
         if let error = coordinator.mutationError {
-            mutationErrorTitle = failureTitle
-            mutationError = error
+            saveErrorTitle = failureTitle
+            saveErrorMessage = error.localizedDescription
         }
         return succeeded
     }
@@ -313,12 +320,13 @@ struct SubmissionDetailView: View {
         submission.title = submission.title.trimmed
         submission.author = submission.author.trimmed
         submission.isbn = submission.isbn.trimmed
+        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
         BookSubmissionDetailsEditor.recordDetailsOverride(
             submission,
             in: club,
             actorMemberID: memberIdentity.memberID
         )
-        return saveSubmissionChanges()
+        return saveSubmissionChanges(orRestore: overrideLogs)
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
@@ -333,12 +341,13 @@ struct SubmissionDetailView: View {
         guard let club = submission.bookClub else { return }
         let previousCoverURL = submission.coverURL
         submission.coverURL = newCoverURL
+        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
         BookSubmissionDetailsEditor.recordDetailsOverride(
             submission,
             in: club,
             actorMemberID: memberIdentity.memberID
         )
-        if saveSubmissionChanges() {
+        if saveSubmissionChanges(orRestore: overrideLogs) {
             BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
         }
     }
@@ -368,17 +377,22 @@ struct SubmissionDetailView: View {
         let note = BookNote(memberID: memberIdentity.memberID, memberName: memberIdentity.name, text: trimmed)
         note.submission = submission
         context.insert(note)
-        draftNote = ""
-        saveSubmissionChanges()
+        if saveSubmissionChanges() {
+            draftNote = ""
+        }
     }
 
     @discardableResult
-    private func saveSubmissionChanges() -> Bool {
+    private func saveSubmissionChanges(orRestore overrideLogs: OverrideLogCheckpoint? = nil) -> Bool {
         do {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
             return true
         } catch {
-            assertionFailure("Failed to save submission changes: \(error.localizedDescription)")
+            Self.logger.error("Failed to save submission changes: \(error.localizedDescription)")
+            context.rollbackFailedSave()
+            overrideLogs?.restore()
+            saveErrorTitle = "Couldn't Save Changes"
+            saveErrorMessage = "Your changes weren't saved. Please try again."
             return false
         }
     }

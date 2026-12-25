@@ -29,7 +29,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 zoneID: .default,
                 query: query,
                 ownerUserRecordName: "cloud-owner",
-                currentUserRecordName: nil,
+                currentUserRecordName: "cloud-me",
                 approvedParticipantUserRecordNames: [],
                 decode: { record in
                     decodedRecordNames.append(record.recordID.recordName)
@@ -59,7 +59,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 zoneID: .default,
                 query: query,
                 ownerUserRecordName: "cloud-owner",
-                currentUserRecordName: nil,
+                currentUserRecordName: "cloud-me",
                 approvedParticipantUserRecordNames: [],
                 decode: { _ in MemberShareSnapshot(authorMemberID: "member", authorName: "Reader") }
             )
@@ -82,7 +82,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
                 zoneID: .default,
                 query: query,
                 ownerUserRecordName: "cloud-owner",
-                currentUserRecordName: nil,
+                currentUserRecordName: "cloud-me",
                 approvedParticipantUserRecordNames: [],
                 decode: { record in
                     decodedCount += 1

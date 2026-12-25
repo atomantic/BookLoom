@@ -336,10 +336,10 @@ enum ShareAcceptance {
             joined.shareAwaitingInitialSync = false
             try MemberShareSnapshotStore.merge(
                 snapshots: authorization.snapshots,
+                localSnapshot: localSnapshot,
                 into: joined,
                 context: context,
                 localMemberID: localMemberID,
-                localSnapshot: localSnapshot,
                 preservingMemberIDs: authorization.missingMemberIDs
             )
             try context.save()

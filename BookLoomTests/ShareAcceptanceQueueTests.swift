@@ -299,7 +299,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertNil(existing.ownerUserRecordName)
     }
 
-    func testReacceptingExistingClubKeepsUnpublishedChangesUntilRemoteEchoesThem() async throws {
+    func testReacceptingExistingClubKeepsPendingChangesThroughItsOwnEcho() async throws {
         let context = try makeContext()
         let (club, edited) = try makeJoinedClub(in: context)
         defer { clearPendingChanges(forZone: club.cloudZoneName) }
@@ -370,9 +370,9 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
         submissions = try context.fetch(FetchDescriptor<BookSubmission>())
         XCTAssertEqual(submissions.map(\.selectionID), ["edited"])
-        XCTAssertTrue(club.statusOverrideLog.isEmpty)
-        XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
-        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+        XCTAssertEqual(club.statusOverrideLog.count, 1, "Only the submitter's own snapshot can settle these")
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
     }
 
     func testExcludedRemovedMemberSnapshotDoesNotAcknowledgePendingDeletion() throws {

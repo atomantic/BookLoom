@@ -526,12 +526,18 @@ enum SharedClubSync {
                 // per-device IDs belonging to one CloudKit participant.
                 club.memberIdentityBindings = authorization.bindings
             }
+            // Keep the authenticated remote snapshot for the local author in
+            // `remoteSnapshots`, and pass `localSnapshot` separately as the
+            // unpublished local overlay. `merge` applies `localSnapshot` last
+            // so local content wins upserts while a newer remote owner metadata
+            // clock still reconciles canonical admin/removal/name state first,
+            // and evaluates override convergence strictly against remote state.
             try MemberShareSnapshotStore.merge(
                 snapshots: authorization.snapshots,
+                localSnapshot: localSnapshot,
                 into: club,
                 context: context,
                 localMemberID: localMemberID,
-                localSnapshot: localSnapshot,
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
                 retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
                 preservingMemberIDs: authorization.missingMemberIDs

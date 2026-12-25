@@ -16,7 +16,6 @@ struct GoodreadsImportSheet: View {
 
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
-    @Query(sort: \LibraryBook.updatedAt, order: .reverse) private var libraryBooks: [LibraryBook]
 
     @State private var candidate: BookMetadataCandidate?
     @State private var fetchError: String?
@@ -172,7 +171,7 @@ struct GoodreadsImportSheet: View {
     private var actionButtons: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                Task { await save(asRead: false) }
+                save(asRead: false)
             } label: {
                 Label(isSaving ? "Saving…" : primaryActionTitle, systemImage: primaryActionSystemImage)
                     .symbolRenderingMode(.monochrome)
@@ -184,7 +183,7 @@ struct GoodreadsImportSheet: View {
 
             if !selectedClubs.isEmpty {
                 Button {
-                    Task { await save(asRead: true) }
+                    save(asRead: true)
                 } label: {
                     Label(isSaving ? "Saving…" : "Add as Completed", systemImage: "checkmark.seal.fill")
                         .symbolRenderingMode(.monochrome)
@@ -238,54 +237,24 @@ struct GoodreadsImportSheet: View {
         }
     }
 
-    private func save(asRead: Bool) async {
+    private func save(asRead: Bool) {
         guard let candidate else { return }
         isSaving = true
         saveError = nil
         defer { isSaving = false }
 
-        let now = Date.now
-
-        if saveToShelf {
-            saveCandidateToShelf(candidate, didRead: asRead, now: now)
-        }
-
         let destinationClubs = selectedClubs
-        for club in destinationClubs {
-            let submission = BookSubmission(
-                title: candidate.title,
-                author: candidate.authorLine,
-                isbn: candidate.primaryISBN,
-                bookDescription: candidate.description ?? "",
-                publishedYear: candidate.publishedYear,
-                coverURL: candidate.coverURL?.absoluteString ?? "",
-                externalProvider: candidate.provider.rawValue,
-                externalID: candidate.externalID,
-                submittedBy: memberIdentity.name,
-                submittedByMemberID: memberIdentity.memberID,
-                submittedAt: now,
-                status: asRead ? .completed : .proposed
-            )
-            if asRead {
-                submission.completedAt = now
-            }
-            club.addSubmission(submission)
-            context.insert(submission)
-        }
-
         do {
-            if destinationClubs.isEmpty {
-                try context.save()
-            } else {
-                for club in destinationClubs {
-                    try SharedClubSync.saveAndPublish(
-                        context: context,
-                        club: club,
-                        localMemberID: memberIdentity.memberID,
-                        localMemberName: memberIdentity.name
-                    )
-                }
-            }
+            try LibraryMutationService.saveGoodreadsImport(
+                pendingItem: pendingItem,
+                candidate: candidate,
+                saveToShelf: saveToShelf,
+                destinationClubs: destinationClubs,
+                asRead: asRead,
+                memberID: memberIdentity.memberID,
+                memberName: memberIdentity.name,
+                context: context
+            )
             onDismiss(GoodreadsImportCompletion(didSave: true, primaryClub: destinationClubs.first))
         } catch {
             saveError = error.localizedDescription
@@ -312,31 +281,6 @@ struct GoodreadsImportSheet: View {
                 }
             }
         )
-    }
-
-    private func saveCandidateToShelf(_ candidate: BookMetadataCandidate, didRead: Bool, now: Date) {
-        if let existing = libraryBooks.first(where: {
-            $0.externalProvider == candidate.provider.rawValue && $0.externalID == candidate.externalID
-        }) {
-            existing.didRead = existing.didRead || didRead
-            existing.updatedAt = now
-            return
-        }
-
-        let book = LibraryBook(
-            title: candidate.title,
-            author: candidate.authorLine,
-            isbn: candidate.primaryISBN,
-            bookDescription: candidate.description ?? "",
-            publishedYear: candidate.publishedYear,
-            coverURL: candidate.coverURL?.absoluteString ?? "",
-            externalProvider: candidate.provider.rawValue,
-            externalID: candidate.externalID,
-            sourceURLString: pendingItem.url.absoluteString,
-            addedAt: now
-        )
-        book.didRead = didRead
-        context.insert(book)
     }
 }
 

@@ -2175,6 +2175,1350 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(club.knownMemberRoster["member-sam"], "Sam")
     }
 
+    // MARK: - Collaborative override convergence
+
+    func test_deletionOverrideSurvivesRepeatedPublishRefreshUntilSubmitterConverges() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-DeletionConvergence", in: context)
+        let aliceContext = try makeContext()
+        let aliceClub = BookClub(name: "Sunday Pages")
+        aliceClub.cloudZoneName = "BookClub-DeletionConvergence-Alice"
+        aliceClub.shareIsActive = true
+        aliceContext.insert(aliceClub)
+        let alicePersisted = BookSubmission(
+            title: "Annihilation",
+            author: "Jeff VanderMeer",
+            submittedBy: "Alex",
+            submittedByMemberID: "member-alex",
+            submittedAt: Date(timeIntervalSince1970: 1_500)
+        )
+        alicePersisted.selectionID = "sel-annihilation"
+        aliceClub.addSubmission(alicePersisted)
+        aliceContext.insert(alicePersisted)
+        try aliceContext.save()
+
+        let aliceStale = MemberShareSnapshotStore.snapshot(
+            from: aliceClub,
+            context: aliceContext,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            includeClubMeta: true,
+            capturedAt: Date(timeIntervalSince1970: 2_000)
+        )
+        XCTAssertEqual(aliceStale.submissions.map(\.selectionID), ["sel-annihilation"])
+
+        // Bob imports Alice's submission, then deletes it locally.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale],
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        let bobCopy = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-annihilation" }
+        )
+        BookSubmissionDetailsEditor.recordDeletion(
+            bobCopy,
+            in: club,
+            actorMemberID: "member-bob",
+            deletedAt: Date(timeIntervalSince1970: 2_500)
+        )
+        context.delete(bobCopy)
+        try context.save()
+
+        // Cycle 1: Bob publishes his deletion and refreshes while Alice is still stale.
+        let bobRemote1 = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 2_600)
+        )
+        XCTAssertEqual(bobRemote1.deletedSubmissions?.map(\.submissionSelectionID), ["sel-annihilation"])
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobRemote1],
+            localSnapshot: bobRemote1,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertEqual(club.submissionDeletionLog.map(\.submissionSelectionID), ["sel-annihilation"])
+
+        // Cycle 2: Bob publishes again and refreshes; the deletion must not drop or resurrect the book.
+        let bobRemote2 = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 2_700)
+        )
+        XCTAssertEqual(bobRemote2.deletedSubmissions?.map(\.submissionSelectionID), ["sel-annihilation"])
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobRemote2],
+            localSnapshot: bobRemote2,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertEqual(club.submissionDeletionLog.map(\.submissionSelectionID), ["sel-annihilation"])
+
+        // Alice merges Bob's deletion and republishes without the submission.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobRemote2],
+            into: aliceClub,
+            context: aliceContext,
+            localMemberID: "member-alex"
+        )
+        XCTAssertTrue(try aliceContext.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        let aliceConverged = MemberShareSnapshotStore.snapshot(
+            from: aliceClub,
+            context: aliceContext,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            includeClubMeta: true,
+            capturedAt: Date(timeIntervalSince1970: 3_000)
+        )
+        XCTAssertTrue(aliceConverged.submissions.isEmpty)
+
+        // Bob refreshes after Alice converges: local deletion log prunes cleanly.
+        let bobLocal3 = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote2],
+            localSnapshot: bobLocal3,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+        let bobAfterPrune = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_200)
+        )
+        XCTAssertEqual(bobAfterPrune.deletedSubmissions, [])
+    }
+
+    func test_statusOverrideSurvivesRepeatedPublishRefreshUntilSubmitterConverges() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-StatusConvergence", in: context)
+
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale],
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        let bobCopy = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+        )
+        let completedAt = Date(timeIntervalSince1970: 3_000)
+        BookSubmissionStatusEditor.markComplete(
+            bobCopy,
+            in: club,
+            actorMemberID: "member-bob",
+            now: completedAt
+        )
+        try context.save()
+
+        // Two publish + refresh cycles while Alice's snapshot still says `.proposed`.
+        for tick in [3_100.0, 3_200.0] {
+            let bobSnapshot = MemberShareSnapshotStore.snapshot(
+                from: club,
+                context: context,
+                authorMemberID: "member-bob",
+                authorName: "Bob",
+                includeClubMeta: false,
+                capturedAt: Date(timeIntervalSince1970: tick)
+            )
+            XCTAssertEqual(bobSnapshot.statusOverrides.map(\.submissionSelectionID), ["sel-piranesi"])
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: [aliceStale, bobSnapshot],
+                localSnapshot: bobSnapshot,
+                into: club,
+                context: context,
+                localMemberID: "member-bob"
+            )
+            let updated = try XCTUnwrap(
+                context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+            )
+            XCTAssertEqual(updated.status, .completed)
+            XCTAssertEqual(updated.completedAt, completedAt)
+            XCTAssertEqual(club.statusOverrideLog.count, 1)
+        }
+
+        let bobRemote = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_250)
+        )
+
+        // Alice converges, but Charlie still carries an older remote status override
+        // that would outrank Alice's `initialStatusRaw` if Bob dropped his entry.
+        let aliceConverged = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_300),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.completed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: completedAt,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ]
+        )
+        let charlieOlder = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_350),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.current.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_500),
+                    completedAt: nil,
+                    occurredAt: Date(timeIntervalSince1970: 2_500)
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote, charlieOlder],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertEqual(
+            club.statusOverrideLog.count,
+            1,
+            "Bob must keep his override while Charlie still carries an older remote override"
+        )
+
+        // Once Charlie drops his stale override and Alice matches, Bob prunes cleanly.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+    }
+
+    func test_statusOverridePrunedWhenSupersededByStrictlyNewerRemoteOverride() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-StatusSuperseded", in: context)
+
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        let bobEntry = StatusOverrideEntry(
+            submissionSelectionID: "sel-piranesi",
+            statusRaw: BookSubmissionStatus.current.rawValue,
+            pickedAt: Date(timeIntervalSince1970: 3_000),
+            completedAt: nil,
+            occurredAt: Date(timeIntervalSince1970: 3_000),
+            actorMemberID: "member-bob"
+        )
+        club.recordStatusOverride(bobEntry)
+        let bobRemote = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+        let charlieNewer = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 3_000),
+                    completedAt: Date(timeIntervalSince1970: 3_500),
+                    occurredAt: Date(timeIntervalSince1970: 3_500)
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobRemote, charlieNewer],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        let updated = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+        )
+        XCTAssertEqual(updated.status, .completed)
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+    }
+
+    func test_detailsOverrideSurvivesRepeatedPublishRefreshUntilAllFieldsConverge() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-DetailsConvergence", in: context)
+
+        let aliceStalePayload = MemberShareSnapshot.SubmissionPayload(
+            selectionID: "sel-piranesi",
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            isbn: "9781635575637",
+            submittedBy: "Alex",
+            submittedByMemberID: "member-alex",
+            submittedAt: Date(timeIntervalSince1970: 1_000),
+            initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+            initialPickedAt: nil,
+            initialCompletedAt: nil,
+            bookDescription: "Original description",
+            publishedYear: 2020,
+            coverURL: "https://example.com/old.jpg",
+            externalProvider: "Open Library",
+            externalID: "OL1"
+        )
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [aliceStalePayload]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale],
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        let bobCopy = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+        )
+        bobCopy.title = "Piranesi: Collector's Edition"
+        bobCopy.author = "S. Clarke"
+        bobCopy.isbn = "9780000000001"
+        bobCopy.bookDescription = "Expanded notes."
+        bobCopy.publishedYear = 2021
+        bobCopy.coverURL = "https://example.com/new.jpg"
+        bobCopy.externalProvider = "Google Books"
+        bobCopy.externalID = "gb-99"
+        BookSubmissionDetailsEditor.recordDetailsOverride(
+            bobCopy,
+            in: club,
+            actorMemberID: "member-bob",
+            updatedAt: Date(timeIntervalSince1970: 3_000)
+        )
+        try context.save()
+
+        // Two publish + refresh cycles while Alice is stale.
+        for tick in [3_100.0, 3_200.0] {
+            let bobSnapshot = MemberShareSnapshotStore.snapshot(
+                from: club,
+                context: context,
+                authorMemberID: "member-bob",
+                authorName: "Bob",
+                includeClubMeta: false,
+                capturedAt: Date(timeIntervalSince1970: tick)
+            )
+            XCTAssertEqual(bobSnapshot.detailsOverrides?.count, 1)
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: [aliceStale, bobSnapshot],
+                localSnapshot: bobSnapshot,
+                into: club,
+                context: context,
+                localMemberID: "member-bob"
+            )
+            let updated = try XCTUnwrap(
+                context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+            )
+            XCTAssertEqual(updated.title, "Piranesi: Collector's Edition")
+            XCTAssertEqual(updated.externalID, "gb-99")
+            XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+        }
+
+        let bobRemote = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_250)
+        )
+
+        // Partial convergence (title matches, coverURL still stale) must not prune.
+        let alicePartial = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_300),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Collector's Edition",
+                    author: "S. Clarke",
+                    isbn: "9780000000001",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "Expanded notes.",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/old.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-99"
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alicePartial, bobRemote],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+
+        // Full convergence on Alice's payload still waits while Charlie has an older override.
+        let aliceConverged = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_400),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Collector's Edition",
+                    author: "S. Clarke",
+                    isbn: "9780000000001",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: nil,
+                    bookDescription: "Expanded notes.",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/new.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-99"
+                )
+            ]
+        )
+        let charlieOlder = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_450),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Old Charlie Edit",
+                    author: "Susanna Clarke",
+                    isbn: "",
+                    bookDescription: "",
+                    publishedYear: 2020,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: "",
+                    updatedAt: Date(timeIntervalSince1970: 2_500),
+                    actorMemberID: "member-charlie"
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote, charlieOlder],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+
+        // Once Charlie drops his older override, Bob prunes cleanly.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
+    }
+
+    func test_detailsOverridePrunedWhenSupersededByStrictlyNewerRemoteOverride() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-DetailsSuperseded", in: context)
+
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Bob Edit",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: Date(timeIntervalSince1970: 3_000),
+                actorMemberID: "member-bob"
+            )
+        )
+        let bobRemote = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+        let charlieNewer = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Charlie Newer Edit",
+                    author: "Author",
+                    isbn: "",
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: "",
+                    updatedAt: Date(timeIntervalSince1970: 3_500),
+                    actorMemberID: "member-charlie"
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobRemote, charlieNewer],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        let updated = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+        )
+        XCTAssertEqual(updated.title, "Charlie Newer Edit")
+        XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
+    }
+
+    func test_offlineLocalSnapshotOverridesAreNeverPrunedBeforeUpload() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-OfflineOverrides", in: context)
+
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                ownerSubmissionPayload(selectionID: "sel-status", title: "Status Book"),
+                ownerSubmissionPayload(selectionID: "sel-details", title: "Details Book"),
+                ownerSubmissionPayload(selectionID: "sel-delete", title: "Delete Book")
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale],
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        let byID = Dictionary(
+            uniqueKeysWithValues: try context.fetch(FetchDescriptor<BookSubmission>()).map { ($0.selectionID, $0) }
+        )
+        let statusBook = try XCTUnwrap(byID["sel-status"])
+        let detailsBook = try XCTUnwrap(byID["sel-details"])
+        let deleteBook = try XCTUnwrap(byID["sel-delete"])
+
+        BookSubmissionStatusEditor.markComplete(
+            statusBook,
+            in: club,
+            actorMemberID: "member-bob",
+            now: Date(timeIntervalSince1970: 3_000)
+        )
+        detailsBook.title = "Offline Edited Title"
+        BookSubmissionDetailsEditor.recordDetailsOverride(
+            detailsBook,
+            in: club,
+            actorMemberID: "member-bob",
+            updatedAt: Date(timeIntervalSince1970: 3_000)
+        )
+        BookSubmissionDetailsEditor.recordDeletion(
+            deleteBook,
+            in: club,
+            actorMemberID: "member-bob",
+            deletedAt: Date(timeIntervalSince1970: 3_000)
+        )
+        context.delete(deleteBook)
+        try context.save()
+
+        let bobLocalOffline = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+
+        // Relaunch refresh runs before Bob's offline publish succeeds.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale],
+            localSnapshot: bobLocalOffline,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
+
+        let afterRefresh = Dictionary(
+            uniqueKeysWithValues: try context.fetch(FetchDescriptor<BookSubmission>()).map { ($0.selectionID, $0) }
+        )
+        XCTAssertEqual(afterRefresh["sel-status"]?.status, .completed)
+        XCTAssertEqual(afterRefresh["sel-details"]?.title, "Offline Edited Title")
+        XCTAssertNil(afterRefresh["sel-delete"])
+
+        // Merging with zero remote snapshots and only `localSnapshot` must also never prune.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [],
+            localSnapshot: bobLocalOffline,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
+
+        // Offline move-back to Alice's original `.proposed` status must not prune while
+        // Bob's stale remote snapshot in CloudKit still holds an older `.current` override.
+        let bobStaleRemote = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_500),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-status",
+                    statusRaw: BookSubmissionStatus.current.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_500),
+                    completedAt: nil,
+                    occurredAt: Date(timeIntervalSince1970: 2_500)
+                )
+            ]
+        )
+        BookSubmissionStatusEditor.moveToProposals(
+            try XCTUnwrap(afterRefresh["sel-status"]),
+            in: club,
+            actorMemberID: "member-bob",
+            now: Date(timeIntervalSince1970: 3_500)
+        )
+        let bobLocalRevert = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_600)
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobStaleRemote],
+            localSnapshot: bobLocalRevert,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertEqual(
+            club.statusOverrideLog.count,
+            1,
+            "An offline revert must not prune while an older remote override from the same actor still exists"
+        )
+        XCTAssertEqual(club.statusOverrideLog.first?.statusRaw, BookSubmissionStatus.proposed.rawValue)
+    }
+
+    func test_overridePruningSkippedWhilePreservingMemberIDsIsNonEmpty() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-PreservingMembers", in: context)
+
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-missing-alice",
+                statusRaw: BookSubmissionStatus.completed.rawValue,
+                pickedAt: nil,
+                completedAt: Date(timeIntervalSince1970: 3_000),
+                occurredAt: Date(timeIntervalSince1970: 3_000),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-missing-alice",
+                title: "Updated Title",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: Date(timeIntervalSince1970: 3_000),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDeletion(
+            SubmissionDeletionEntry(
+                submissionSelectionID: "sel-missing-alice",
+                deletedAt: Date(timeIntervalSince1970: 3_000),
+                actorMemberID: "member-bob"
+            )
+        )
+
+        let ownerOnly = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 4_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            submissions: []
+        )
+
+        // Alice is temporarily missing from CloudKit results (`preservingMemberIDs` non-empty).
+        // Even though `sel-missing-alice` is absent from `ownerOnly`, nothing may be pruned.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerOnly],
+            into: club,
+            context: context,
+            localMemberID: "member-bob",
+            preservingMemberIDs: ["member-alice"]
+        )
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDeletionLog.count, 1)
+
+        // Once all bound participants are accounted for (`preservingMemberIDs` empty)
+        // and the submission is genuinely gone from remote snapshots, all three prune cleanly.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerOnly],
+            into: club,
+            context: context,
+            localMemberID: "member-bob",
+            preservingMemberIDs: []
+        )
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+        XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+    }
+
+    func test_overrideRetainedWhenSecondSnapshotDuplicatesSelectionIDWithMatchingPayload() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-AmbiguousPayload", in: context)
+        let timestamp = Date(timeIntervalSince1970: 3_000)
+
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.completed.rawValue,
+                pickedAt: nil,
+                completedAt: timestamp,
+                occurredAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Updated",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+
+        // Submitter Alice still carries stale fields, while a second snapshot
+        // duplicates the selection ID with matching fields.
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        let charlieDuplicate = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_100),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Updated",
+                    author: "Author",
+                    isbn: "",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.completed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: timestamp,
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: ""
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, charlieDuplicate],
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+    }
+
+    func test_identicalOverridesFromDifferentAuthorsAtSameTimestampPruneAfterConvergence() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-IdenticalTie", in: context)
+        let timestamp = Date(timeIntervalSince1970: 3_000)
+
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.completed.rawValue,
+                pickedAt: nil,
+                completedAt: timestamp,
+                occurredAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Deluxe",
+                author: "Susanna Clarke",
+                isbn: "9781635575637",
+                bookDescription: "Updated",
+                publishedYear: 2021,
+                coverURL: "https://example.com/new.jpg",
+                externalProvider: "Google Books",
+                externalID: "gb-1",
+                updatedAt: timestamp,
+                actorMemberID: "member-bob"
+            )
+        )
+
+        let aliceConverged = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_500),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Deluxe",
+                    author: "Susanna Clarke",
+                    isbn: "9781635575637",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.completed.rawValue,
+                    initialPickedAt: nil,
+                    initialCompletedAt: timestamp,
+                    bookDescription: "Updated",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/new.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-1"
+                )
+            ]
+        )
+        let bobRemote = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+        let charlieIdentical = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_200),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: nil,
+                    completedAt: timestamp,
+                    occurredAt: timestamp
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Piranesi: Deluxe",
+                    author: "Susanna Clarke",
+                    isbn: "9781635575637",
+                    bookDescription: "Updated",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/new.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-1",
+                    updatedAt: timestamp,
+                    actorMemberID: "member-charlie"
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobRemote, charlieIdentical],
+            localSnapshot: bobRemote,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        XCTAssertTrue(
+            club.statusOverrideLog.isEmpty,
+            "Identical status overrides at the same timestamp must prune cleanly once submitter converges"
+        )
+        XCTAssertTrue(
+            club.submissionDetailsOverrideLog.isEmpty,
+            "Identical details overrides at the same timestamp must prune cleanly once submitter converges"
+        )
+    }
+
+    func test_newerSameAuthorRemoteOverridesAreCarriedIntoNextPublishUntilSubmitterConverges() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-SameAuthorCarryForward", in: context)
+
+        let aliceStale = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+
+        // Device A holds an older local status and details override for `member-bob`.
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.current.rawValue,
+                pickedAt: Date(timeIntervalSince1970: 2_500),
+                completedAt: nil,
+                occurredAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Older Edit",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+
+        // Device B (sharing `member-bob`) published newer edits to Bob's remote snapshot
+        // while submitter Alice still publishes stale fields.
+        let newerTimestamp = Date(timeIntervalSince1970: 3_500)
+        let bobRemoteNewer = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_500),
+                    completedAt: newerTimestamp,
+                    occurredAt: newerTimestamp
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Piranesi: Newer Edit",
+                    author: "Susanna Clarke",
+                    isbn: "9781635575637",
+                    bookDescription: "Updated on second device",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/newer.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-newer",
+                    updatedAt: newerTimestamp,
+                    actorMemberID: "member-bob"
+                )
+            ]
+        )
+
+        let bobLocalBeforeRefresh = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_650)
+        )
+
+        // Refresh on Device A, then publish from Device A.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobRemoteNewer],
+            localSnapshot: bobLocalBeforeRefresh,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        let bobNextPublish = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_700)
+        )
+
+        XCTAssertEqual(bobNextPublish.statusOverrides.count, 1)
+        XCTAssertEqual(bobNextPublish.statusOverrides.first?.statusRaw, BookSubmissionStatus.completed.rawValue)
+        XCTAssertEqual(bobNextPublish.statusOverrides.first?.occurredAt, newerTimestamp)
+        XCTAssertEqual(bobNextPublish.detailsOverrides?.count, 1)
+        XCTAssertEqual(bobNextPublish.detailsOverrides?.first?.title, "Piranesi: Newer Edit")
+        XCTAssertEqual(bobNextPublish.detailsOverrides?.first?.updatedAt, newerTimestamp)
+
+        // Subsequent refresh against Alice's still-stale snapshot + Device A's publish
+        // must keep the newer status and details intact.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceStale, bobNextPublish],
+            localSnapshot: bobNextPublish,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        let submission = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-piranesi" }
+        )
+        XCTAssertEqual(submission.status, .completed)
+        XCTAssertEqual(submission.completedAt, newerTimestamp)
+        XCTAssertEqual(submission.title, "Piranesi: Newer Edit")
+
+        // Once Alice converges to the newer status and details, both prune cleanly.
+        let aliceConverged = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 4_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                MemberShareSnapshot.SubmissionPayload(
+                    selectionID: "sel-piranesi",
+                    title: "Piranesi: Newer Edit",
+                    author: "Susanna Clarke",
+                    isbn: "9781635575637",
+                    submittedBy: "Alex",
+                    submittedByMemberID: "member-alex",
+                    submittedAt: Date(timeIntervalSince1970: 1_000),
+                    initialStatusRaw: BookSubmissionStatus.completed.rawValue,
+                    initialPickedAt: Date(timeIntervalSince1970: 2_500),
+                    initialCompletedAt: newerTimestamp,
+                    bookDescription: "Updated on second device",
+                    publishedYear: 2021,
+                    coverURL: "https://example.com/newer.jpg",
+                    externalProvider: "Google Books",
+                    externalID: "gb-newer"
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [aliceConverged, bobNextPublish],
+            localSnapshot: bobNextPublish,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+        XCTAssertTrue(club.submissionDetailsOverrideLog.isEmpty)
+    }
+
+    func test_incompleteRefreshAdoptsNewerSameAuthorOverridesWithoutPruning() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-IncompleteRefreshAdopt", in: context)
+
+        // Device A holds an older status/details override plus a deletion entry
+        // for a submission whose submitter (Alice) is temporarily missing.
+        club.recordStatusOverride(
+            StatusOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                statusRaw: BookSubmissionStatus.current.rawValue,
+                pickedAt: Date(timeIntervalSince1970: 2_500),
+                completedAt: nil,
+                occurredAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDetailsOverride(
+            SubmissionDetailsOverrideEntry(
+                submissionSelectionID: "sel-piranesi",
+                title: "Piranesi: Older Local",
+                author: "Author",
+                isbn: "",
+                bookDescription: "",
+                publishedYear: nil,
+                coverURL: "",
+                externalProvider: "",
+                externalID: "",
+                updatedAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+        club.recordSubmissionDeletion(
+            SubmissionDeletionEntry(
+                submissionSelectionID: "sel-missing-alice",
+                deletedAt: Date(timeIntervalSince1970: 2_500),
+                actorMemberID: "member-bob"
+            )
+        )
+
+        let newerTimestamp = Date(timeIntervalSince1970: 3_500)
+        let bobRemoteNewer = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_500),
+                    completedAt: newerTimestamp,
+                    occurredAt: newerTimestamp
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-piranesi",
+                    title: "Piranesi: Newer Remote",
+                    author: "Susanna Clarke",
+                    isbn: "",
+                    bookDescription: "",
+                    publishedYear: 2021,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: "",
+                    updatedAt: newerTimestamp,
+                    actorMemberID: "member-bob"
+                )
+            ]
+        )
+        let ownerOnly = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_600),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            submissions: []
+        )
+
+        // Refresh is incomplete (`preservingMemberIDs` contains Alice):
+        // Device A must adopt Bob's newer remote overrides without pruning anything.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerOnly, bobRemoteNewer],
+            into: club,
+            context: context,
+            localMemberID: "member-bob",
+            preservingMemberIDs: ["member-alice"]
+        )
+
+        let publishedAfterIncompleteRefresh = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_700)
+        )
+        XCTAssertEqual(publishedAfterIncompleteRefresh.statusOverrides.first?.statusRaw, BookSubmissionStatus.completed.rawValue)
+        XCTAssertEqual(publishedAfterIncompleteRefresh.statusOverrides.first?.occurredAt, newerTimestamp)
+        XCTAssertEqual(publishedAfterIncompleteRefresh.detailsOverrides?.first?.title, "Piranesi: Newer Remote")
+        XCTAssertEqual(publishedAfterIncompleteRefresh.detailsOverrides?.first?.updatedAt, newerTimestamp)
+        XCTAssertEqual(publishedAfterIncompleteRefresh.deletedSubmissions?.map(\.submissionSelectionID), ["sel-missing-alice"])
+    }
+
+    func test_localOverlaySubmissionOverridesSurviveRefreshWithOlderConflictingRemoteOverride() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-LocalOverlayConflict", in: context)
+
+        let bobBook = BookSubmission(
+            title: "Bob's Revised Title",
+            author: "Bob Author",
+            submittedBy: "Bob",
+            submittedByMemberID: "member-bob",
+            submittedAt: Date(timeIntervalSince1970: 1_000),
+            status: .completed
+        )
+        bobBook.selectionID = "sel-bob-local"
+        bobBook.completedAt = Date(timeIntervalSince1970: 3_000)
+        club.addSubmission(bobBook)
+        context.insert(bobBook)
+
+        let bobOverrideAt = Date(timeIntervalSince1970: 3_000)
+        BookSubmissionStatusEditor.markComplete(
+            bobBook,
+            in: club,
+            actorMemberID: "member-bob",
+            now: bobOverrideAt
+        )
+        BookSubmissionDetailsEditor.recordDetailsOverride(
+            bobBook,
+            in: club,
+            actorMemberID: "member-bob",
+            updatedAt: bobOverrideAt
+        )
+        try context.save()
+
+        let bobLocal = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_100)
+        )
+
+        // Remote batch lacks `sel-bob-local` (Bob hasn't published it yet),
+        // while Charlie carries older conflicting overrides for that selection ID.
+        let charlieConflicting = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_500),
+            authorMemberID: "member-charlie",
+            authorName: "Charlie",
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-bob-local",
+                    statusRaw: BookSubmissionStatus.current.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 2_000),
+                    completedAt: nil,
+                    occurredAt: Date(timeIntervalSince1970: 2_000)
+                )
+            ],
+            detailsOverrides: [
+                MemberShareSnapshot.SubmissionDetailsOverride(
+                    submissionSelectionID: "sel-bob-local",
+                    title: "Charlie Stale Title",
+                    author: "Bob Author",
+                    isbn: "",
+                    bookDescription: "",
+                    publishedYear: nil,
+                    coverURL: "",
+                    externalProvider: "",
+                    externalID: "",
+                    updatedAt: Date(timeIntervalSince1970: 2_000),
+                    actorMemberID: "member-charlie"
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [charlieConflicting],
+            localSnapshot: bobLocal,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+
+        // Bob's newer overrides must remain in his local stores so his next publish
+        // continues to outrank Charlie's older conflicting overrides.
+        XCTAssertEqual(club.statusOverrideLog.count, 1)
+        XCTAssertEqual(club.submissionDetailsOverrideLog.count, 1)
+
+        let bobPublished = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_200)
+        )
+        XCTAssertEqual(bobPublished.statusOverrides.count, 1)
+        XCTAssertEqual(bobPublished.detailsOverrides?.count, 1)
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [charlieConflicting, bobPublished],
+            localSnapshot: bobPublished,
+            into: club,
+            context: context,
+            localMemberID: "member-bob"
+        )
+        let merged = try XCTUnwrap(
+            context.fetch(FetchDescriptor<BookSubmission>()).first { $0.selectionID == "sel-bob-local" }
+        )
+        XCTAssertEqual(merged.status, .completed)
+        XCTAssertEqual(merged.title, "Bob's Revised Title")
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainer(
             for: BookClub.self,
