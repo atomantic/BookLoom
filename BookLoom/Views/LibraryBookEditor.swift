@@ -44,8 +44,8 @@ struct ShelfPriceDraft {
 
     /// Makes the book's current price the one to fall back to.
     mutating func accept(_ book: LibraryBook) {
+        refresh(book)
         fallbackCents = book.purchasePriceCents
-        knownCents = book.purchasePriceCents
     }
 
     mutating func clear(_ book: LibraryBook) {
