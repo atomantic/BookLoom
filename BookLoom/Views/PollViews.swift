@@ -251,9 +251,8 @@ struct SelectionPollDetailView: View {
     @ViewBuilder
     private func rankPicker(_ title: String, selection: Binding<String>, candidates: [BookSubmission], allowEmpty: Bool) -> some View {
         Picker(title, selection: selection) {
-            if allowEmpty {
-                Text("None").tag("")
-            }
+            // An unranked picker needs a matching row even where a choice is required.
+            Text(allowEmpty ? "None" : "Choose a book").tag("")
             ForEach(candidates) { candidate in
                 Text(candidate.displayTitle).tag(candidate.selectionID)
             }
