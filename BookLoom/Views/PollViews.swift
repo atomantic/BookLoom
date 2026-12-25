@@ -117,11 +117,12 @@ struct PollBallot: Equatable {
 
     init() {}
 
-    /// The member's stored ballot, limited to books the pickers can show.
-    init(poll: SelectionPoll, memberID: String, memberName: String, candidates: [BookSubmission]) {
+    /// The member's stored ballot, limited to the poll's candidates. A candidate
+    /// whose book has not synced yet keeps its rank.
+    init(poll: SelectionPoll, memberID: String, memberName: String) {
         let ranks = SelectionPoll.uniqueRankedIDs(
             poll.vote(for: memberID, memberName: memberName)?.rankedSubmissionIDs ?? [],
-            allowedIDs: Set(poll.candidateIDs).intersection(candidates.map(\.selectionID))
+            allowedIDs: Set(poll.candidateIDs)
         )
         first = ranks[safe: 0] ?? ""
         second = ranks[safe: 1] ?? ""
@@ -173,7 +174,7 @@ struct SelectionPollDetailView: View {
                         }
                         .buttonStyle(BookLoomProminentButtonStyle())
                         .bookLoomActionWidth()
-                        .disabled(ballot.value.first.isEmpty)
+                        .disabled(!candidateIDs.contains(ballot.value.first))
                     }
                     .bookLoomCard(padding: 12)
                 } header: {
@@ -256,11 +257,15 @@ struct SelectionPollDetailView: View {
             ForEach(candidates) { candidate in
                 Text(candidate.displayTitle).tag(candidate.selectionID)
             }
+            let picked = selection.wrappedValue
+            if !picked.isEmpty && !candidates.contains(where: { $0.selectionID == picked }) {
+                Text("Unknown book").tag(picked)
+            }
         }
     }
 
     private var storedBallot: PollBallot {
-        PollBallot(poll: poll, memberID: memberIdentity.memberID, memberName: memberIdentity.name, candidates: candidates)
+        PollBallot(poll: poll, memberID: memberIdentity.memberID, memberName: memberIdentity.name)
     }
 
     private func saveVote() {

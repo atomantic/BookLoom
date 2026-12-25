@@ -33,7 +33,7 @@ final class SyncedDraftTests: XCTestCase {
         let poll = SelectionPoll(title: "Vote", candidates: books)
         var draft = SyncedDraft(PollBallot())
         func sync() {
-            draft.load(PollBallot(poll: poll, memberID: "me", memberName: "Alex", candidates: books))
+            draft.load(PollBallot(poll: poll, memberID: "me", memberName: "Alex"))
         }
 
         sync()
@@ -52,20 +52,15 @@ final class SyncedDraftTests: XCTestCase {
         XCTAssertEqual(draft.value, PollBallot())
     }
 
-    func test_ballotSkipsBooksThePickersCannotShow() {
-        let removed = BookSubmission(title: "Removed")
-        let unsynced = BookSubmission(title: "Unsynced")
-        let kept = BookSubmission(title: "Kept")
-        let poll = SelectionPoll(title: "Vote", candidates: [removed, unsynced, kept])
-        poll.replaceVote(
-            memberID: "me",
-            memberName: "Alex",
-            rankedSubmissionIDs: [removed, unsynced, kept].map(\.selectionID)
-        )
-        poll.candidateIDs = [unsynced, kept].map(\.selectionID)
+    func test_ballotKeepsCandidateRanksAndSkipsBooksNoLongerOnThePoll() {
+        let ids = ["removed", "not-yet-synced", "kept"]
+        let poll = SelectionPoll()
+        poll.candidateIDs = ids
+        poll.replaceVote(memberID: "me", memberName: "Alex", rankedSubmissionIDs: ids)
+        poll.candidateIDs = ["not-yet-synced", "kept"]
 
-        let ballot = PollBallot(poll: poll, memberID: "me", memberName: "Alex", candidates: [removed, kept])
+        let ballot = PollBallot(poll: poll, memberID: "me", memberName: "Alex")
 
-        XCTAssertEqual(ballot.rankedIDs, [kept.selectionID, "", ""])
+        XCTAssertEqual(ballot.rankedIDs, ["not-yet-synced", "kept", ""])
     }
 }
