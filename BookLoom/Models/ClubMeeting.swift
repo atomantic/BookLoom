@@ -50,6 +50,10 @@ final class ClubMeeting {
     var agenda: String = ""
     var createdAt: Date = Date.now
     var completedAt: Date? = nil
+    var detailsUpdatedAt: Date? = nil
+    var detailsUpdatedByMemberID: String? = nil
+    var completionUpdatedAt: Date? = nil
+    var completionUpdatedByMemberID: String? = nil
 
     var bookClub: BookClub? = nil
     var bookSubmission: BookSubmission? = nil

@@ -25,17 +25,17 @@ jobs:
         run: xcodegen generate
 
       - name: Run iOS tests
+        shell: bash
         run: |
-          if DEVICE_ID=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone 16/ && /Booted|Shutdown/ { print $2; exit }') && [ -n "$DEVICE_ID" ]; then
+          set -o pipefail
+          if DEVICE_ID=$(xcrun simctl list devices available | awk -F'[()]' '!found && /iPhone 16/ && /Booted|Shutdown/ { print $2; found=1 }') && [ -n "$DEVICE_ID" ]; then
             DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
-          elif DEVICE_ID=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone 15/ && /Booted|Shutdown/ { print $2; exit }') && [ -n "$DEVICE_ID" ]; then
+          elif DEVICE_ID=$(xcrun simctl list devices available | awk -F'[()]' '!found && /iPhone 15/ && /Booted|Shutdown/ { print $2; found=1 }') && [ -n "$DEVICE_ID" ]; then
             DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
           else
             DESTINATION="platform=iOS Simulator,name=iPhone 14"
           fi
 
-          # Without this the step reports xcbeautify's status, hiding failures.
-          set -o pipefail
           xcodebuild test \
             -project BookLoom.xcodeproj \
             -scheme BookLoom_iOS \
@@ -50,6 +50,7 @@ jobs:
             | xcbeautify
 
       - name: Run macOS tests
+        shell: bash
         run: |
           set -o pipefail
           xcodebuild test \

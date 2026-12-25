@@ -256,11 +256,12 @@ struct ScheduleMeetingView: View {
         meeting.agenda = agenda.trimmed
 
         do {
-            try SharedClubSync.saveAndPublish(
+            try ClubMeetingEditor.saveDetailsEdit(
+                meeting,
+                in: club,
                 context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
             )
             MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
         } catch {
@@ -406,10 +407,7 @@ struct MeetingDetailView: View {
 
                 Button {
                     meeting.completedAt = meeting.isCompleted ? nil : .now
-                    if saveMeetingChanges() {
-                        // Completing cancels pending reminders; reopening restores future ones.
-                        MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
-                    }
+                    saveCompletionToggle()
                 } label: {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")
                 }
@@ -451,6 +449,27 @@ struct MeetingDetailView: View {
         if saveMeetingChanges() {
             status.reset(saved.status)
             bringingNote.reset(saved.bringingNote)
+        }
+    }
+
+    private func saveCompletionToggle() {
+        guard let club = meeting.bookClub else {
+            saveMeetingChanges()
+            return
+        }
+        do {
+            try ClubMeetingEditor.saveCompletionToggle(
+                meeting,
+                in: club,
+                context: context,
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
+            )
+            // Completing cancels pending reminders; reopening restores future ones.
+            MeetingReminderScheduler.scheduleReminders(MeetingReminderScheduler.schedule(for: meeting))
+        } catch {
+            meetingLogger.error("Failed to save meeting completion: \(error.localizedDescription)")
+            saveErrorMessage = "Your meeting changes weren't saved. Please try again."
         }
     }
 

@@ -314,11 +314,24 @@ struct SelectionPollDetailView: View {
               let club = poll.bookClub else {
             return
         }
+        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
         SelectionPollCoordinator.promoteWinner(winner, in: club, actorMemberID: memberIdentity.memberID)
         DiscussionPromptLibrary.ensureStarterPrompts(for: winner, context: context)
         poll.status = .closed
         poll.winnerSubmissionID = winner.selectionID
-        savePollChanges()
+        do {
+            try SelectionPollCoordinator.savePollClosure(
+                poll,
+                in: club,
+                context: context,
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
+            )
+        } catch {
+            pollLogger.error("Failed to save poll changes: \(error.localizedDescription)")
+            overrideLogs.restore()
+            saveErrorMessage = "Your poll changes weren't saved. Please try again."
+        }
     }
 
     @discardableResult

@@ -26,6 +26,8 @@ final class SelectionPoll {
     var createdAt: Date = Date.now
     var closesAt: Date? = nil
     var statusRaw: String = SelectionPollStatus.open.rawValue
+    var statusUpdatedAt: Date? = nil
+    var statusUpdatedByMemberID: String? = nil
     var isAnonymousResults: Bool = true
     var candidateIDsRaw: String = ""
     var winnerSubmissionID: String = ""

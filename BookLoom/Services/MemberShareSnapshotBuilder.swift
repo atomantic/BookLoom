@@ -118,7 +118,9 @@ enum MemberShareSnapshotStore {
                         statusRaw: poll.statusRaw,
                         isAnonymousResults: poll.isAnonymousResults,
                         candidateIDsRaw: poll.candidateIDsRaw,
-                        winnerSubmissionID: poll.winnerSubmissionID
+                        winnerSubmissionID: poll.winnerSubmissionID,
+                        statusUpdatedAt: poll.statusUpdatedAt,
+                        statusUpdatedByMemberID: poll.statusUpdatedByMemberID
                     )
                 )
             }
@@ -134,6 +136,16 @@ enum MemberShareSnapshotStore {
                 )
             }
         }
+
+        let adoptedNameProposal: MemberShareSnapshot.AdoptedNameProposal? = {
+            guard let proposerID = club.lastAdoptedNameProposalProposerID?.trimmedOrNil,
+                  let updatedAt = club.lastAdoptedNameProposalUpdatedAt else { return nil }
+            return MemberShareSnapshot.AdoptedNameProposal(
+                proposerMemberID: proposerID,
+                updatedAt: updatedAt,
+                baseNameUpdatedAt: club.lastAdoptedNameProposalBaseUpdatedAt
+            )
+        }()
 
         let clubMeta: MemberShareSnapshot.ClubMeta? = includeClubMeta
             ? MemberShareSnapshot.ClubMeta(
@@ -152,6 +164,7 @@ enum MemberShareSnapshotStore {
                     : club.createdAt,
                 inviteURLString: nil,
                 nameUpdatedAt: club.nameUpdatedAt > .distantPast ? club.nameUpdatedAt : nil,
+                adoptedNameProposal: adoptedNameProposal,
                 publishedWrapData: club.publishedWrapData
             )
             : nil
@@ -159,11 +172,28 @@ enum MemberShareSnapshotStore {
         let nameProposal: MemberShareSnapshot.NameProposal? = {
             guard !includeClubMeta else { return nil }
             guard club.isAdmin(memberID: authorMemberID) else { return nil }
-            guard club.nameUpdatedAt > .distantPast, !club.name.isEmpty else { return nil }
+            if let draftName = club.pendingNameProposalName?.trimmedOrNil,
+               let draftUpdatedAt = club.pendingNameProposalUpdatedAt {
+                guard let baseNameUpdatedAt = club.pendingNameProposalBaseUpdatedAt else { return nil }
+                return MemberShareSnapshot.NameProposal(
+                    name: draftName,
+                    updatedAt: draftUpdatedAt,
+                    proposerMemberID: authorMemberID,
+                    baseNameUpdatedAt: baseNameUpdatedAt
+                )
+            }
+            // Pre-upgrade compatibility: before the first post-upgrade owner
+            // metadata merge populates `ownerPublishedNameUpdatedAt`, emit any
+            // existing rename as a legacy proposal so an unpublished edit made
+            // prior to upgrading is not silently dropped.
+            guard club.ownerPublishedNameUpdatedAt == nil,
+                  club.nameUpdatedAt > .distantPast,
+                  !club.name.isEmpty else { return nil }
             return MemberShareSnapshot.NameProposal(
                 name: club.name,
                 updatedAt: club.nameUpdatedAt,
-                proposerMemberID: authorMemberID
+                proposerMemberID: authorMemberID,
+                baseNameUpdatedAt: nil
             )
         }()
 
@@ -204,6 +234,36 @@ enum MemberShareSnapshotStore {
                     actorMemberID: $0.actorMemberID
                 )
             }
+        let pollOverrides = club.pollOverrideLog
+            .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
+            .map {
+                MemberShareSnapshot.PollOverride(
+                    pollID: $0.pollID,
+                    statusRaw: $0.statusRaw,
+                    winnerSubmissionID: $0.winnerSubmissionID,
+                    updatedAt: $0.updatedAt,
+                    actorMemberID: $0.actorMemberID
+                )
+            }
+        let meetingOverrides = club.meetingOverrideLog
+            .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
+            .map {
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: $0.meetingID,
+                    title: $0.title,
+                    scheduledAt: $0.scheduledAt,
+                    hostName: $0.hostName,
+                    location: $0.location,
+                    meetingURL: $0.meetingURL,
+                    reminderOffsetsRaw: $0.reminderOffsetsRaw,
+                    agenda: $0.agenda,
+                    completedAt: $0.completedAt,
+                    updatedAt: $0.updatedAt,
+                    actorMemberID: $0.actorMemberID,
+                    detailsUpdatedAt: $0.detailsUpdatedAt,
+                    completionUpdatedAt: $0.completionUpdatedAt
+                )
+            }
 
         return MemberShareSnapshot(
             capturedAt: capturedAt,
@@ -219,8 +279,10 @@ enum MemberShareSnapshotStore {
             notes: notePayloads,
             prompts: promptPayloads,
             polls: pollPayloads,
+            pollOverrides: pollOverrides,
             votes: votePayloads,
             meetings: meetingPayloads,
+            meetingOverrides: meetingOverrides,
             rsvps: rsvpPayloads
         )
     }
@@ -260,7 +322,11 @@ enum MemberShareSnapshotStore {
             agenda: meeting.agenda,
             createdAt: meeting.createdAt,
             completedAt: meeting.completedAt,
-            submissionSelectionID: meeting.bookSubmission?.selectionID
+            submissionSelectionID: meeting.bookSubmission?.selectionID,
+            detailsUpdatedAt: meeting.detailsUpdatedAt,
+            detailsUpdatedByMemberID: meeting.detailsUpdatedByMemberID,
+            completionUpdatedAt: meeting.completionUpdatedAt,
+            completionUpdatedByMemberID: meeting.completionUpdatedByMemberID
         )
     }
 

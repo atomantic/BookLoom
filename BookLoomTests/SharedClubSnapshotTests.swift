@@ -17,7 +17,9 @@ final class SharedClubSnapshotTests: XCTestCase {
         let prefixes = [
             StatusOverrideStore.prefix,
             SubmissionDetailsOverrideStore.prefix,
-            SubmissionDeletionStore.prefix
+            SubmissionDeletionStore.prefix,
+            PollOverrideStore.prefix,
+            MeetingOverrideStore.prefix
         ]
         let defaults = UserDefaults.standard
         for key in defaults.dictionaryRepresentation().keys
@@ -928,7 +930,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         return club
     }
 
-    private func lenaProposal(_ name: String, at date: Date) -> MemberShareSnapshot {
+    private func lenaProposal(_ name: String, at date: Date, baseNameUpdatedAt: Date? = nil) -> MemberShareSnapshot {
         MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 5_000),
             authorMemberID: "member-lena",
@@ -936,9 +938,985 @@ final class SharedClubSnapshotTests: XCTestCase {
             nameProposal: MemberShareSnapshot.NameProposal(
                 name: name,
                 updatedAt: date,
-                proposerMemberID: "member-lena"
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: baseNameUpdatedAt
             )
         )
+    }
+
+    func test_versionedProposalFromEarlierVersionNeverReplacesOwnerRenameEvenAfterProposalDate() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        let initialVersion = Date(timeIntervalSince1970: 5_000)
+        club.nameUpdatedAt = initialVersion
+        context.insert(club)
+
+        // Admin's clock is running a day ahead when proposing against initialVersion.
+        let futureProposalDate = Date.now.addingTimeInterval(86_400)
+        let staleProposal = lenaProposal("Stale Admin Name", at: futureProposalDate, baseNameUpdatedAt: initialVersion)
+
+        // Owner renames the club today, advancing the name version.
+        XCTAssertTrue(try ClubAdminService.rename(
+            club,
+            to: "Owner's Choice",
+            context: context,
+            localMemberID: "member-alex",
+            localMemberName: "Alex"
+        ))
+        let ownerVersion = club.nameUpdatedAt
+        XCTAssertNotEqual(ownerVersion, initialVersion)
+
+        // Even after the merge clock passes the proposal's date, the stale base never wins.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [staleProposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: futureProposalDate.addingTimeInterval(3_600)
+        )
+
+        XCTAssertEqual(club.name, "Owner's Choice")
+        XCTAssertEqual(club.nameUpdatedAt, ownerVersion)
+    }
+
+    func test_versionedProposalAppliedWhenClubHasFarFutureNameUpdatedAt() throws {
+        let context = try makeContext()
+        let farFuture = Date.now.addingTimeInterval(10 * 365 * 86_400)
+
+        let ownerClub = makeClubWithAdminLena()
+        ownerClub.nameUpdatedAt = farFuture
+        ownerClub.clubMetaUpdatedAt = Date(timeIntervalSince1970: 9_000)
+        context.insert(ownerClub)
+
+        // Admin device has synced the owner's far-future nameUpdatedAt, then renames.
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = farFuture
+        adminClub.ownerPublishedNameUpdatedAt = farFuture
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Admin Fixed Name",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, farFuture)
+
+        let adminSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(adminSnapshot.nameProposal?.baseNameUpdatedAt, farFuture)
+
+        let mergeNow = Date.now
+        try MemberShareSnapshotStore.merge(
+            snapshots: [adminSnapshot],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: mergeNow
+        )
+
+        XCTAssertEqual(ownerClub.name, "Admin Fixed Name")
+        XCTAssertGreaterThan(ownerClub.nameUpdatedAt, farFuture)
+        XCTAssertGreaterThan(ownerClub.clubMetaUpdatedAt, Date(timeIntervalSince1970: 9_000))
+    }
+
+    func test_appliedVersionedProposalIsNotReappliedOnLaterMerges() throws {
+        let context = try makeContext()
+        let club = makeClubWithAdminLena()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        club.nameUpdatedAt = baseVersion
+        context.insert(club)
+
+        let proposal = lenaProposal("Sunday Mornings", at: Date(timeIntervalSince1970: 5_500), baseNameUpdatedAt: baseVersion)
+        let firstMergeNow = Date(timeIntervalSince1970: 6_000)
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [proposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: firstMergeNow
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        let adoptedNameVersion = club.nameUpdatedAt
+        let adoptedMetaVersion = club.clubMetaUpdatedAt
+        XCTAssertGreaterThan(adoptedNameVersion, baseVersion)
+
+        // Re-merging the exact same proposal at a later clock must be a no-op.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [proposal],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: firstMergeNow.addingTimeInterval(120)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Mornings")
+        XCTAssertEqual(club.nameUpdatedAt, adoptedNameVersion)
+        XCTAssertEqual(club.clubMetaUpdatedAt, adoptedMetaVersion)
+    }
+
+    func test_competingVersionedProposalsChooseByUpdatedAtThenProposerID() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+
+        func makeAdminSnapshot(memberID: String, name: String, updatedAt: Date) -> MemberShareSnapshot {
+            MemberShareSnapshot(
+                capturedAt: Date(timeIntervalSince1970: 6_000),
+                authorMemberID: memberID,
+                authorName: memberID,
+                nameProposal: MemberShareSnapshot.NameProposal(
+                    name: name,
+                    updatedAt: updatedAt,
+                    proposerMemberID: memberID,
+                    baseNameUpdatedAt: baseVersion
+                )
+            )
+        }
+
+        // Different updatedAt: newer updatedAt wins regardless of snapshot order.
+        let earlier = makeAdminSnapshot(memberID: "member-zoe", name: "Earlier Name", updatedAt: Date(timeIntervalSince1970: 5_100))
+        let later = makeAdminSnapshot(memberID: "member-bob", name: "Later Name", updatedAt: Date(timeIntervalSince1970: 5_200))
+        for order in [[earlier, later], [later, earlier]] {
+            let club = makeClubWithAdminLena()
+            club.setAdmin(true, memberID: "member-bob")
+            club.setAdmin(true, memberID: "member-zoe")
+            club.nameUpdatedAt = baseVersion
+            context.insert(club)
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: order,
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: Date(timeIntervalSince1970: 6_000)
+            )
+            XCTAssertEqual(club.name, "Later Name")
+        }
+
+        // Tied updatedAt: lexicographically greater proposerMemberID wins stably.
+        let tiedAt = Date(timeIntervalSince1970: 5_300)
+        let bob = makeAdminSnapshot(memberID: "member-bob", name: "Bob's Club", updatedAt: tiedAt)
+        let lena = makeAdminSnapshot(memberID: "member-lena", name: "Lena's Club", updatedAt: tiedAt)
+        for order in [[bob, lena], [lena, bob]] {
+            let club = makeClubWithAdminLena()
+            club.setAdmin(true, memberID: "member-bob")
+            club.nameUpdatedAt = baseVersion
+            context.insert(club)
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: order,
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: Date(timeIntervalSince1970: 6_000)
+            )
+            XCTAssertEqual(club.name, "Lena's Club")
+        }
+    }
+
+    func test_adminMultipleRenamesPreserveBaseAndClearAfterOwnerPublishesNewVersion() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = baseVersion
+        adminClub.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "First Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, baseVersion)
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Second Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, baseVersion, "A second rename before owner adoption keeps the original owner base version")
+
+        let pendingSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(pendingSnapshot.nameProposal?.name, "Second Draft")
+        XCTAssertEqual(pendingSnapshot.nameProposal?.baseNameUpdatedAt, baseVersion)
+
+        // Once the owner publishes a new name version, the admin's pending base clears.
+        let ownerAdopted = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 7_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Second Draft",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 6_500)
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerAdopted],
+            localSnapshot: pendingSnapshot,
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date(timeIntervalSince1970: 7_000)
+        )
+
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt)
+        XCTAssertNil(adminClub.pendingNameProposalName)
+        XCTAssertNil(adminClub.pendingNameProposalUpdatedAt)
+        XCTAssertEqual(adminClub.nameUpdatedAt, Date(timeIntervalSince1970: 6_500))
+        let postAdoptionSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertNil(postAdoptionSnapshot.nameProposal)
+    }
+
+    func test_remoteMergeAtSameVersionPreservesUnpublishedLocalAdminDraft() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = baseVersion
+        adminClub.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Lena's Unpublished Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+
+        // Owner snapshot still carries the old name at the same version, and
+        // localSnapshot is nil (e.g. remote-only refresh before publish).
+        let staleOwner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_100),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: baseVersion
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [staleOwner],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+
+        XCTAssertEqual(adminClub.name, "Lena's Unpublished Draft")
+        let outgoing = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(outgoing.nameProposal?.name, "Lena's Unpublished Draft")
+        XCTAssertEqual(outgoing.nameProposal?.baseNameUpdatedAt, baseVersion)
+    }
+
+    func test_nonOwnerRenameAfterLegacyProposalUsesOwnerPublishedVersionAsBase() throws {
+        let context = try makeContext()
+        let ownerVersion = Date(timeIntervalSince1970: 5_000)
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.setAdmin(true, memberID: "member-bob")
+        context.insert(adminClub)
+        try context.save()
+
+        let ownerSnap = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_100),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 3,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena", "member-bob"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: ownerVersion
+            )
+        )
+        let legacyBob = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_600),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Legacy Bob Name",
+                updatedAt: Date(timeIntervalSince1970: 5_500),
+                proposerMemberID: "member-bob"
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnap, legacyBob],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+        XCTAssertEqual(adminClub.name, "Legacy Bob Name")
+        XCTAssertEqual(adminClub.nameUpdatedAt, Date(timeIntervalSince1970: 5_500))
+        XCTAssertEqual(adminClub.ownerPublishedNameUpdatedAt, ownerVersion)
+
+        // Lena now renames; her base must be ownerVersion, not Bob's legacy timestamp.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Lena's New Name",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, ownerVersion)
+    }
+
+    func test_futureSkewedVersionedProposalDoesNotOutrankNormalClockCompetingProposal() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        let mergeNow = Date(timeIntervalSince1970: 6_000)
+
+        let normalProposal = MemberShareSnapshot(
+            capturedAt: mergeNow,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Normal Clock Name",
+                updatedAt: Date(timeIntervalSince1970: 5_900),
+                proposerMemberID: "member-bob",
+                baseNameUpdatedAt: baseVersion
+            )
+        )
+        let futureSkewedProposal = MemberShareSnapshot(
+            capturedAt: mergeNow,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Future Skewed Name",
+                updatedAt: mergeNow.addingTimeInterval(86_400),
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: baseVersion
+            )
+        )
+
+        for order in [[normalProposal, futureSkewedProposal], [futureSkewedProposal, normalProposal]] {
+            let club = makeClubWithAdminLena()
+            club.setAdmin(true, memberID: "member-bob")
+            club.nameUpdatedAt = baseVersion
+            context.insert(club)
+
+            try MemberShareSnapshotStore.merge(
+                snapshots: order,
+                into: club,
+                context: context,
+                localMemberID: "member-alex",
+                now: mergeNow
+            )
+            XCTAssertEqual(club.name, "Normal Clock Name")
+        }
+    }
+
+    func test_adminSecondDraftRebasesWhenOwnerAdoptsEarlierDraftFromSameAdmin() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+
+        let ownerClub = makeClubWithAdminLena()
+        ownerClub.nameUpdatedAt = baseVersion
+        ownerClub.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(ownerClub)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = baseVersion
+        adminClub.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(adminClub)
+        try context.save()
+
+        // Admin submits first draft and publishes it.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "First Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        let firstDraftSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+
+        // Owner adopts the first draft and publishes ClubMeta with adoption receipt.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [firstDraftSnapshot],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+        let ownerVersion2 = ownerClub.nameUpdatedAt
+        let ownerSnapshot = MemberShareSnapshotStore.snapshot(
+            from: ownerClub,
+            context: context,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            includeClubMeta: true
+        )
+        XCTAssertEqual(ownerSnapshot.clubMeta?.adoptedNameProposal?.proposerMemberID, "member-lena")
+
+        // Before receiving owner's acknowledgement, admin edits a second time.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Second Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+
+        // Admin receives owner's adoption of the first draft -> second draft rebases to ownerVersion2.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnapshot],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+        XCTAssertEqual(adminClub.name, "Second Draft")
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Second Draft")
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, ownerVersion2)
+
+        // Admin publishes the rebased second draft and owner adopts it.
+        let secondDraftSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(secondDraftSnapshot.nameProposal?.baseNameUpdatedAt, ownerVersion2)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [secondDraftSnapshot],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date.now.addingTimeInterval(20)
+        )
+        XCTAssertEqual(ownerClub.name, "Second Draft")
+    }
+
+    func test_adminRenameBeforeFirstPostUpgradeOwnerSyncDefersBaseUntilMetadataArrives() throws {
+        let context = try makeContext()
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        // Simulate pre-upgrade state where a legacy proposal timestamp is in nameUpdatedAt
+        // and ownerPublishedNameUpdatedAt has not yet been populated.
+        adminClub.nameUpdatedAt = Date(timeIntervalSince1970: 5_500)
+        adminClub.ownerPublishedNameUpdatedAt = nil
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Deferred Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt, "Must not stamp an unverified legacy timestamp as base")
+        let beforeOwnerSync = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertNil(beforeOwnerSync.nameProposal, "Withhold draft until owner version is known")
+
+        // Owner metadata arrives with true version 5_000: because the pre-upgrade
+        // edit was made without a verified owner version, preserve the draft
+        // without auto-publishing until the admin confirms against the synced name.
+        let ownerVersion = Date(timeIntervalSince1970: 5_000)
+        let ownerSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_600),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: ownerVersion
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnapshot],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+        XCTAssertEqual(adminClub.ownerPublishedNameUpdatedAt, ownerVersion)
+        XCTAssertEqual(adminClub.name, "Sunday Pages")
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Deferred Draft")
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt)
+
+        let unconfirmedSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertNil(unconfirmedSnapshot.nameProposal, "Unverified draft must not auto-publish before confirmation")
+
+        // Confirming the rename now binds it to the verified ownerVersion.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Deferred Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, ownerVersion)
+        let confirmedSnapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(confirmedSnapshot.nameProposal?.name, "Deferred Draft")
+        XCTAssertEqual(confirmedSnapshot.nameProposal?.baseNameUpdatedAt, ownerVersion)
+    }
+
+    func test_delayedOlderOwnerSnapshotDoesNotRollBackOwnerVersionOrClearNewerDraft() throws {
+        let context = try makeContext()
+        let v1 = Date(timeIntervalSince1970: 5_000)
+        let v2 = Date(timeIntervalSince1970: 6_000)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.name = "Version 2 Name"
+        adminClub.nameUpdatedAt = v2
+        adminClub.ownerPublishedNameUpdatedAt = v2
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Lena V2 Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, v2)
+
+        // A delayed owner snapshot carrying older name version V1 arrives.
+        let delayedV1Owner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_500),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Version 1 Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: v1
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [delayedV1Owner],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+
+        XCTAssertEqual(adminClub.ownerPublishedNameUpdatedAt, v2)
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Lena V2 Draft")
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, v2)
+        XCTAssertEqual(adminClub.name, "Lena V2 Draft")
+    }
+
+    func test_adoptionReceiptFromDifferentBaseVersionDoesNotRebaseStaleDraft() throws {
+        let context = try makeContext()
+        let v1 = Date(timeIntervalSince1970: 5_000)
+        let v2 = Date(timeIntervalSince1970: 6_000)
+        let v3 = Date(timeIntervalSince1970: 7_000)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = v1
+        adminClub.ownerPublishedNameUpdatedAt = v1
+        context.insert(adminClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Stale V1 Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertEqual(adminClub.pendingNameProposalBaseUpdatedAt, v1)
+
+        // Owner moved to V2 directly, then adopted Lena's other device's V2-based
+        // proposal at V3 with an earlier updatedAt than this device's stale V1 draft.
+        let ownerV3 = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 7_100),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "V3 Adopted Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: v3,
+                adoptedNameProposal: MemberShareSnapshot.AdoptedNameProposal(
+                    proposerMemberID: "member-lena",
+                    updatedAt: Date(timeIntervalSince1970: 6_500),
+                    baseNameUpdatedAt: v2
+                )
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerV3],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+
+        XCTAssertNil(adminClub.pendingNameProposalName, "Stale V1 draft must not rebase onto V3 when receipt was based on V2")
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt)
+        XCTAssertEqual(adminClub.name, "V3 Adopted Name")
+    }
+
+    func test_preUpgradeAdminRenameMigratesToPendingDraftOnFirstRefreshBeforePublish() throws {
+        let context = try makeContext()
+        let ownerVersion = Date(timeIntervalSince1970: 5_000)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.name = "Pre-Upgrade Local Edit"
+        adminClub.nameUpdatedAt = Date(timeIntervalSince1970: 5_500)
+        adminClub.ownerPublishedNameUpdatedAt = nil
+        context.insert(adminClub)
+        try context.save()
+
+        // First post-upgrade refresh arrives before any publish.
+        let ownerSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_600),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Sunday Pages",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: ownerVersion
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerSnapshot],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(adminClub.ownerPublishedNameUpdatedAt, ownerVersion)
+        XCTAssertEqual(adminClub.name, "Sunday Pages")
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Pre-Upgrade Local Edit")
+        XCTAssertEqual(adminClub.pendingNameProposalUpdatedAt, Date(timeIntervalSince1970: 5_500))
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt)
+    }
+
+    func test_spoofedProposerIDInNonAdminSnapshotIsIgnoredInMerge() throws {
+        let context = try makeContext()
+        let baseVersion = Date(timeIntervalSince1970: 5_000)
+        let club = makeClubWithAdminLena()
+        club.nameUpdatedAt = baseVersion
+        club.ownerPublishedNameUpdatedAt = baseVersion
+        context.insert(club)
+
+        // Non-admin Bob authors a snapshot carrying a proposal that claims Lena's member ID.
+        let spoofed = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_500),
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "Spoofed Name",
+                updatedAt: Date(timeIntervalSince1970: 5_400),
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: baseVersion
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [spoofed],
+            into: club,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date(timeIntervalSince1970: 6_000)
+        )
+
+        XCTAssertEqual(club.name, "Sunday Pages")
+        XCTAssertEqual(club.nameUpdatedAt, baseVersion)
+    }
+
+    func test_mixedVersionOwnerUpdateWithoutReceiptPreservesNewerAdminDraftForConfirmation() throws {
+        let context = try makeContext()
+        let v1 = Date(timeIntervalSince1970: 5_000)
+        let v2 = Date(timeIntervalSince1970: 6_000)
+
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.nameUpdatedAt = v1
+        adminClub.ownerPublishedNameUpdatedAt = v1
+        context.insert(adminClub)
+        try context.save()
+
+        // Admin saves first draft, then quickly edits a second draft.
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "First Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+        XCTAssertTrue(try ClubAdminService.rename(
+            adminClub,
+            to: "Second Draft",
+            context: context,
+            localMemberID: "member-lena",
+            localMemberName: "Lena"
+        ))
+
+        // An older owner client adopts "First Draft" and publishes v2 without an adoption receipt.
+        let legacyOwnerV2 = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_100),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "First Draft",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                inviteURLString: nil,
+                nameUpdatedAt: v2,
+                adoptedNameProposal: nil
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [legacyOwnerV2],
+            into: adminClub,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date.now.addingTimeInterval(10)
+        )
+
+        XCTAssertEqual(adminClub.name, "First Draft")
+        XCTAssertEqual(adminClub.ownerPublishedNameUpdatedAt, v2)
+        XCTAssertEqual(adminClub.pendingNameProposalName, "Second Draft", "Second draft is preserved for confirmation")
+        XCTAssertNil(adminClub.pendingNameProposalBaseUpdatedAt, "Base is cleared so it does not auto-publish without confirmation")
+    }
+
+    func test_ownerIgnoresDelayedClubMetaMissingNameUpdatedAt() throws {
+        let context = try makeContext()
+        let ownerClub = makeClubWithAdminLena()
+        context.insert(ownerClub)
+        try context.save()
+
+        XCTAssertTrue(try ClubAdminService.rename(
+            ownerClub,
+            to: "Owner New Name",
+            context: context,
+            localMemberID: "member-alex",
+            localMemberName: "Alex"
+        ))
+        let ownerVersion = ownerClub.nameUpdatedAt
+
+        // A delayed legacy owner snapshot arrives with a newer metadataUpdatedAt
+        // but nil nameUpdatedAt (treated as .distantPast). It must not overwrite
+        // the owner's newer name.
+        let delayedLegacyOwner = MemberShareSnapshot(
+            capturedAt: Date.now.addingTimeInterval(60),
+            authorMemberID: "member-alex-old",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Old Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                metadataUpdatedAt: Date.now.addingTimeInterval(60),
+                inviteURLString: nil,
+                nameUpdatedAt: nil
+            )
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [delayedLegacyOwner],
+            into: ownerClub,
+            context: context,
+            localMemberID: "member-alex",
+            now: Date.now.addingTimeInterval(60)
+        )
+
+        XCTAssertEqual(ownerClub.name, "Owner New Name")
+        XCTAssertEqual(ownerClub.nameUpdatedAt, ownerVersion)
+    }
+
+    func test_ownerNameSelectedByNameVersionIndependentlyOfMetadataClock() throws {
+        let context = try makeContext()
+        let v2 = Date(timeIntervalSince1970: 5_000)
+        let v3 = Date(timeIntervalSince1970: 6_000)
+        let club = makeClubWithAdminLena()
+        club.ownerUserRecordName = "cloud-alex"
+        club.name = "Version 2 Name"
+        club.nameUpdatedAt = v2
+        club.ownerPublishedNameUpdatedAt = v2
+        context.insert(club)
+        try context.save()
+
+        // Snapshot A has newer metadataUpdatedAt but older nameUpdatedAt (v2).
+        let newerMetaOlderName = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 7_000),
+            authorMemberID: "member-alex-mac",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Version 2 Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 3,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 7_000),
+                inviteURLString: nil,
+                nameUpdatedAt: v2
+            )
+        )
+        // Snapshot B has older metadataUpdatedAt but newer nameUpdatedAt (v3).
+        let olderMetaNewerName = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_500),
+            authorMemberID: "member-alex-phone",
+            authorName: "Alex",
+            clubMeta: MemberShareSnapshot.ClubMeta(
+                name: "Version 3 Name",
+                createdAt: Date(timeIntervalSince1970: 1_000),
+                cloudZoneName: "BookClub-Test",
+                shareParticipantCount: 2,
+                creatorMemberID: "member-alex",
+                adminMemberIDs: ["member-lena"],
+                removedMemberIDs: [],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 6_500),
+                inviteURLString: nil,
+                nameUpdatedAt: v3
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [newerMetaOlderName, olderMetaNewerName],
+            into: club,
+            context: context,
+            localMemberID: "member-lena",
+            now: Date(timeIntervalSince1970: 7_100)
+        )
+
+        XCTAssertEqual(club.name, "Version 3 Name")
+        XCTAssertEqual(club.ownerPublishedNameUpdatedAt, v3)
+        XCTAssertEqual(club.shareParticipantCount, 3, "Non-name ClubMeta fields still come from the latest metadataUpdatedAt snapshot")
+    }
+
+    func test_preUpgradeAdminRenameStillEmitsLegacyProposalBeforeFirstPostUpgradeMerge() throws {
+        let context = try makeContext()
+        let adminClub = makeClubWithAdminLena()
+        adminClub.ownerUserRecordName = "cloud-alex"
+        adminClub.name = "Pre-Upgrade Rename"
+        adminClub.nameUpdatedAt = Date(timeIntervalSince1970: 5_500)
+        adminClub.ownerPublishedNameUpdatedAt = nil
+        context.insert(adminClub)
+        try context.save()
+
+        let snapshot = MemberShareSnapshotStore.snapshot(
+            from: adminClub,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(snapshot.nameProposal?.name, "Pre-Upgrade Rename")
+        XCTAssertEqual(snapshot.nameProposal?.updatedAt, Date(timeIntervalSince1970: 5_500))
+        XCTAssertNil(snapshot.nameProposal?.baseNameUpdatedAt)
     }
 
     func test_nonAdminNameProposalIsIgnored() throws {
@@ -1202,6 +2180,1040 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(submissions.isEmpty)
     }
 
+    func test_nonCreatorPollClosureOverridePublishesPersistsAcrossRefreshAndPrunesOnRemoteConvergence() throws {
+        let context = try makeContext()
+        let zone = "BookClub-PollOverride-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let openPollPayload = MemberShareSnapshot.PollPayload(
+            pollID: "poll-1",
+            createdByMemberID: "member-alex",
+            title: "Next Book",
+            createdAt: Date(timeIntervalSince1970: 1_000),
+            closesAt: nil,
+            statusRaw: SelectionPollStatus.open.rawValue,
+            isAnonymousResults: true,
+            candidateIDsRaw: "sel-a,sel-b",
+            winnerSubmissionID: ""
+        )
+        let alexOpenSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [openPollPayload]
+        )
+
+        // Initial merge on Lena's device imports Alex's open poll.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexOpenSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        let poll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(poll.status, .open)
+
+        // Lena (non-creator) promotes winner and records a poll override.
+        poll.status = .closed
+        poll.winnerSubmissionID = "sel-a"
+        SelectionPollCoordinator.recordPollOverride(
+            poll,
+            in: club,
+            actorMemberID: "member-lena",
+            updatedAt: Date(timeIntervalSince1970: 2_500)
+        )
+
+        let lenaSnapshot = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 2_600)
+        )
+        XCTAssertTrue(lenaSnapshot.polls.isEmpty, "Non-creator should not emit canonical PollPayload")
+        XCTAssertEqual(lenaSnapshot.pollOverrides?.count, 1)
+        XCTAssertEqual(lenaSnapshot.pollOverrides?.first?.statusRaw, SelectionPollStatus.closed.rawValue)
+        XCTAssertEqual(lenaSnapshot.pollOverrides?.first?.winnerSubmissionID, "sel-a")
+
+        // Next refresh on Lena's device before Alex has converged: poll stays closed
+        // and Lena's override is NOT pruned on self-echo.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexOpenSnapshot, lenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        let refreshedPoll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(refreshedPoll.status, .closed)
+        XCTAssertEqual(refreshedPoll.winnerSubmissionID, "sel-a")
+        XCTAssertEqual(club.pollOverrideLog.count, 1, "Must not prune on self-echo before canonical author converges")
+
+        // A legacy canonical snapshot without a revision must NOT prune Lena's override.
+        let alexLegacyClosedSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_900),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: "sel-a"
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexLegacyClosedSnapshot, lenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        XCTAssertEqual(club.pollOverrideLog.count, 1, "Must retain override when canonical poll has no revision")
+
+        // Merge Lena's snapshot on Alex's device and publish Alex's response through
+        // the production snapshot builder, then verify Lena prunes her override.
+        let alexContext = try makeContext()
+        let alexClub = try makeJoinedClub(zone: "BookClub-PollAlex-\(UUID().uuidString)", in: alexContext)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexOpenSnapshot, lenaSnapshot],
+            into: alexClub,
+            context: alexContext,
+            localMemberID: "member-alex"
+        )
+        let alexClosedSnapshot = MemberShareSnapshotStore.snapshot(
+            from: alexClub,
+            context: alexContext,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 3_000)
+        )
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.statusRaw, SelectionPollStatus.closed.rawValue)
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.winnerSubmissionID, "sel-a")
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.statusUpdatedAt, Date(timeIntervalSince1970: 2_500))
+        XCTAssertEqual(alexClosedSnapshot.polls.first?.statusUpdatedByMemberID, "member-lena")
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexClosedSnapshot, lenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        XCTAssertTrue(club.pollOverrideLog.isEmpty, "Should prune once canonical poll acknowledges the revision")
+    }
+
+    func test_nonHostMeetingEditAndCompletionOverridesConvergeAndSanitizeURL() throws {
+        let context = try makeContext()
+        let zone = "BookClub-MeetingOverride-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let originalDate = Date(timeIntervalSince1970: 5_000)
+        let alexMeetingPayload = MemberShareSnapshot.MeetingPayload(
+            meetingID: "meeting-1",
+            title: "Initial Title",
+            scheduledAt: originalDate,
+            hostName: "Alex",
+            hostMemberID: "member-alex",
+            location: "Library",
+            meetingURL: "https://example.com/original",
+            reminderOffsetsRaw: "1440,60",
+            agenda: "Initial agenda",
+            createdAt: Date(timeIntervalSince1970: 1_000),
+            completedAt: nil,
+            submissionSelectionID: nil
+        )
+        let alexInitialSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            meetings: [alexMeetingPayload]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexInitialSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        let rescheduledDate = Date(timeIntervalSince1970: 6_000)
+        let completedDate = Date(timeIntervalSince1970: 6_500)
+        meeting.title = "Rescheduled Discussion"
+        meeting.scheduledAt = rescheduledDate
+        meeting.hostName = "Lena"
+        meeting.location = "Coffee Shop"
+        meeting.meetingURL = "javascript:alert(1)"
+        meeting.reminderOffsetsRaw = "60"
+        meeting.agenda = "Updated agenda"
+        ClubMeetingEditor.recordDetailsOverride(
+            meeting,
+            in: club,
+            actorMemberID: "member-lena",
+            updatedAt: Date(timeIntervalSince1970: 2_500)
+        )
+        meeting.completedAt = completedDate
+        ClubMeetingEditor.recordCompletionOverride(
+            meeting,
+            in: club,
+            actorMemberID: "member-lena",
+            updatedAt: Date(timeIntervalSince1970: 2_550)
+        )
+
+        let lenaSnapshot = MemberShareSnapshotStore.snapshot(
+            from: club,
+            context: context,
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            includeClubMeta: false,
+            capturedAt: Date(timeIntervalSince1970: 2_600)
+        )
+        XCTAssertTrue(lenaSnapshot.meetings.isEmpty, "Non-host should not emit canonical MeetingPayload")
+        XCTAssertEqual(lenaSnapshot.meetingOverrides?.count, 1)
+
+        // Verify a fresh peer context receives both edited details and completion from Lena's snapshot,
+        // and directly verify that a raw incoming unsafe meetingURL override is sanitized by the merger.
+        let peerContext = try makeContext()
+        let peerClub = try makeJoinedClub(zone: "BookClub-MeetingPeer-\(UUID().uuidString)", in: peerContext)
+        let rawUnsafeOverrideSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_600),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Rescheduled Discussion",
+                    scheduledAt: rescheduledDate,
+                    hostName: "Lena",
+                    location: "Coffee Shop",
+                    meetingURL: "javascript:alert(1)",
+                    reminderOffsetsRaw: "60",
+                    agenda: "Updated agenda",
+                    completedAt: completedDate,
+                    updatedAt: Date(timeIntervalSince1970: 2_550),
+                    actorMemberID: "member-lena",
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 2_500),
+                    completionUpdatedAt: Date(timeIntervalSince1970: 2_550)
+                )
+            ]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexInitialSnapshot, rawUnsafeOverrideSnapshot],
+            into: peerClub,
+            context: peerContext,
+            localMemberID: "member-sam"
+        )
+        let peerMeeting = try XCTUnwrap(try peerContext.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(peerMeeting.title, "Rescheduled Discussion")
+        XCTAssertEqual(peerMeeting.scheduledAt, rescheduledDate)
+        XCTAssertEqual(peerMeeting.hostName, "Lena")
+        XCTAssertEqual(peerMeeting.location, "Coffee Shop")
+        XCTAssertEqual(peerMeeting.meetingURL, "", "Unsafe meeting URLs in incoming overrides must be sanitized by the merger")
+        XCTAssertEqual(peerMeeting.reminderOffsetsRaw, "60")
+        XCTAssertEqual(peerMeeting.agenda, "Updated agenda")
+        XCTAssertEqual(peerMeeting.completedAt, completedDate)
+
+        // Merge with self-echo before host converges: edits persist, unsafe URL sanitized, override retained.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexInitialSnapshot, lenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        let merged = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(merged.title, "Rescheduled Discussion")
+        XCTAssertEqual(merged.scheduledAt, rescheduledDate)
+        XCTAssertEqual(merged.hostName, "Lena")
+        XCTAssertEqual(merged.location, "Coffee Shop")
+        XCTAssertEqual(merged.meetingURL, "", "Unsafe meeting URLs in overrides must be sanitized")
+        XCTAssertEqual(merged.reminderOffsetsRaw, "60")
+        XCTAssertEqual(merged.agenda, "Updated agenda")
+        XCTAssertEqual(merged.completedAt, completedDate)
+        XCTAssertEqual(club.meetingOverrideLog.count, 1, "Must not prune on self-echo before host converges")
+
+        // A newer remote override (e.g. host reopening the meeting at T2 > T1) wins and prunes Lena's older override.
+        let alexReopenOverride = MemberShareSnapshot.MeetingOverride(
+            meetingID: "meeting-1",
+            title: "Rescheduled Discussion",
+            scheduledAt: rescheduledDate,
+            hostName: "Lena",
+            location: "Coffee Shop",
+            meetingURL: "https://example.com/valid",
+            reminderOffsetsRaw: "60",
+            agenda: "Updated agenda",
+            completedAt: nil,
+            updatedAt: Date(timeIntervalSince1970: 3_000),
+            actorMemberID: "member-alex"
+        )
+        let alexReopenSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_100),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            meetings: [alexMeetingPayload],
+            meetingOverrides: [alexReopenOverride]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexReopenSnapshot, lenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        let reopened = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertNil(reopened.completedAt)
+        XCTAssertEqual(reopened.meetingURL, "https://example.com/valid")
+        XCTAssertTrue(club.meetingOverrideLog.isEmpty, "Older local override should prune when superseded by a newer remote override")
+    }
+
+    func test_concurrentMeetingRescheduleAndCompletionMergeIndependently() throws {
+        let context = try makeContext()
+        let zone = "BookClub-MeetingConcurrent-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let originalDate = Date(timeIntervalSince1970: 5_000)
+        let rescheduledDate = Date(timeIntervalSince1970: 6_000)
+        let completedDate = Date(timeIntervalSince1970: 6_500)
+        let hostSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-1",
+                    title: "Original Title",
+                    scheduledAt: originalDate,
+                    hostName: "Alex",
+                    hostMemberID: "member-alex",
+                    location: "Library",
+                    meetingURL: "https://example.com/original",
+                    reminderOffsetsRaw: "1440,60",
+                    agenda: "Original agenda",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil
+                )
+            ]
+        )
+        let rescheduleOverride = MemberShareSnapshot.MeetingOverride(
+            meetingID: "meeting-1",
+            title: "Rescheduled Title",
+            scheduledAt: rescheduledDate,
+            hostName: "Lena",
+            location: "Park",
+            meetingURL: "https://example.com/new",
+            reminderOffsetsRaw: "60",
+            agenda: "New agenda",
+            completedAt: nil,
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            actorMemberID: "member-lena",
+            detailsUpdatedAt: Date(timeIntervalSince1970: 2_500),
+            completionUpdatedAt: nil
+        )
+        // Sam completes the meeting later from a stale copy with old schedule/location.
+        let completionOverride = MemberShareSnapshot.MeetingOverride(
+            meetingID: "meeting-1",
+            title: "Original Title",
+            scheduledAt: originalDate,
+            hostName: "Alex",
+            location: "Library",
+            meetingURL: "https://example.com/original",
+            reminderOffsetsRaw: "1440,60",
+            agenda: "Original agenda",
+            completedAt: completedDate,
+            updatedAt: Date(timeIntervalSince1970: 2_600),
+            actorMemberID: "member-sam",
+            detailsUpdatedAt: nil,
+            completionUpdatedAt: Date(timeIntervalSince1970: 2_600)
+        )
+        let lenaSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_550),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            meetingOverrides: [rescheduleOverride]
+        )
+        let samSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_650),
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            meetingOverrides: [completionOverride]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [hostSnapshot, lenaSnapshot, samSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-alex"
+        )
+
+        let merged = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(merged.title, "Rescheduled Title")
+        XCTAssertEqual(merged.scheduledAt, rescheduledDate)
+        XCTAssertEqual(merged.location, "Park")
+        XCTAssertEqual(merged.agenda, "New agenda")
+        XCTAssertEqual(merged.completedAt, completedDate)
+    }
+
+    func test_staleOfflineOverrideDoesNotOverwriteNewerCanonicalRevision() throws {
+        let context = try makeContext()
+        let zone = "BookClub-StaleRevision-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        // Host already published a newer canonical edit at T2 and pruned their local override.
+        let hostCanonicalSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: "sel-b",
+                    statusUpdatedAt: Date(timeIntervalSince1970: 2_900),
+                    statusUpdatedByMemberID: "member-alex"
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-1",
+                    title: "Host Newer Title",
+                    scheduledAt: Date(timeIntervalSince1970: 7_000),
+                    hostName: "Alex",
+                    hostMemberID: "member-alex",
+                    location: "New Venue",
+                    meetingURL: "https://example.com/host",
+                    reminderOffsetsRaw: "60",
+                    agenda: "Host agenda",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil,
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 2_900),
+                    detailsUpdatedByMemberID: "member-alex",
+                    completionUpdatedAt: Date(timeIntervalSince1970: 2_900),
+                    completionUpdatedByMemberID: "member-alex"
+                )
+            ]
+        )
+
+        // Lena comes back online with older T1 overrides.
+        let staleLenaSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_100),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-a",
+                    updatedAt: Date(timeIntervalSince1970: 2_100),
+                    actorMemberID: "member-lena"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Stale Offline Title",
+                    scheduledAt: Date(timeIntervalSince1970: 5_000),
+                    hostName: "Lena",
+                    location: "Old Venue",
+                    meetingURL: "https://example.com/stale",
+                    reminderOffsetsRaw: "1440",
+                    agenda: "Stale agenda",
+                    completedAt: Date(timeIntervalSince1970: 5_500),
+                    updatedAt: Date(timeIntervalSince1970: 2_100),
+                    actorMemberID: "member-lena",
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 2_100),
+                    completionUpdatedAt: Date(timeIntervalSince1970: 2_100)
+                )
+            ]
+        )
+        club.recordPollOverride(
+            PollOverrideEntry(
+                pollID: "poll-1",
+                statusRaw: SelectionPollStatus.closed.rawValue,
+                winnerSubmissionID: "sel-a",
+                updatedAt: Date(timeIntervalSince1970: 2_100),
+                actorMemberID: "member-lena"
+            )
+        )
+        club.recordMeetingOverride(
+            MeetingOverrideEntry(
+                meetingID: "meeting-1",
+                title: "Stale Offline Title",
+                scheduledAt: Date(timeIntervalSince1970: 5_000),
+                hostName: "Lena",
+                location: "Old Venue",
+                meetingURL: "https://example.com/stale",
+                reminderOffsetsRaw: "1440",
+                agenda: "Stale agenda",
+                completedAt: Date(timeIntervalSince1970: 5_500),
+                updatedAt: Date(timeIntervalSince1970: 2_100),
+                actorMemberID: "member-lena",
+                detailsUpdatedAt: Date(timeIntervalSince1970: 2_100),
+                completionUpdatedAt: Date(timeIntervalSince1970: 2_100)
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [hostCanonicalSnapshot, staleLenaSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+
+        let poll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(poll.winnerSubmissionID, "sel-b")
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(meeting.title, "Host Newer Title")
+        XCTAssertNil(meeting.completedAt)
+        XCTAssertTrue(club.pollOverrideLog.isEmpty, "Stale poll override should prune against newer canonical revision")
+        XCTAssertTrue(club.meetingOverrideLog.isEmpty, "Stale meeting override should prune against newer canonical revision")
+    }
+
+    func test_equalTimestampOverridesResolveDeterministicallyRegardlessOfSnapshotOrder() throws {
+        let sameTimestamp = Date(timeIntervalSince1970: 2_500)
+        let hostSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: ""
+                )
+            ],
+            meetings: [emptyMeetingPayload(meetingID: "meeting-1", title: "Original")]
+        )
+        let memberASnapshot = MemberShareSnapshot(
+            capturedAt: sameTimestamp,
+            authorMemberID: "member-a",
+            authorName: "A",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-a",
+                    updatedAt: sameTimestamp,
+                    actorMemberID: "member-a"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Title A",
+                    scheduledAt: Date(timeIntervalSince1970: 6_000),
+                    hostName: "A",
+                    location: "Loc A",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: sameTimestamp,
+                    actorMemberID: "member-a",
+                    detailsUpdatedAt: sameTimestamp,
+                    completionUpdatedAt: nil
+                )
+            ]
+        )
+        let memberZSnapshot = MemberShareSnapshot(
+            capturedAt: sameTimestamp,
+            authorMemberID: "member-z",
+            authorName: "Z",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-b",
+                    updatedAt: sameTimestamp,
+                    actorMemberID: "member-z"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Title Z",
+                    scheduledAt: Date(timeIntervalSince1970: 6_000),
+                    hostName: "Z",
+                    location: "Loc Z",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: sameTimestamp,
+                    actorMemberID: "member-z",
+                    detailsUpdatedAt: sameTimestamp,
+                    completionUpdatedAt: nil
+                )
+            ]
+        )
+
+        let context1 = try makeContext()
+        let club1 = try makeJoinedClub(zone: "BookClub-Order1-\(UUID().uuidString)", in: context1)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [hostSnapshot, memberASnapshot, memberZSnapshot],
+            into: club1,
+            context: context1,
+            localMemberID: "member-alex"
+        )
+
+        let context2 = try makeContext()
+        let club2 = try makeJoinedClub(zone: "BookClub-Order2-\(UUID().uuidString)", in: context2)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [hostSnapshot, memberZSnapshot, memberASnapshot],
+            into: club2,
+            context: context2,
+            localMemberID: "member-alex"
+        )
+
+        let poll1 = try XCTUnwrap(try context1.fetch(FetchDescriptor<SelectionPoll>()).first)
+        let poll2 = try XCTUnwrap(try context2.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(poll1.winnerSubmissionID, "sel-b")
+        XCTAssertEqual(poll1.winnerSubmissionID, poll2.winnerSubmissionID)
+
+        let meeting1 = try XCTUnwrap(try context1.fetch(FetchDescriptor<ClubMeeting>()).first)
+        let meeting2 = try XCTUnwrap(try context2.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(meeting1.title, "Title Z")
+        XCTAssertEqual(meeting1.title, meeting2.title)
+    }
+
+    func test_ignoresFutureDatedAndInvalidCandidateOverrides() throws {
+        let context = try makeContext()
+        let zone = "BookClub-InvalidOverrides-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let mergeNow = Date(timeIntervalSince1970: 10_000)
+        let farFuture = mergeNow.addingTimeInterval(3_600)
+
+        let hostSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 9_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: "",
+                    statusUpdatedAt: farFuture,
+                    statusUpdatedByMemberID: "member-alex"
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-1",
+                    title: "Original",
+                    scheduledAt: Date(timeIntervalSince1970: 8_000),
+                    hostName: "Alex",
+                    hostMemberID: "member-alex",
+                    location: "Library",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil,
+                    detailsUpdatedAt: farFuture,
+                    detailsUpdatedByMemberID: "member-alex"
+                )
+            ]
+        )
+
+        let validLenaSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 9_500),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-a",
+                    updatedAt: Date(timeIntervalSince1970: 9_400),
+                    actorMemberID: "member-lena"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Valid Edit",
+                    scheduledAt: Date(timeIntervalSince1970: 8_500),
+                    hostName: "Lena",
+                    location: "Cafe",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: Date(timeIntervalSince1970: 9_400),
+                    actorMemberID: "member-lena",
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 9_400),
+                    completionUpdatedAt: nil
+                )
+            ]
+        )
+        let badSamSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 9_600),
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "not-a-candidate",
+                    updatedAt: Date(timeIntervalSince1970: 9_550),
+                    actorMemberID: "member-sam"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Far Future Title",
+                    scheduledAt: Date(timeIntervalSince1970: 9_999),
+                    hostName: "Sam",
+                    location: "Future",
+                    meetingURL: "",
+                    reminderOffsetsRaw: "60",
+                    agenda: "",
+                    completedAt: nil,
+                    updatedAt: farFuture,
+                    actorMemberID: "member-sam",
+                    detailsUpdatedAt: farFuture,
+                    completionUpdatedAt: nil
+                )
+            ]
+        )
+
+        club.recordPollOverride(
+            PollOverrideEntry(
+                pollID: "poll-1",
+                statusRaw: SelectionPollStatus.closed.rawValue,
+                winnerSubmissionID: "sel-a",
+                updatedAt: Date(timeIntervalSince1970: 9_400),
+                actorMemberID: "member-lena"
+            )
+        )
+        club.recordMeetingOverride(
+            MeetingOverrideEntry(
+                meetingID: "meeting-1",
+                title: "Valid Edit",
+                scheduledAt: Date(timeIntervalSince1970: 8_500),
+                hostName: "Lena",
+                location: "Cafe",
+                meetingURL: "",
+                reminderOffsetsRaw: "60",
+                agenda: "",
+                completedAt: nil,
+                updatedAt: Date(timeIntervalSince1970: 9_400),
+                actorMemberID: "member-lena",
+                detailsUpdatedAt: Date(timeIntervalSince1970: 9_400),
+                completionUpdatedAt: nil
+            )
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [hostSnapshot, validLenaSnapshot, badSamSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-lena",
+            now: mergeNow
+        )
+
+        let poll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(poll.status, .closed)
+        XCTAssertEqual(poll.winnerSubmissionID, "sel-a")
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(meeting.title, "Valid Edit")
+        XCTAssertEqual(club.pollOverrideLog.count, 1, "Invalid candidate and far-future canonical revisions must not prune valid poll override")
+        XCTAssertEqual(club.meetingOverrideLog.count, 1, "Far-future overrides and canonical revisions must not prune valid meeting override")
+    }
+
+    func test_refreshWithOlderCanonicalAndAbsentOverrideAuthorPreservesAcceptedOverride() throws {
+        let context = try makeContext()
+        let zone = "BookClub-AbsentOverrideAuthor-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let olderHostSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.open.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: ""
+                )
+            ],
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-1",
+                    title: "Original Title",
+                    scheduledAt: Date(timeIntervalSince1970: 5_000),
+                    hostName: "Alex",
+                    hostMemberID: "member-alex",
+                    location: "Library",
+                    meetingURL: "https://example.com/old",
+                    reminderOffsetsRaw: "1440",
+                    agenda: "Old agenda",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil
+                )
+            ]
+        )
+        let completedAt = Date(timeIntervalSince1970: 6_500)
+        let lenaOverrideSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_600),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            pollOverrides: [
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1",
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    winnerSubmissionID: "sel-a",
+                    updatedAt: Date(timeIntervalSince1970: 2_500),
+                    actorMemberID: "member-lena"
+                )
+            ],
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1",
+                    title: "Updated Title",
+                    scheduledAt: Date(timeIntervalSince1970: 6_000),
+                    hostName: "Lena",
+                    location: "Cafe",
+                    meetingURL: "https://example.com/new",
+                    reminderOffsetsRaw: "60",
+                    agenda: "New agenda",
+                    completedAt: completedAt,
+                    updatedAt: Date(timeIntervalSince1970: 2_550),
+                    actorMemberID: "member-lena",
+                    detailsUpdatedAt: Date(timeIntervalSince1970: 2_500),
+                    completionUpdatedAt: Date(timeIntervalSince1970: 2_550)
+                )
+            ]
+        )
+
+        // First merge accepts Lena's overrides on Sam's device.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [olderHostSnapshot, lenaOverrideSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-sam"
+        )
+
+        // Subsequent refresh has only Alex's older canonical payload; Lena's snapshot is absent.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [olderHostSnapshot],
+            into: club,
+            context: context,
+            localMemberID: "member-sam"
+        )
+
+        let poll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(poll.status, .closed)
+        XCTAssertEqual(poll.winnerSubmissionID, "sel-a")
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(meeting.title, "Updated Title")
+        XCTAssertEqual(meeting.location, "Cafe")
+        XCTAssertEqual(meeting.completedAt, completedAt)
+    }
+
+    func test_saveFailureRollsBackPollAndMeetingOverridesAndDeletionTombstone() throws {
+        enum SimulatedSaveError: Error { case diskFull }
+
+        let context = try makeContext()
+        let zone = "BookClub-SaveFailureRollback-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let poll = SelectionPoll(title: "Next Book")
+        context.insert(poll)
+        club.addSelectionPoll(poll)
+
+        let meeting = ClubMeeting(title: "Original Meeting")
+        context.insert(meeting)
+        club.addMeeting(meeting)
+
+        let submission = BookSubmission(
+            title: "Piranesi",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953"
+        )
+        context.insert(submission)
+        club.addSubmission(submission)
+        try context.save()
+
+        poll.status = .closed
+        poll.winnerSubmissionID = "sel-a"
+        var pollSaveAttempts = 0
+        XCTAssertThrowsError(
+            try SelectionPollCoordinator.savePollClosure(
+                poll,
+                in: club,
+                context: context,
+                actorMemberID: "member-lena",
+                actorMemberName: "Lena",
+                save: {
+                    pollSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(pollSaveAttempts, 1)
+        XCTAssertTrue(club.pollOverrideLog.isEmpty)
+        XCTAssertNil(poll.statusUpdatedAt)
+        XCTAssertEqual(poll.status, .open, "Failed save must roll back pending poll closure")
+        XCTAssertEqual(poll.winnerSubmissionID, "", "Failed save must roll back winnerSubmissionID")
+
+        meeting.title = "Edited Meeting"
+        var detailsSaveAttempts = 0
+        XCTAssertThrowsError(
+            try ClubMeetingEditor.saveDetailsEdit(
+                meeting,
+                in: club,
+                context: context,
+                actorMemberID: "member-lena",
+                actorMemberName: "Lena",
+                save: {
+                    detailsSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(detailsSaveAttempts, 1)
+        XCTAssertTrue(club.meetingOverrideLog.isEmpty)
+        XCTAssertNil(meeting.detailsUpdatedAt)
+        XCTAssertEqual(meeting.title, "Original Meeting", "Failed save must roll back pending meeting edit")
+
+        meeting.completedAt = .now
+        var completionSaveAttempts = 0
+        XCTAssertThrowsError(
+            try ClubMeetingEditor.saveCompletionToggle(
+                meeting,
+                in: club,
+                context: context,
+                actorMemberID: "member-lena",
+                actorMemberName: "Lena",
+                save: {
+                    completionSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(completionSaveAttempts, 1)
+        XCTAssertTrue(club.meetingOverrideLog.isEmpty)
+        XCTAssertNil(meeting.completionUpdatedAt)
+        XCTAssertNil(meeting.completedAt, "Failed save must roll back pending meeting completion")
+
+        let suiteName = "SharedClubSnapshotTests.MoveRollback.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+
+        var moveSaveAttempts = 0
+        XCTAssertThrowsError(
+            try BookSubmissionDetailsEditor.moveSubmissionToImports(
+                submission,
+                inbox: inbox,
+                in: club,
+                context: context,
+                actorMemberID: "member-lena",
+                actorMemberName: "Lena",
+                save: {
+                    moveSaveAttempts += 1
+                    throw SimulatedSaveError.diskFull
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is SimulatedSaveError)
+        }
+        XCTAssertEqual(moveSaveAttempts, 1)
+        XCTAssertTrue(club.submissionDeletionLog.isEmpty)
+        XCTAssertTrue(inbox.pending.isEmpty, "Failed move must not enqueue into Imports")
+        try context.save()
+        XCTAssertEqual(
+            try context.fetch(FetchDescriptor<BookSubmission>()).count,
+            1,
+            "Subsequent context save after a failed move must preserve the club submission"
+        )
+    }
+
+    func test_equalRevisionWithMismatchedValuesDoesNotPruneLocalOverride() throws {
+        let context = try makeContext()
+        let zone = "BookClub-EqualRevMismatch-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+
+        let timestamp = Date(timeIntervalSince1970: 2_500)
+        club.recordPollOverride(
+            PollOverrideEntry(
+                pollID: "poll-1",
+                statusRaw: SelectionPollStatus.closed.rawValue,
+                winnerSubmissionID: "sel-a",
+                updatedAt: timestamp,
+                actorMemberID: "member-lena"
+            )
+        )
+        let mismatchedCanonical = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            polls: [
+                MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1",
+                    createdByMemberID: "member-alex",
+                    title: "Next Book",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    closesAt: nil,
+                    statusRaw: SelectionPollStatus.closed.rawValue,
+                    isAnonymousResults: true,
+                    candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: "sel-b",
+                    statusUpdatedAt: timestamp,
+                    statusUpdatedByMemberID: "member-lena"
+                )
+            ]
+        )
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [mismatchedCanonical],
+            into: club,
+            context: context,
+            localMemberID: "member-lena"
+        )
+        XCTAssertEqual(club.pollOverrideLog.count, 1, "Equal revision with mismatched winner must not prune local override")
+    }
+
     // MARK: - Merge engine steps 6-11 (prompts, polls, votes, meetings, RSVPs)
 
     /// Builds a joined club whose canonical state is owned by `member-alex`,
@@ -1427,6 +3439,50 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(meetings.map(\.meetingID), ["meeting-1"], "A remote meeting absent from canonical must be deleted")
         XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-stale."))
         XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-1."), "Remote completion cancels reminders too")
+    }
+
+    func test_mergeCancelsRemindersForMeetingCompletedByAnOverride() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-MeetingOverrideReminder", in: context)
+        let meeting = ClubMeeting(title: "Open", hostMemberID: "member-alex")
+        meeting.meetingID = "meeting-1"
+        context.insert(meeting)
+        club.addMeeting(meeting)
+        try context.save()
+
+        let owner = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            meetings: [emptyMeetingPayload(completedAt: nil)]
+        )
+        let sam = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 6_000),
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            meetingOverrides: [
+                MemberShareSnapshot.MeetingOverride(
+                    meetingID: "meeting-1", title: "", scheduledAt: Date(timeIntervalSince1970: 1_000),
+                    hostName: "", location: "", meetingURL: "", reminderOffsetsRaw: "", agenda: "",
+                    completedAt: Date(timeIntervalSince1970: 6_000),
+                    updatedAt: Date(timeIntervalSince1970: 6_000),
+                    actorMemberID: "member-sam",
+                    completionUpdatedAt: Date(timeIntervalSince1970: 6_000)
+                )
+            ]
+        )
+        var cancelled: [String] = []
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner, sam],
+            into: club,
+            context: context,
+            localMemberID: "member-eve",
+            cancelMeetingReminders: { cancelled += $0 }
+        )
+
+        XCTAssertTrue(meeting.isCompleted)
+        XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-1."))
     }
 
     func test_mergeKeepsLocallyHostedMeetingAbsentFromCanonical() throws {

@@ -701,6 +701,8 @@ enum SharedClubSync {
         SubmissionDetailsOverrideStore.clear(forZone: target.zoneName)
         SubmissionDeletionStore.clear(forZone: target.zoneName)
         PendingPublishStore.remove(target.zoneName)
+        PollOverrideStore.clear(forZone: target.zoneName)
+        MeetingOverrideStore.clear(forZone: target.zoneName)
         queuedPublishes.removeValue(forKey: target.zoneName)
     }
 }
@@ -858,8 +860,20 @@ enum ClubAdminService {
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
         club.name = trimmed
-        club.advanceNameUpdatedAt()
-        if club.isOwner { club.advanceClubMetaUpdatedAt() }
+        if club.isOwner {
+            club.clearPendingNameProposal()
+            club.clearLastAdoptedNameProposal()
+            club.advanceNameUpdatedAt()
+            club.advanceClubMetaUpdatedAt()
+        } else {
+            if club.pendingNameProposalBaseUpdatedAt == nil,
+               let knownOwnerVersion = club.ownerPublishedNameUpdatedAt {
+                club.pendingNameProposalBaseUpdatedAt = knownOwnerVersion
+            }
+            club.pendingNameProposalName = trimmed
+            let previousDraftAt = club.pendingNameProposalUpdatedAt ?? .distantPast
+            club.pendingNameProposalUpdatedAt = max(Date.now, previousDraftAt.addingTimeInterval(0.001))
+        }
         try SharedClubSync.saveAndPublish(
             context: context,
             club: club,

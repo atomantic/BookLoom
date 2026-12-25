@@ -417,7 +417,9 @@ enum BookLoomDataReset {
         for key in defaults.dictionaryRepresentation().keys
             where key.hasPrefix(StatusOverrideStore.prefix)
                 || key.hasPrefix(SubmissionDetailsOverrideStore.prefix)
-                || key.hasPrefix(SubmissionDeletionStore.prefix) {
+                || key.hasPrefix(SubmissionDeletionStore.prefix)
+                || key.hasPrefix(PollOverrideStore.prefix)
+                || key.hasPrefix(MeetingOverrideStore.prefix) {
             defaults.removeObject(forKey: key)
         }
     }
