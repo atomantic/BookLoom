@@ -100,7 +100,7 @@ struct MacCloudSharingPickerView: NSViewRepresentable {
             let nsError = error as NSError
             guard !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) else { return }
             onMainActor { coordinator in
-                coordinator.logger.error("CKShare save failed: \(error.localizedDescription, privacy: .public)")
+                coordinator.logger.error("CKShare save failed: \(error.localizedDescription, privacy: .private)")
                 coordinator.onSaveFailure(error)
             }
         }
