@@ -188,7 +188,7 @@ final class ClubActionCoordinatorTests: XCTestCase {
 
     func test_saveToPersonalLibraryInsertsBookMarkedRead() throws {
         let context = try makeContext()
-        let submission = BookSubmission(title: "Piranesi")
+        let submission = BookSubmission(title: "Piranesi", status: .completed)
         submission.externalProvider = "googleBooks"
         submission.externalID = "abc123"
         context.insert(submission)
@@ -248,6 +248,17 @@ final class ClubActionCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).count, 1)
         XCTAssertTrue(existing.didRead)
+    }
+
+    func test_saveToPersonalLibraryKeepsUnfinishedBookUnread() throws {
+        let context = try makeContext()
+        let submission = BookSubmission(title: "Piranesi", status: .current)
+        context.insert(submission)
+
+        XCTAssertTrue(makeCoordinator(context: context).saveToPersonalLibrary(submission))
+
+        let books = try context.fetch(FetchDescriptor<LibraryBook>())
+        XCTAssertEqual(books.map(\.didRead), [false])
     }
 
     func test_shelfCopyPrefersProviderMatchOverTitleMatch() {

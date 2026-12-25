@@ -130,6 +130,8 @@ final class ClubActionCoordinator {
 
     // MARK: - Personal library
 
+    /// Marks an existing Shelf copy read. A new copy counts as read only once
+    /// the club has finished the book, so saving a proposal doesn't record a read.
     @discardableResult
     func saveToPersonalLibrary(_ submission: BookSubmission) -> Bool {
         if let existing = existingLibraryBook(matching: submission) {
@@ -139,7 +141,7 @@ final class ClubActionCoordinator {
         }
 
         let book = LibraryBook.fromSubmission(submission)
-        book.didRead = true
+        book.didRead = submission.status == .completed
         context.insert(book)
         return savePersonalLibraryChanges()
     }
