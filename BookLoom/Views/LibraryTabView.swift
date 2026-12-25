@@ -258,8 +258,8 @@ struct LibraryTabView: View {
         do {
             if try LibraryMutationService.existingBook(matching: item, context: context) == nil {
                 _ = try LibraryMutationService.savePendingImport(item, context: context)
+                refreshBooks()
             }
-            // The inbox count change refreshes the shelf.
             goodreadsInbox.remove(item.url)
         } catch {
             presentMutationError(error)
