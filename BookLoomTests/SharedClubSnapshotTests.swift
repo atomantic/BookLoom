@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import SwiftData
 import XCTest
@@ -24,6 +25,135 @@ final class SharedClubSnapshotTests: XCTestCase {
             defaults.removeObject(forKey: key)
         }
         super.tearDown()
+    }
+
+    // MARK: - Snapshot fetch and revocation by record creator
+
+    func test_fetchIgnoresMalformedSnapshotsFromNonParticipants() async throws {
+        let creators = [
+            "owner": "cloud-owner",
+            "sam": "cloud-sam",
+            "mine": CKCurrentUserDefaultName,
+            "removed": "cloud-removed"
+        ]
+        let query = StubSnapshotQuery(
+            first: MemberSnapshotQueryPage(records: [record("removed"), record("owner")], hasMore: true),
+            next: MemberSnapshotQueryPage(records: [record("sam"), record("mine")], hasMore: false)
+        )
+
+        let snapshots = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
+            zoneID: .default,
+            query: query,
+            ownerUserRecordName: "cloud-owner",
+            currentUserRecordName: "cloud-me",
+            approvedParticipantUserRecordNames: ["cloud-sam", "cloud-me"],
+            creatorUserRecordName: { creators[$0.recordID.recordName] },
+            decode: { record in
+                let name = record.recordID.recordName
+                if name == "removed" { throw SharingError.malformedMemberSnapshot(name) }
+                return MemberShareSnapshot(authorMemberID: name, authorName: "Reader")
+            }
+        )
+
+        XCTAssertEqual(snapshots.map(\.provenance.recordName), ["owner", "sam", "mine"])
+    }
+
+    func test_fetchFailsClosedOnMalformedSnapshotFromActiveOrUnknownCreator() async {
+        // The last case is a record whose creator metadata is missing.
+        for creator in ["cloud-owner", "cloud-sam", CKCurrentUserDefaultName, nil] {
+            do {
+                _ = try await CloudKitSharingService.fetchProvenancedMemberSnapshots(
+                    zoneID: .default,
+                    query: StubSnapshotQuery(
+                        first: MemberSnapshotQueryPage(records: [record("bad")], hasMore: false)
+                    ),
+                    ownerUserRecordName: "cloud-owner",
+                    currentUserRecordName: "cloud-me",
+                    approvedParticipantUserRecordNames: ["cloud-sam", "cloud-me"],
+                    creatorUserRecordName: { _ in creator },
+                    decode: { throw SharingError.malformedMemberSnapshot($0.recordID.recordName) }
+                )
+                XCTFail("Expected a malformed snapshot to abort the fetch for \(creator ?? "no creator")")
+            } catch {
+                guard case SharingError.malformedMemberSnapshot("bad") = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+            }
+        }
+    }
+
+    func test_revocationSelectsEveryRecordCreatedByRemovedUserAcrossPages() async throws {
+        let creators = [
+            "bound": "cloud-sam",
+            "extra": "cloud-sam",
+            "owner": CKCurrentUserDefaultName,
+            "other": "cloud-alex"
+        ]
+        let query = StubSnapshotQuery(
+            first: MemberSnapshotQueryPage(records: [record("bound"), record("owner")], hasMore: true),
+            next: MemberSnapshotQueryPage(records: [record("other"), record("extra")], hasMore: false)
+        )
+
+        let recordIDs = try await CloudKitSharingService.memberSnapshotRecordIDs(
+            createdBy: "cloud-sam",
+            currentUserRecordName: "cloud-owner",
+            zoneID: .default,
+            query: query,
+            creatorUserRecordName: { creators[$0.recordID.recordName] }
+        )
+        XCTAssertEqual(recordIDs.map(\.recordName), ["bound", "extra"])
+
+        let ownerRecordIDs = try await CloudKitSharingService.memberSnapshotRecordIDs(
+            createdBy: CKCurrentUserDefaultName,
+            currentUserRecordName: "cloud-owner",
+            zoneID: .default,
+            query: query,
+            creatorUserRecordName: { creators[$0.recordID.recordName] }
+        )
+        XCTAssertEqual(ownerRecordIDs, [], "The owner's records are never swept")
+    }
+
+    func test_revocationQueryPropagatesFailuresButAcceptsConfirmedRemoval() async throws {
+        let firstPage = MemberSnapshotQueryPage(records: [record("extra")], hasMore: true)
+        let failingQueries = [
+            StubSnapshotQuery(first: firstPage, firstError: CKError(.networkUnavailable)),
+            StubSnapshotQuery(first: firstPage, nextError: CKError(.networkUnavailable)),
+            StubSnapshotQuery(
+                first: MemberSnapshotQueryPage(
+                    records: [.failure(CKError(.serviceUnavailable))],
+                    hasMore: false
+                )
+            )
+        ]
+        for query in failingQueries {
+            do {
+                _ = try await CloudKitSharingService.memberSnapshotRecordIDs(
+                    createdBy: "cloud-sam",
+                    currentUserRecordName: "cloud-owner",
+                    zoneID: .default,
+                    query: query,
+                    creatorUserRecordName: { _ in "cloud-sam" }
+                )
+                XCTFail("Expected an incomplete query to throw")
+            } catch {
+                XCTAssertTrue(error is CKError)
+            }
+        }
+
+        let removedZone = try await CloudKitSharingService.memberSnapshotRecordIDs(
+            createdBy: "cloud-sam",
+            currentUserRecordName: "cloud-owner",
+            zoneID: .default,
+            query: StubSnapshotQuery(first: firstPage, firstError: CKError(.zoneNotFound))
+        )
+        XCTAssertEqual(removedZone, [])
+    }
+
+    private func record(_ name: String) -> Result<CKRecord, Error> {
+        .success(CKRecord(
+            recordType: CloudKitSharingService.memberSnapshotRecordType,
+            recordID: CKRecord.ID(recordName: name)
+        ))
     }
 
     func test_perAuthorSnapshotCapturesOnlyOwnContributions() throws {
