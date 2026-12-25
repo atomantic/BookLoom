@@ -171,6 +171,23 @@ final class BookCoverCacheManualTests: XCTestCase {
     }
 
     @MainActor
+    func test_prune_keepsCoverAnUnsavedEditWouldRollBackTo() async throws {
+        let context = try makeContext()
+        let stored = await cache.storeManual(data: Data([1]), identifier: "edited")!
+        let book = LibraryBook(title: "Piranesi", coverURL: stored.absoluteString)
+        context.insert(book)
+        try context.save()
+
+        book.coverURL = ""
+        BookCoverCache.pruneUnreferencedManualCovers(
+            previously: [stored.absoluteString], in: context, cache: cache, importDefaults: makeDefaults()
+        )
+
+        let remaining = await cache.cachedData(for: stored)
+        XCTAssertNotNil(remaining)
+    }
+
+    @MainActor
     func test_deletingShelfBookAndClub_removesSharedCoverOnlyAfterBothAreGone() async throws {
         let context = try makeContext()
         let (url, cover) = try await storeSharedCover()
