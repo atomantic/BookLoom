@@ -137,6 +137,8 @@ final class GoodreadsImportInbox {
     }
 
     private func discard(_ url: URL) {
+        // Read the stored entry: `pending` may be behind shared storage.
+        refresh()
         let coverURL = pending.first { $0.url == url }?.coverURLString
         SharedImportInbox.remove(url, defaults: defaults)
         forget(url)

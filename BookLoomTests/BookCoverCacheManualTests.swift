@@ -222,9 +222,10 @@ final class BookCoverCacheManualTests: XCTestCase {
         let (url, cover) = try await storeSharedCover()
         let importURL = URL(string: "https://www.goodreads.com/book/show/1")!
         SharedImportInbox.enqueue(importURL, defaults: defaults)
-        SharedImportInbox.update(importURL, defaults: defaults) { $0.coverURLString = cover }
         let inbox = GoodreadsImportInbox(defaults: defaults)
         inbox.modelContext = context
+        // Written behind the inbox's back, so its published list is stale.
+        SharedImportInbox.update(importURL, defaults: defaults) { $0.coverURLString = cover }
 
         inbox.remove(importURL)
 
