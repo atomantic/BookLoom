@@ -98,6 +98,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let metadataUpdatedAt: Date?
         let inviteURLString: String?
         let nameUpdatedAt: Date?
+        let adoptedNameProposal: AdoptedNameProposal?
         let publishedWrapData: Data?
 
         init(
@@ -112,6 +113,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             metadataUpdatedAt: Date? = nil,
             inviteURLString: String?,
             nameUpdatedAt: Date?,
+            adoptedNameProposal: AdoptedNameProposal? = nil,
             publishedWrapData: Data? = nil
         ) {
             self.name = name
@@ -125,7 +127,24 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             self.metadataUpdatedAt = metadataUpdatedAt
             self.inviteURLString = inviteURLString
             self.nameUpdatedAt = nameUpdatedAt
+            self.adoptedNameProposal = adoptedNameProposal
             self.publishedWrapData = publishedWrapData
+        }
+    }
+
+    struct AdoptedNameProposal: Codable, Equatable, Sendable {
+        let proposerMemberID: String
+        let updatedAt: Date
+        let baseNameUpdatedAt: Date?
+
+        init(
+            proposerMemberID: String,
+            updatedAt: Date,
+            baseNameUpdatedAt: Date? = nil
+        ) {
+            self.proposerMemberID = proposerMemberID
+            self.updatedAt = updatedAt
+            self.baseNameUpdatedAt = baseNameUpdatedAt
         }
     }
 
@@ -138,6 +157,22 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let name: String
         let updatedAt: Date
         let proposerMemberID: String
+        /// The owner-published `ClubMeta.nameUpdatedAt` version this proposal
+        /// was based on (`Date.distantPast` when the club had never been
+        /// renamed). `nil` for legacy payloads written by older app versions.
+        let baseNameUpdatedAt: Date?
+
+        init(
+            name: String,
+            updatedAt: Date,
+            proposerMemberID: String,
+            baseNameUpdatedAt: Date? = nil
+        ) {
+            self.name = name
+            self.updatedAt = updatedAt
+            self.proposerMemberID = proposerMemberID
+            self.baseNameUpdatedAt = baseNameUpdatedAt
+        }
     }
 
     struct SubmissionPayload: Codable, Equatable, Sendable {
