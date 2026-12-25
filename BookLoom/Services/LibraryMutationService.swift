@@ -103,7 +103,12 @@ enum LibraryMutationService {
             isolated.insert(submission)
             CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
             try commit("save this book and update the club", context: isolated)
-            syncPersistedSubmission(submission.persistentModelID, into: activeClub, context: context)
+            try syncPersistedSubmission(
+                submission.persistentModelID,
+                into: activeClub,
+                operation: "save this book and update the club",
+                context: context
+            )
             SharedClubSync.publishIfNeeded(
                 activeClub,
                 context: context,
@@ -150,7 +155,12 @@ enum LibraryMutationService {
             isolated.insert(submission)
             CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
             try commit("add this book to the club", context: isolated)
-            syncPersistedSubmission(submission.persistentModelID, into: club, context: context)
+            try syncPersistedSubmission(
+                submission.persistentModelID,
+                into: club,
+                operation: "add this book to the club",
+                context: context
+            )
             SharedClubSync.publishIfNeeded(
                 club,
                 context: context,
@@ -206,13 +216,13 @@ enum LibraryMutationService {
     private static func syncPersistedSubmission(
         _ submissionID: PersistentIdentifier,
         into club: BookClub,
+        operation: String,
         context: ModelContext
-    ) {
+    ) throws {
         guard let syncedSubmission = context.model(for: submissionID) as? BookSubmission else { return }
-        if !(club.submissions ?? []).contains(where: { $0.persistentModelID == submissionID }) {
-            club.addSubmission(syncedSubmission)
-            try? context.save()
-        }
+        guard !(club.submissions ?? []).contains(where: { $0.persistentModelID == submissionID }) else { return }
+        club.addSubmission(syncedSubmission)
+        try commit(operation, context: context)
     }
 
     private static func commit(_ operation: String, context: ModelContext) throws {
