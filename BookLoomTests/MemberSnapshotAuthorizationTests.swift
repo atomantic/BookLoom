@@ -305,8 +305,174 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
         )
 
         XCTAssertEqual(result.bindings, ["member-owner": "cloud-owner"])
+        XCTAssertTrue(result.retiredAdminMemberIDs.isEmpty)
         XCTAssertTrue(result.bindingsChanged)
         XCTAssertTrue(result.rejectedRecordNames.isEmpty)
+    }
+
+    func test_ownerRetiresDepartedAdminBindingsAndReportsRetiredAdminIDs() {
+        let original = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-admin-phone", "cloud-admin"),
+                binding("member-admin-mac", "cloud-admin"),
+                binding("member-active-admin", "cloud-active-admin")
+            ],
+            admins: ["member-admin-phone", "member-admin-mac", "member-active-admin"],
+            additional: [envelope(memberSnapshot("member-active-admin"), creator: "cloud-active-admin")]
+        )
+        let afterLeave = MemberSnapshotBatch(
+            ownerUserRecordName: original.ownerUserRecordName,
+            approvedParticipantUserRecordNames: ["cloud-owner", "cloud-active-admin"],
+            snapshots: original.snapshots
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(
+            afterLeave,
+            existingBindings: [
+                "member-owner": "cloud-owner",
+                "member-admin-phone": "cloud-admin",
+                "member-admin-mac": "cloud-admin",
+                "member-active-admin": "cloud-active-admin"
+            ],
+            isShareOwner: true
+        )
+
+        XCTAssertEqual(
+            result.bindings,
+            ["member-owner": "cloud-owner", "member-active-admin": "cloud-active-admin"]
+        )
+        XCTAssertEqual(result.retiredAdminMemberIDs, ["member-admin-phone", "member-admin-mac"])
+        XCTAssertTrue(result.bindingsChanged)
+        XCTAssertTrue(result.rejectedRecordNames.isEmpty)
+    }
+
+    func test_participantCannotRetireDepartedAdminMetadata() {
+        let original = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-admin", "cloud-admin"),
+                binding("member-sam", "cloud-sam")
+            ],
+            admins: ["member-admin"],
+            additional: [envelope(memberSnapshot("member-sam"), creator: "cloud-sam")]
+        )
+        let afterLeave = MemberSnapshotBatch(
+            ownerUserRecordName: original.ownerUserRecordName,
+            approvedParticipantUserRecordNames: ["cloud-owner", "cloud-sam"],
+            snapshots: original.snapshots
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(
+            afterLeave,
+            existingBindings: [:],
+            isShareOwner: false
+        )
+
+        XCTAssertTrue(result.retiredAdminMemberIDs.isEmpty)
+        XCTAssertNil(result.bindings["member-admin"])
+        XCTAssertTrue(result.rejectedRecordNames.isEmpty)
+    }
+
+    func test_ownerRejectsParticipantClaimingDepartedAdminIDDuringSameSync() {
+        let hijack = MemberShareSnapshot(
+            authorMemberID: "member-admin",
+            authorName: "Attacker",
+            nameProposal: .init(
+                name: "Hijacked Club",
+                updatedAt: .now,
+                proposerMemberID: "member-admin"
+            )
+        )
+        let original = batch(
+            ownerBindings: [
+                binding("member-owner", "cloud-owner"),
+                binding("member-admin", "cloud-admin")
+            ],
+            admins: ["member-admin"],
+            additional: [envelope(hijack, creator: "cloud-attacker")]
+        )
+        let afterLeave = MemberSnapshotBatch(
+            ownerUserRecordName: original.ownerUserRecordName,
+            approvedParticipantUserRecordNames: ["cloud-owner", "cloud-attacker"],
+            snapshots: original.snapshots
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(
+            afterLeave,
+            existingBindings: [
+                "member-owner": "cloud-owner",
+                "member-admin": "cloud-admin"
+            ],
+            isShareOwner: true
+        )
+
+        XCTAssertNil(result.bindings["member-admin"])
+        XCTAssertEqual(result.retiredAdminMemberIDs, ["member-admin"])
+        XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner"])
+        XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-member-admin"])
+    }
+
+    func test_ownerRejectsNonOwnerClaimingUnboundAdminIDOnSchemaV5Share() {
+        let hijack = MemberShareSnapshot(
+            authorMemberID: "member-admin",
+            authorName: "Attacker",
+            nameProposal: .init(
+                name: "Hijacked Club",
+                updatedAt: .now,
+                proposerMemberID: "member-admin"
+            )
+        )
+        let batch = batch(
+            ownerBindings: [binding("member-owner", "cloud-owner")],
+            admins: ["member-admin"],
+            additional: [envelope(hijack, creator: "cloud-attacker")]
+        )
+
+        let result = MemberSnapshotAuthorization.authorize(
+            batch,
+            existingBindings: ["member-owner": "cloud-owner"],
+            isShareOwner: true
+        )
+
+        XCTAssertNil(result.bindings["member-admin"])
+        XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner"])
+        XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-member-admin"])
+    }
+
+    func test_ownerRejectsNonOwnerClaimingUnboundCreatorMemberIDOnV5AndLegacyShares() {
+        let hijack = memberSnapshot("member-creator-old")
+        for ownerBindings in [[binding("member-owner-new", "cloud-owner")], nil] {
+            let owner = MemberShareSnapshot(
+                capturedAt: Date(timeIntervalSince1970: 1_000),
+                authorMemberID: "member-owner-new",
+                authorName: "Owner",
+                clubMeta: ownerMeta(
+                    creatorMemberID: "member-creator-old",
+                    removedMemberIDs: [],
+                    admins: [],
+                    bindings: ownerBindings
+                )
+            )
+            let batch = MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner", "cloud-attacker"],
+                snapshots: [
+                    envelope(owner, creator: "cloud-owner"),
+                    envelope(hijack, creator: "cloud-attacker")
+                ]
+            )
+
+            let result = MemberSnapshotAuthorization.authorize(
+                batch,
+                existingBindings: [:],
+                isShareOwner: true
+            )
+
+            XCTAssertNil(result.bindings["member-creator-old"])
+            XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner-new"])
+            XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-member-creator-old"])
+        }
     }
 
     func test_ownerReactivatesRemovedIdentityAfterAcceptedReinvite() {
