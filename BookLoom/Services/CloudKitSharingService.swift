@@ -271,14 +271,16 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// accepted. SwiftData's automatic mirroring only covers the user's own
     /// private database; a cross-Apple-ID CKShare must be re-associated with a
     /// local `BookClub` after an app reinstall or store rebuild.
-    func restoreAcceptedShares() async throws -> [AcceptedShareInfo] {
+    /// Zones in `skippingZoneKeys` already have a local club, which
+    /// `SharedClubSync` keeps current, so nothing is fetched for them.
+    func restoreAcceptedShares(skippingZoneKeys: Set<String> = []) async throws -> [AcceptedShareInfo] {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
         }
 
         let zones = try await sharedDB.allRecordZones()
         var restored: [AcceptedShareInfo] = []
-        for zone in zones where zone.zoneID.zoneName.hasPrefix("BookClub-") {
+        for zone in zones where Self.shouldRestore(zone.zoneID, skippingZoneKeys: skippingZoneKeys) {
             do {
                 let root = try await rootRecord(zoneID: zone.zoneID, in: sharedDB)
                 guard root.recordType == Self.rootRecordType,
@@ -316,6 +318,24 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             }
         }
         return restored
+    }
+
+    static func shouldRestore(_ zoneID: CKRecordZone.ID, skippingZoneKeys: Set<String>) -> Bool {
+        zoneID.zoneName.hasPrefix("BookClub-")
+            && !skippingZoneKeys.contains(zoneKey(ownerName: zoneID.ownerName, zoneName: zoneID.zoneName))
+    }
+
+    /// Keys for the joined clubs that launch restoration can leave alone. An
+    /// inactive row is left out so its accepted zone can still reactivate it.
+    static func restorationSkipKeys(for clubs: [BookClub]) -> Set<String> {
+        Set(clubs.compactMap { club in
+            guard club.shareIsActive, let ownerName = club.ownerUserRecordName?.trimmedOrNil else { return nil }
+            return zoneKey(ownerName: ownerName, zoneName: club.cloudZoneName)
+        })
+    }
+
+    private static func zoneKey(ownerName: String, zoneName: String) -> String {
+        "\(ownerName)|\(zoneName)"
     }
 
     private func acceptedShare(for metadata: CKShare.Metadata) async throws -> CKShare {
