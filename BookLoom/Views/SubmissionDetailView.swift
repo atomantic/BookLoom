@@ -20,9 +20,23 @@ struct SubmissionDetailView: View {
     @State private var showingMetadataSearch: Bool = false
     @State private var showingDeleteConfirmation: Bool = false
     @State private var showingCoverZoom: Bool = false
-    @State private var shelfError: LibraryMutationError?
+    @State private var showingKeepInLibraryConfirmation: Bool = false
+    @State private var mutationError: LibraryMutationError?
+    @State private var mutationErrorTitle: String = ""
+    @State private var isRemoved: Bool = false
 
     var body: some View {
+        // A deleted SwiftData model can't be read, and this view still renders
+        // while it is being dismissed.
+        if isRemoved {
+            Color.clear.bookLoomScreenBackground()
+        } else {
+            detail
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
         let summary = submission.ratingSummary
         let noteCount = (submission.notes ?? []).count
         let allRatings = (submission.ratings ?? []).sorted { $0.createdAt < $1.createdAt }
@@ -101,16 +115,17 @@ struct SubmissionDetailView: View {
                 Button {
                     saveToPersonalLibrary()
                 } label: {
-                    Label(isSavedToPersonalLibrary ? "On Shelf" : "Save to Shelf", systemImage: "books.vertical.fill")
+                    Label(shelfButtonTitle, systemImage: "books.vertical.fill")
                 }
-                .disabled(isSavedToPersonalLibrary)
+                .disabled(shelfCopy?.didRead == true)
             }
         }
-        .alert("Shelf Change Failed", isPresented: .presence(of: $shelfError)) {
-            Button("OK") { shelfError = nil }
+        .alert(mutationErrorTitle, isPresented: .presence(of: $mutationError)) {
+            Button("OK") { mutationError = nil }
         } message: {
-            Text(shelfError?.localizedDescription ?? "The book couldn't be saved to your Shelf.")
+            Text(mutationError?.localizedDescription ?? "The change couldn't be saved.")
         }
+        .keepOnShelfDialog(isPresented: $showingKeepInLibraryConfirmation, onSave: saveToPersonalLibrary)
         .sheet(isPresented: $showingDiscussionMode) {
             DiscussionModeView(submissionTitle: submission.displayTitle, prompts: prompts)
         }
@@ -186,8 +201,13 @@ struct SubmissionDetailView: View {
         !submission.isbn.isEmpty || submission.publishedYear != nil || !submission.displayDescription.isEmpty
     }
 
-    private var isSavedToPersonalLibrary: Bool {
-        libraryBooks.contains { submission.matchesLibraryBook($0) }
+    private var shelfCopy: LibraryBook? {
+        submission.shelfCopy(in: libraryBooks)
+    }
+
+    private var shelfButtonTitle: String {
+        guard let shelfCopy else { return "Save to Shelf" }
+        return shelfCopy.didRead ? "On Shelf" : "Mark Read on Shelf"
     }
 
     private var coverZoomView: some View {
@@ -228,36 +248,62 @@ struct SubmissionDetailView: View {
 
     private func setAsCurrent() {
         guard let club = submission.bookClub else { return }
-        SelectionPollCoordinator.promoteWinner(submission, in: club, actorMemberID: memberIdentity.memberID)
-        DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
-        saveSubmissionChanges()
+        perform { $0.assignCurrent(submission, in: club) }
     }
 
     private func markComplete() {
         guard let club = submission.bookClub else { return }
-        BookSubmissionStatusEditor.markComplete(submission, in: club, actorMemberID: memberIdentity.memberID)
-        saveSubmissionChanges()
+        var offersShelfCopy = false
+        perform { coordinator in
+            guard coordinator.markComplete(submission, in: club) else { return false }
+            offersShelfCopy = !coordinator.hasPersonalLibraryCopy(of: submission)
+            return true
+        }
+        if offersShelfCopy {
+            showingKeepInLibraryConfirmation = true
+        }
     }
 
     private func moveToProposals() {
         guard let club = submission.bookClub else { return }
-        BookSubmissionStatusEditor.moveToProposals(submission, in: club, actorMemberID: memberIdentity.memberID)
-        saveSubmissionChanges()
+        perform { $0.moveCurrentToProposals(submission, in: club) }
     }
 
     private func moveToShelf() {
         guard let club = submission.bookClub else { return }
-        guard goodreadsInbox.moveSubmissionToShelf(submission, context: context) else { return }
-        do {
-            try SharedClubSync.saveAndPublish(
-                context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
-            )
-        } catch {
-            assertionFailure("Failed to save after moving submission to Shelf: \(error.localizedDescription)")
+        if perform({ $0.moveSubmissionToImports(submission, inbox: goodreadsInbox, in: club) }) {
+            dismissRemovedSubmission()
         }
+    }
+
+    private func deleteSubmission() {
+        guard let club = submission.bookClub else { return }
+        if perform({ $0.delete(submission, in: club) }) {
+            dismissRemovedSubmission()
+        }
+    }
+
+    private func saveToPersonalLibrary() {
+        perform(failureTitle: "Shelf Change Failed") { $0.saveToPersonalLibrary(submission) }
+    }
+
+    /// Runs a club action and surfaces its failure. Returns `true` on success.
+    @discardableResult
+    private func perform(
+        failureTitle: String = "Club Change Failed",
+        _ action: (ClubActionCoordinator) -> Bool
+    ) -> Bool {
+        let coordinator = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
+        let succeeded = action(coordinator)
+        if let error = coordinator.mutationError {
+            mutationErrorTitle = failureTitle
+            mutationError = error
+        }
+        return succeeded
+    }
+
+    private func dismissRemovedSubmission() {
+        isRemoved = true
         dismiss()
     }
 
@@ -294,41 +340,6 @@ struct SubmissionDetailView: View {
         )
         if saveSubmissionChanges() {
             BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
-    }
-
-    private func deleteSubmission() {
-        guard let club = submission.bookClub else { return }
-        BookSubmissionDetailsEditor.recordDeletion(
-            submission,
-            in: club,
-            actorMemberID: memberIdentity.memberID
-        )
-        let coverURL = submission.coverURL
-        context.delete(submission)
-        do {
-            try SharedClubSync.saveAndPublish(
-                context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
-            )
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [coverURL], in: context)
-            dismiss()
-        } catch {
-            assertionFailure("Failed to delete submission: \(error.localizedDescription)")
-        }
-    }
-
-    private func saveToPersonalLibrary() {
-        guard !isSavedToPersonalLibrary else { return }
-        let book = LibraryBook.fromSubmission(submission)
-        context.insert(book)
-        do {
-            try LibraryMutationService.savePersonalLibraryChanges(context: context)
-        } catch {
-            shelfError = error as? LibraryMutationError
-                ?? LibraryMutationError(operation: "save this book to your Shelf", underlying: error)
         }
     }
 

@@ -325,22 +325,13 @@ private struct BooksTabContent: View {
         } message: {
             Text("This clears the current book and returns it to the proposal list.")
         }
-        .confirmationDialog(
-            "Keep this book on your Shelf?",
-            isPresented: $showingKeepInLibraryConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Save to Shelf") {
-                if let pendingLibrarySubmission {
-                    saveToPersonalLibrary(pendingLibrarySubmission)
-                }
-                pendingLibrarySubmission = nil
+        .keepOnShelfDialog(isPresented: $showingKeepInLibraryConfirmation) {
+            if let pendingLibrarySubmission {
+                saveToPersonalLibrary(pendingLibrarySubmission)
             }
-            Button("Not Now", role: .cancel) {
-                pendingLibrarySubmission = nil
-            }
-        } message: {
-            Text("Club read history and your Shelf are separate. Save a Shelf copy if you own, borrowed, or listened to this book.")
+            pendingLibrarySubmission = nil
+        } onDecline: {
+            pendingLibrarySubmission = nil
         }
         .task(id: club.cloudZoneName) {
             if let forced = screenshotInitialLibraryTab {
@@ -509,6 +500,26 @@ private struct BooksTabContent: View {
         mutationError = action.mutationError
         guard didMove else { return }
         libraryTab = .imports
+    }
+}
+
+extension View {
+    /// The offer shown after a club book is marked read, shared with Submission Detail.
+    func keepOnShelfDialog(
+        isPresented: Binding<Bool>,
+        onSave: @escaping () -> Void,
+        onDecline: @escaping () -> Void = {}
+    ) -> some View {
+        confirmationDialog(
+            "Keep this book on your Shelf?",
+            isPresented: isPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Save to Shelf", action: onSave)
+            Button("Not Now", role: .cancel, action: onDecline)
+        } message: {
+            Text("Club read history and your Shelf are separate. Save a Shelf copy if you own, borrowed, or listened to this book.")
+        }
     }
 }
 
