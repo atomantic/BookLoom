@@ -202,6 +202,19 @@ final class CurrencyTextCodecTests: XCTestCase {
         XCTAssertEqual(draft.text, LibraryBookEditor.priceText(for: book))
     }
 
+    func test_priceDraftTouchesUpdatedAtOnlyWhenThePriceChanges() {
+        let book = LibraryBook(title: "Piranesi")
+        book.purchasePriceCents = 2_800
+        book.updatedAt = .distantPast
+        var draft = ShelfPriceDraft(book)
+
+        draft.type("28", into: book)
+        XCTAssertEqual(book.updatedAt, .distantPast)
+
+        draft.type("29", into: book)
+        XCTAssertGreaterThan(book.updatedAt, .distantPast)
+    }
+
     private var wholeAndSeparator: String {
         "12" + (Locale.current.decimalSeparator ?? ".")
     }

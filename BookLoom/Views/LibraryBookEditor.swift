@@ -24,8 +24,9 @@ struct ShelfPriceDraft {
         // Fields can write their unchanged text back on focus changes.
         guard newText != text else { return }
         text = newText
-        if book.purchasePriceCents != knownCents {
-            fallbackCents = book.purchasePriceCents
+        let previousCents = book.purchasePriceCents
+        if previousCents != knownCents {
+            fallbackCents = previousCents
         }
         if CurrencyTextCodec.parse(newText, currencyCode: book.purchaseCurrencyCode) == .invalid {
             book.purchasePriceCents = fallbackCents
@@ -33,6 +34,9 @@ struct ShelfPriceDraft {
             LibraryBookEditor(book).applyPrice(from: newText)
         }
         knownCents = book.purchasePriceCents
+        if knownCents != previousCents {
+            book.updatedAt = .now
+        }
     }
 
     /// Shows a price changed elsewhere. The draft's own writes leave the
