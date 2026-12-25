@@ -40,36 +40,69 @@ enum LibraryMutationService {
     ) throws -> LibraryBook? {
         let candidateProvider = candidate.provider.rawValue
         let candidateExternalID = candidate.externalID.trimmedOrNil
+        let rawCandidateExternalID = candidate.externalID
 
         if let candidateExternalID,
            let exactMatch = try firstBook(
-               #Predicate { $0.externalProvider == candidateProvider && $0.externalID == candidateExternalID },
+               #Predicate {
+                   $0.externalProvider == candidateProvider
+                       && ($0.externalID == candidateExternalID || $0.externalID == rawCandidateExternalID)
+               },
                context: context
            ) {
             return exactMatch
         }
 
-        guard let fallback = try existingBook(matching: item, context: context) else {
-            return nil
-        }
-
-        if let candidateExternalID {
-            let existingProvider = fallback.externalProvider.trimmedOrNil
-            let existingExternalID = fallback.externalID.trimmedOrNil
+        func isCompatible(_ book: LibraryBook) -> Bool {
+            guard let candidateExternalID else { return true }
+            let existingProvider = book.externalProvider.trimmedOrNil
+            let existingExternalID = book.externalID.trimmedOrNil
             let providerConflicts = existingProvider != nil && existingProvider != candidateProvider
             let externalIDConflicts = existingExternalID != nil && existingExternalID != candidateExternalID
-            if providerConflicts || externalIDConflicts {
-                return nil
+            return !providerConflicts && !externalIDConflicts
+        }
+
+        let url = item.url.absoluteString
+        if !url.isEmpty {
+            let urlMatches = try books(#Predicate { $0.sourceURLString == url }, context: context)
+            if let match = urlMatches.first(where: isCompatible) {
+                return match
             }
         }
-        return fallback
+
+        if let provider = item.externalProvider?.trimmedOrNil,
+           let externalID = item.externalID?.trimmedOrNil {
+            let idMatches = try books(
+                #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
+                context: context
+            )
+            if let match = idMatches.first(where: isCompatible) {
+                return match
+            }
+        }
+
+        return nil
+    }
+
+    private static func books(
+        _ predicate: Predicate<LibraryBook>,
+        context: ModelContext
+    ) throws -> [LibraryBook] {
+        let descriptor = FetchDescriptor<LibraryBook>(
+            predicate: predicate,
+            sortBy: [SortDescriptor(\LibraryBook.updatedAt, order: .reverse)]
+        )
+        return try context.fetch(descriptor)
     }
 
     private static func firstBook(
         _ predicate: Predicate<LibraryBook>,
         context: ModelContext
     ) throws -> LibraryBook? {
-        var descriptor = FetchDescriptor<LibraryBook>(predicate: predicate)
+        var descriptor = FetchDescriptor<LibraryBook>(
+            predicate: predicate,
+            sortBy: [SortDescriptor(\LibraryBook.updatedAt, order: .reverse)]
+        )
         descriptor.fetchLimit = 1
         return try context.fetch(descriptor).first
     }
@@ -86,6 +119,7 @@ enum LibraryMutationService {
         context: ModelContext,
         now: Date = .now
     ) throws -> LibraryBook? {
+        let normalizedExternalID = candidate.externalID.trimmedOrNil ?? ""
         let candidateBook = LibraryBook(
             title: candidate.title,
             author: candidate.authorLine,
@@ -94,7 +128,7 @@ enum LibraryMutationService {
             publishedYear: candidate.publishedYear,
             coverURL: candidate.coverURL?.absoluteString ?? "",
             externalProvider: candidate.provider.rawValue,
-            externalID: candidate.externalID,
+            externalID: normalizedExternalID,
             sourceURLString: pendingItem.url.absoluteString,
             addedAt: now
         )
@@ -145,7 +179,7 @@ enum LibraryMutationService {
                 publishedYear: candidate.publishedYear,
                 coverURL: candidate.coverURL?.absoluteString ?? "",
                 externalProvider: candidate.provider.rawValue,
-                externalID: candidate.externalID,
+                externalID: normalizedExternalID,
                 submittedBy: memberName,
                 submittedByMemberID: memberID,
                 submittedAt: now,
