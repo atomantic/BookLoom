@@ -314,6 +314,43 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(books.first?.libraryID, existing.libraryID)
     }
 
+    func test_saveGoodreadsImportReusesLegacyRowWithPaddedProviderAndIDThroughAlternateURL() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture(
+            urlString: "https://www.goodreads.com/book/show/50202953-piranesi",
+            includeItemProvider: false
+        )
+
+        let existing = LibraryBook(
+            title: "Piranesi",
+            author: "Susanna Clarke",
+            externalProvider: " \(BookMetadataProvider.goodreads.rawValue) ",
+            externalID: " 50202953 ",
+            sourceURLString: "https://www.goodreads.com/book/show/50202953"
+        )
+        context.insert(existing)
+        try context.save()
+
+        let saved = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: true,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(saved?.libraryID, existing.libraryID)
+        XCTAssertEqual(books.first?.externalProvider, BookMetadataProvider.goodreads.rawValue)
+        XCTAssertEqual(books.first?.externalID, "50202953")
+        XCTAssertEqual(books.first?.didRead, true)
+    }
+
     func test_saveGoodreadsImportPrefersExactCandidateIdentityOverLegacyURLRow() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)

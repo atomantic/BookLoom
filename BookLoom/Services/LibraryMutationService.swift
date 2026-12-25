@@ -49,12 +49,13 @@ enum LibraryMutationService {
                 return exactMatch
             }
             let paddedMatches = try books(
-                #Predicate {
-                    $0.externalProvider == candidateProvider && $0.externalID.contains(candidateExternalID)
-                },
+                #Predicate { $0.externalID.contains(candidateExternalID) },
                 context: context
             )
-            if let legacyMatch = paddedMatches.first(where: { $0.externalID.trimmedOrNil == candidateExternalID }) {
+            if let legacyMatch = paddedMatches.first(where: {
+                $0.externalProvider.trimmedOrNil == candidateProvider
+                    && $0.externalID.trimmedOrNil == candidateExternalID
+            }) {
                 return legacyMatch
             }
         }
