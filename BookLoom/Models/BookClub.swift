@@ -74,8 +74,29 @@ final class BookClub {
     var inviteURLString: String = ""
 
     /// Tie-break clock for `name`: the latest of the owner's `ClubMeta` rename
-    /// timestamp and any admin's `nameProposal.updatedAt`.
+    /// timestamp and any legacy admin's `nameProposal.updatedAt`.
     var nameUpdatedAt: Date = Date.distantPast
+
+    /// Last owner-published `ClubMeta.nameUpdatedAt` version observed by this
+    /// device (`Date.distantPast` when the owner has never renamed the club).
+    /// Tracked independently of local/remote proposal timestamps so new admin
+    /// drafts always record the true owner version as their base.
+    var ownerPublishedNameUpdatedAt: Date? = nil
+
+    /// Metadata about the admin `NameProposal` most recently adopted by the
+    /// owner. Propagated in `ClubMeta` so an admin who submitted a second draft
+    /// before receiving the owner's adoption of the first can rebase it instead
+    /// of losing it. Cleared on any direct owner rename.
+    var lastAdoptedNameProposalProposerID: String? = nil
+    var lastAdoptedNameProposalUpdatedAt: Date? = nil
+    var lastAdoptedNameProposalBaseUpdatedAt: Date? = nil
+
+    /// Pending rename draft authored locally by a non-owner admin, persisted
+    /// separately from the merged display `name` so incoming merges at the same
+    /// owner version never overwrite the draft before it is published.
+    var pendingNameProposalName: String? = nil
+    var pendingNameProposalUpdatedAt: Date? = nil
+    var pendingNameProposalBaseUpdatedAt: Date? = nil
 
     @Relationship(deleteRule: .cascade, inverse: \BookSubmission.bookClub)
     var submissions: [BookSubmission]? = nil
@@ -198,6 +219,21 @@ final class BookClub {
 
     func advanceNameUpdatedAt(now: Date = .now) {
         nameUpdatedAt = max(now, nameUpdatedAt.addingTimeInterval(0.001))
+        if isOwner {
+            ownerPublishedNameUpdatedAt = nameUpdatedAt
+        }
+    }
+
+    func clearPendingNameProposal() {
+        pendingNameProposalName = nil
+        pendingNameProposalUpdatedAt = nil
+        pendingNameProposalBaseUpdatedAt = nil
+    }
+
+    func clearLastAdoptedNameProposal() {
+        lastAdoptedNameProposalProposerID = nil
+        lastAdoptedNameProposalUpdatedAt = nil
+        lastAdoptedNameProposalBaseUpdatedAt = nil
     }
 
     var removedMemberIDs: Set<String> {

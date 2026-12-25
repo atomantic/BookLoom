@@ -24,13 +24,78 @@ extension MemberShareSnapshotStore {
         let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
 
         // 1. Apply club meta from the snapshot that carries it (the owner's).
-        if let metaSnapshot = allSnapshots
-            .filter({ $0.clubMeta != nil })
+        let previousOwnerVersion = club.ownerPublishedNameUpdatedAt
+        let previousName = club.name
+        let previousNameUpdatedAt = club.nameUpdatedAt
+        let metaSnapshots = allSnapshots.filter { $0.clubMeta != nil }
+        if let nameMeta = metaSnapshots
+            .max(by: { lhs, rhs in
+                let lhsNameVersion = lhs.clubMeta?.nameUpdatedAt ?? .distantPast
+                let rhsNameVersion = rhs.clubMeta?.nameUpdatedAt ?? .distantPast
+                if lhsNameVersion != rhsNameVersion {
+                    return lhsNameVersion < rhsNameVersion
+                }
+                return clubMetaVersion(lhs) < clubMetaVersion(rhs)
+            })?
+            .clubMeta {
+            let nextNameUpdatedAt = nameMeta.nameUpdatedAt ?? .distantPast
+            let knownOwnerVersion = club.isOwner ? (previousOwnerVersion ?? club.nameUpdatedAt) : previousOwnerVersion
+            let isStaleOwnerNameVersion = knownOwnerVersion.map { nextNameUpdatedAt < $0 } ?? false
+            if !isStaleOwnerNameVersion {
+                if previousOwnerVersion == nil,
+                   !club.isOwner,
+                   club.pendingNameProposalName == nil,
+                   !localMemberID.isEmpty,
+                   club.isAdmin(memberID: localMemberID),
+                   previousNameUpdatedAt > nextNameUpdatedAt,
+                   let trimmedPreviousName = previousName.trimmedOrNil,
+                   trimmedPreviousName != nameMeta.name {
+                    let matchesRemoteProposal = remoteSnapshots.contains { snapshot in
+                        guard let proposal = snapshot.nameProposal,
+                              snapshot.authorMemberID != localMemberID else { return false }
+                        return proposal.name == trimmedPreviousName && proposal.updatedAt == previousNameUpdatedAt
+                    }
+                    if !matchesRemoteProposal {
+                        club.pendingNameProposalName = trimmedPreviousName
+                        club.pendingNameProposalUpdatedAt = previousNameUpdatedAt
+                        club.pendingNameProposalBaseUpdatedAt = nil
+                    }
+                }
+                if club.name != nameMeta.name { club.name = nameMeta.name }
+                club.ownerPublishedNameUpdatedAt = nextNameUpdatedAt
+                if club.nameUpdatedAt != nextNameUpdatedAt { club.nameUpdatedAt = nextNameUpdatedAt }
+                if club.isOwner {
+                    club.lastAdoptedNameProposalProposerID = nameMeta.adoptedNameProposal?.proposerMemberID
+                    club.lastAdoptedNameProposalUpdatedAt = nameMeta.adoptedNameProposal?.updatedAt
+                    club.lastAdoptedNameProposalBaseUpdatedAt = nameMeta.adoptedNameProposal?.baseNameUpdatedAt
+                }
+                if club.pendingNameProposalName != nil,
+                   let proposalBase = club.pendingNameProposalBaseUpdatedAt,
+                   proposalBase != nextNameUpdatedAt {
+                    if let adopted = nameMeta.adoptedNameProposal {
+                        if adopted.baseNameUpdatedAt == proposalBase,
+                           let pendingUpdatedAt = club.pendingNameProposalUpdatedAt,
+                           !localMemberID.isEmpty,
+                           club.canonicalMemberKey(for: adopted.proposerMemberID) == club.canonicalMemberKey(for: localMemberID),
+                           pendingUpdatedAt > adopted.updatedAt {
+                            club.pendingNameProposalBaseUpdatedAt = nextNameUpdatedAt
+                        } else {
+                            club.clearPendingNameProposal()
+                        }
+                    } else if club.pendingNameProposalName == nameMeta.name {
+                        club.clearPendingNameProposal()
+                    } else {
+                        // Older owner client published a new name version without an
+                        // adoption receipt. Preserve the draft for explicit confirmation
+                        // while clearing its base so it cannot auto-publish.
+                        club.pendingNameProposalBaseUpdatedAt = nil
+                    }
+                }
+            }
+        }
+        if let metaSnapshot = metaSnapshots
             .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
            let meta = metaSnapshot.clubMeta {
-            if club.name != meta.name { club.name = meta.name }
-            let nextNameUpdatedAt = meta.nameUpdatedAt ?? club.nameUpdatedAt
-            if club.nameUpdatedAt != nextNameUpdatedAt { club.nameUpdatedAt = nextNameUpdatedAt }
             if club.createdAt != meta.createdAt { club.createdAt = meta.createdAt }
             if club.cloudZoneName.isEmpty {
                 club.cloudZoneName = meta.cloudZoneName
@@ -93,22 +158,69 @@ extension MemberShareSnapshotStore {
             ? remoteSnapshots
             : remoteSnapshots.filter { !removedPersonKeys.contains(memberKey($0.authorMemberID)) }
 
-        // Proposal dates are member-supplied. Ignore future ones (rather than
-        // clamping, which would re-date them on every merge) before choosing
-        // the latest, so they can neither win nor mask a valid proposal.
-        let latestProposal = activeSnapshots.lazy
-            .compactMap(\.nameProposal)
-            .filter {
-                !removedPersonKeys.contains(memberKey($0.proposerMemberID))
-                    && club.isAdmin(memberID: $0.proposerMemberID)
-                    && !$0.name.isEmpty
-                    && $0.updatedAt <= now
+        // Versioned proposals carry the owner's `ClubMeta.nameUpdatedAt` they
+        // were based on (`baseNameUpdatedAt`). Accept them only when that base
+        // matches the owner-published name version, preferring non-future
+        // timestamps over future-skewed clocks, then choosing stably by
+        // `updatedAt` and `proposerMemberID`. Older app versions omit
+        // `baseNameUpdatedAt` and keep the date-based rule, ignoring
+        // future-dated proposals so they can neither win nor mask a valid
+        // proposal.
+        let currentNameVersion = club.ownerPublishedNameUpdatedAt ?? club.nameUpdatedAt
+        var candidateProposals: [MemberShareSnapshot.NameProposal] = activeSnapshots.compactMap { snapshot in
+            guard let proposal = snapshot.nameProposal,
+                  memberKey(snapshot.authorMemberID) == memberKey(proposal.proposerMemberID) else {
+                return nil
             }
-            .max(by: { $0.updatedAt < $1.updatedAt })
-        if let latestProposal, latestProposal.updatedAt > club.nameUpdatedAt {
-            club.name = latestProposal.name
-            club.nameUpdatedAt = latestProposal.updatedAt
-            if club.isOwner { club.advanceClubMetaUpdatedAt(now: now) }
+            return proposal
+        }
+        if !club.isOwner,
+           !localMemberID.isEmpty,
+           let pendingName = club.pendingNameProposalName?.trimmedOrNil,
+           let pendingUpdatedAt = club.pendingNameProposalUpdatedAt,
+           let pendingBase = club.pendingNameProposalBaseUpdatedAt {
+            candidateProposals.append(
+                MemberShareSnapshot.NameProposal(
+                    name: pendingName,
+                    updatedAt: pendingUpdatedAt,
+                    proposerMemberID: localMemberID,
+                    baseNameUpdatedAt: pendingBase
+                )
+            )
+        }
+        let eligibleProposals = candidateProposals.filter {
+            !removedPersonKeys.contains(memberKey($0.proposerMemberID))
+                && club.isAdmin(memberID: $0.proposerMemberID)
+                && !$0.name.isEmpty
+        }
+        let bestVersionedProposal = eligibleProposals
+            .filter { $0.baseNameUpdatedAt == currentNameVersion }
+            .max { isEarlierNameProposal($0, $1, now: now) }
+        let bestLegacyProposal = bestVersionedProposal == nil
+            ? eligibleProposals
+                .filter { $0.baseNameUpdatedAt == nil && $0.updatedAt <= now && $0.updatedAt > currentNameVersion }
+                .max { isEarlierNameProposal($0, $1, now: now) }
+            : nil
+
+        if let proposal = bestVersionedProposal {
+            club.name = proposal.name
+            if club.isOwner {
+                club.lastAdoptedNameProposalProposerID = proposal.proposerMemberID
+                club.lastAdoptedNameProposalUpdatedAt = proposal.updatedAt
+                club.lastAdoptedNameProposalBaseUpdatedAt = proposal.baseNameUpdatedAt
+                club.advanceNameUpdatedAt(now: now)
+                club.advanceClubMetaUpdatedAt(now: now)
+            }
+        } else if let proposal = bestLegacyProposal {
+            club.name = proposal.name
+            club.nameUpdatedAt = proposal.updatedAt
+            if club.isOwner {
+                club.lastAdoptedNameProposalProposerID = proposal.proposerMemberID
+                club.lastAdoptedNameProposalUpdatedAt = proposal.updatedAt
+                club.lastAdoptedNameProposalBaseUpdatedAt = nil
+                club.ownerPublishedNameUpdatedAt = proposal.updatedAt
+                club.advanceClubMetaUpdatedAt(now: now)
+            }
         }
         club.shareIsActive = true
         let isPreservedAuthor: (String) -> Bool = { recordedMemberID in
@@ -499,6 +611,22 @@ extension MemberShareSnapshotStore {
     private static func clubMetaVersion(_ snapshot: MemberShareSnapshot) -> Date {
         guard let meta = snapshot.clubMeta else { return .distantPast }
         return meta.metadataUpdatedAt ?? snapshot.capturedAt
+    }
+
+    private static func isEarlierNameProposal(
+        _ lhs: MemberShareSnapshot.NameProposal,
+        _ rhs: MemberShareSnapshot.NameProposal,
+        now: Date
+    ) -> Bool {
+        let lhsIsFuture = lhs.updatedAt > now
+        let rhsIsFuture = rhs.updatedAt > now
+        if lhsIsFuture != rhsIsFuture {
+            return lhsIsFuture
+        }
+        if lhs.updatedAt != rhs.updatedAt {
+            return lhs.updatedAt < rhs.updatedAt
+        }
+        return lhs.proposerMemberID < rhs.proposerMemberID
     }
 
     /// Reconcile a per-parent collection (ratings on submissions, votes on

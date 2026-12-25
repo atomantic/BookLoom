@@ -27,12 +27,18 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
                     .init(memberID: "member-lena", cloudKitUserRecordName: "cloud-lena")
                 ],
                 inviteURLString: "https://www.icloud.com/share/0Aabcdef",
-                nameUpdatedAt: Date(timeIntervalSince1970: 2_000)
+                nameUpdatedAt: Date(timeIntervalSince1970: 2_000),
+                adoptedNameProposal: MemberShareSnapshot.AdoptedNameProposal(
+                    proposerMemberID: "member-lena",
+                    updatedAt: Date(timeIntervalSince1970: 1_950),
+                    baseNameUpdatedAt: Date(timeIntervalSince1970: 1_500)
+                )
             ),
             nameProposal: MemberShareSnapshot.NameProposal(
                 name: "Sunday Mornings",
                 updatedAt: Date(timeIntervalSince1970: 2_500),
-                proposerMemberID: "member-lena"
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: Date(timeIntervalSince1970: 2_000)
             ),
             submissions: [
                 MemberShareSnapshot.SubmissionPayload(
@@ -181,6 +187,10 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertEqual(decoded.detailsOverrides?.count, 1)
         XCTAssertEqual(decoded.deletedSubmissions?.first?.submissionSelectionID, "sel-old")
         XCTAssertEqual(decoded.nameProposal?.name, "Sunday Mornings")
+        XCTAssertEqual(decoded.nameProposal?.baseNameUpdatedAt, Date(timeIntervalSince1970: 2_000))
+        XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.proposerMemberID, "member-lena")
+        XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.updatedAt, Date(timeIntervalSince1970: 1_950))
+        XCTAssertEqual(decoded.clubMeta?.adoptedNameProposal?.baseNameUpdatedAt, Date(timeIntervalSince1970: 1_500))
         XCTAssertEqual(decoded.votes.first?.rankedSubmissionIDsRaw, "sel-piranesi,sel-other")
         XCTAssertEqual(decoded.rsvps.first?.bringingNote, "Snacks")
     }
@@ -294,5 +304,56 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertNil(meta.memberIdentityBindings)
         XCTAssertNil(meta.inviteURLString)
         XCTAssertNil(meta.nameUpdatedAt)
+        XCTAssertNil(meta.adoptedNameProposal)
+    }
+
+    func test_nameProposalDecodesLegacyPayloadWithoutBaseNameUpdatedAt() throws {
+        let legacyJSON = """
+        {
+          "schemaVersion": 5,
+          "capturedAt": 5000,
+          "authorMemberID": "member-lena",
+          "authorName": "Lena",
+          "nameProposal": {
+            "name": "Sunday Mornings",
+            "updatedAt": 5500,
+            "proposerMemberID": "member-lena"
+          },
+          "submissions": [],
+          "statusOverrides": [],
+          "ratings": [],
+          "notes": [],
+          "prompts": [],
+          "polls": [],
+          "votes": [],
+          "meetings": [],
+          "rsvps": []
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(MemberShareSnapshot.self, from: Data(legacyJSON.utf8))
+        let proposal = try XCTUnwrap(decoded.nameProposal)
+        XCTAssertEqual(proposal.name, "Sunday Mornings")
+        XCTAssertEqual(proposal.updatedAt, Date(timeIntervalSinceReferenceDate: 5_500))
+        XCTAssertEqual(proposal.proposerMemberID, "member-lena")
+        XCTAssertNil(proposal.baseNameUpdatedAt)
+    }
+
+    func test_nameProposalRoundTripsDistantPastBaseNameUpdatedAt() throws {
+        let snapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-lena",
+            authorName: "Lena",
+            nameProposal: MemberShareSnapshot.NameProposal(
+                name: "First Rename",
+                updatedAt: Date(timeIntervalSince1970: 5_500),
+                proposerMemberID: "member-lena",
+                baseNameUpdatedAt: .distantPast
+            )
+        )
+
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(MemberShareSnapshot.self, from: data)
+        XCTAssertEqual(decoded.nameProposal?.baseNameUpdatedAt, .distantPast)
     }
 }
