@@ -446,8 +446,10 @@ enum SharedClubSync {
                 SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
                 queuedPublishes.removeValue(forKey: zoneName)
                 let coverURLs = club.submissions?.map(\.coverURL) ?? []
+                let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
                 context.delete(club)
                 if saveOrLog(context, club: club, what: "orphan-club delete") {
+                    MeetingReminderScheduler.cancelReminders(matching: reminderMarkers)
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
                 }
                 return false
@@ -712,6 +714,7 @@ struct ClubCleanupTarget: Codable, Equatable, Sendable {
 struct ClubAdminSideEffects {
     let cleanupClub: @MainActor (ClubCleanupTarget, String) async throws -> Void
     let revokeMember: @MainActor (BookClub, Set<String>) async throws -> Void
+    var cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
 
     static let production = ClubAdminSideEffects(
         cleanupClub: { target, memberID in
@@ -747,8 +750,10 @@ enum ClubAdminService {
         let isActive = zoneName == activeClubStore.activeClubZoneName
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
         let coverURLs = club.submissions?.map(\.coverURL) ?? []
+        let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
         context.delete(club)
         try context.save()
+        sideEffects.cancelMeetingReminders(reminderMarkers)
         BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
         if isActive {
             activeClubStore.clearActiveClub()

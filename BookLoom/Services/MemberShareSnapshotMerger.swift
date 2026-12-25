@@ -18,7 +18,8 @@ extension MemberShareSnapshotStore {
         preservingMemberIDs: Set<String> = [],
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
-        }
+        },
+        cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
     ) throws {
         // 1. Apply club meta from the snapshot that carries it (the owner's).
         if let metaSnapshot = snapshots
@@ -334,7 +335,10 @@ extension MemberShareSnapshotStore {
             context.delete(poll)
         }
 
-        // 8. Upsert meetings.
+        // 8. Upsert meetings. Remember the ones deleted or completed here, so
+        // their reminders can be cancelled once the merge is saved.
+        var endedMeetings: [ClubMeeting] = []
+        var endedReminderMarkers: [String] = []
         for (meetingID, payload) in canonicalMeetings {
             let meeting: ClubMeeting
             if let existing = meetingsByID[meetingID] {
@@ -355,6 +359,9 @@ extension MemberShareSnapshotStore {
             meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
             meeting.agenda = payload.agenda
             meeting.createdAt = payload.createdAt
+            if !meeting.isCompleted, payload.completedAt != nil {
+                endedMeetings.append(meeting)
+            }
             meeting.completedAt = payload.completedAt
             meeting.bookSubmission = payload.submissionSelectionID.flatMap { submissionsByID[$0] }
             if meeting.bookClub?.persistentModelID != clubID {
@@ -364,6 +371,7 @@ extension MemberShareSnapshotStore {
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
             if isAuthor(localMemberID, of: meeting.hostMemberID) { continue }
             if preservingMemberIDs.contains(meeting.hostMemberID) { continue }
+            endedReminderMarkers += MeetingReminderScheduler.cancellationMarkers(for: [meeting])
             context.delete(meeting)
         }
 
@@ -470,6 +478,8 @@ extension MemberShareSnapshotStore {
         club.pruneAcknowledgedSubmissionDeletions(merged: allDeletions)
 
         try context.save()
+        // Completed rows are read after the save, which gives new ones a permanent ID.
+        cancelMeetingReminders(endedReminderMarkers + MeetingReminderScheduler.cancellationMarkers(for: endedMeetings))
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)
 
         if !notificationEvents.isEmpty {

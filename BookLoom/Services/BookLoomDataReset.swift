@@ -90,6 +90,9 @@ struct DataResetSideEffects {
                 let center = UNUserNotificationCenter.current()
                 center.removeAllPendingNotificationRequests()
                 center.removeAllDeliveredNotifications()
+                // Also queued behind any reminder operation still in flight, which
+                // could otherwise add a deleted meeting's reminders afterwards.
+                MeetingReminderScheduler.cancelReminders(matching: [MeetingReminderScheduler.identifierPrefix])
             },
             clearDefaults: { BookLoomDataReset.clearOwnedDefaults() }
         )
