@@ -495,6 +495,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
             "net.shadowpuppet.PlotLoom.memberID",
             "net.shadowpuppet.BookLoom.activeClubZoneName",
             RapidReaderProgressStore.storageKey,
+            MeetingReminderScheduler.remotelyCompletedKey,
             PollOverrideStore.prefix + "BookClub-TestZone",
             MeetingOverrideStore.prefix + "BookClub-TestZone"
         ]
