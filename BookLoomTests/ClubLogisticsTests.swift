@@ -449,4 +449,49 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(urlsByID["meeting-smb"], "")
         XCTAssertEqual(urlsByID["meeting-file"], "")
     }
+
+    func test_pollWithoutVotesHasNoLeaderAndNoTie() {
+        let tally = SelectionPollScorer.tally(votes: [], candidateIDs: ["a", "b"])
+
+        XCTAssertNil(tally.leader)
+        XCTAssertTrue(tally.winningResults.isEmpty)
+        XCTAssertFalse(tally.hasTie)
+    }
+
+    @MainActor
+    func test_tieBreakOffersOnlyTiedBooksStillInTheClub() {
+        let books = ["One", "Two", "Three", "Four"].map { BookSubmission(title: $0) }
+        let ids = books.map(\.selectionID)
+        let tally = SelectionPollScorer.tally(
+            votes: [
+                BookVote(memberID: "a", rankedSubmissionIDs: [ids[0], ids[2]]),
+                BookVote(memberID: "b", rankedSubmissionIDs: [ids[1], ids[2]]),
+                BookVote(memberID: "c", rankedSubmissionIDs: [ids[3]])
+            ],
+            candidateIDs: ids
+        )
+        // "Three" scores 4; the rest score 3.
+        XCTAssertEqual(
+            SelectionPollDetailView.leadingCandidates(
+                tally, candidatesByID: SelectionPollDetailView.indexCandidates(books)
+            ).map(\.title),
+            ["Three"]
+        )
+
+        let tied = SelectionPollScorer.tally(
+            votes: [
+                BookVote(memberID: "a", rankedSubmissionIDs: [ids[0]]),
+                BookVote(memberID: "b", rankedSubmissionIDs: [ids[1]]),
+                BookVote(memberID: "c", rankedSubmissionIDs: [ids[3]])
+            ],
+            candidateIDs: ids
+        )
+        XCTAssertTrue(tied.hasTie)
+        XCTAssertEqual(
+            SelectionPollDetailView.leadingCandidates(
+                tied, candidatesByID: SelectionPollDetailView.indexCandidates([books[0], books[1], books[2]])
+            ).map(\.title),
+            ["One", "Two"]
+        )
+    }
 }

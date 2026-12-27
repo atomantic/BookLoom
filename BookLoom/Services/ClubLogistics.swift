@@ -12,7 +12,8 @@ struct SelectionPollCandidateResult: Identifiable, Equatable {
 struct SelectionPollTally: Equatable {
     let results: [SelectionPollCandidateResult]
 
-    var leader: SelectionPollCandidateResult? { results.first }
+    /// The top result once it has points; a poll with no votes has no leader and no tie.
+    var leader: SelectionPollCandidateResult? { results.first.flatMap { $0.score > 0 ? $0 : nil } }
 
     var winningResults: [SelectionPollCandidateResult] {
         guard let leader else { return [] }
@@ -91,6 +92,17 @@ enum SelectionPollCoordinator {
         )
     }
 
+    /// Closes every open poll that offered `winner`, so picking a book never
+    /// leaves its vote open. Any member may close a poll, including another
+    /// member's: the change is published as the actor's override.
+    static func closePolls(picking winner: BookSubmission, in club: BookClub, actorMemberID: String) {
+        for poll in club.selectionPolls ?? [] where poll.isOpen && poll.candidateIDs.contains(winner.selectionID) {
+            poll.status = .closed
+            poll.winnerSubmissionID = winner.selectionID
+            recordPollOverride(poll, in: club, actorMemberID: actorMemberID)
+        }
+    }
+
     static func recordPollOverride(
         _ poll: SelectionPoll,
         in club: BookClub,
@@ -110,44 +122,6 @@ enum SelectionPollCoordinator {
                 updatedAt: updatedAt,
                 actorMemberID: actorMemberID
             )
-        )
-    }
-
-    @MainActor
-    static func savePollClosure(
-        _ poll: SelectionPoll,
-        in club: BookClub,
-        context: ModelContext,
-        actorMemberID: String,
-        actorMemberName: String,
-        updatedAt: Date = .now,
-        save: (() throws -> Void)? = nil
-    ) throws {
-        let previousUpdatedAt = poll.statusUpdatedAt
-        let previousUpdatedBy = poll.statusUpdatedByMemberID
-        try OverrideSaveTransaction.perform(
-            in: club,
-            context: context,
-            actorMemberID: actorMemberID,
-            actorMemberName: actorMemberName,
-            save: save,
-            mutation: {
-                recordPollOverride(poll, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
-            },
-            restorePersistedFields: {
-                if poll.persistentModelID.storeIdentifier != nil {
-                    let reader = ModelContext(context.container)
-                    let id = poll.persistentModelID
-                    var descriptor = FetchDescriptor<SelectionPoll>(predicate: #Predicate { $0.persistentModelID == id })
-                    descriptor.fetchLimit = 1
-                    if let persisted = try? reader.fetch(descriptor).first {
-                        poll.statusRaw = persisted.statusRaw
-                        poll.winnerSubmissionID = persisted.winnerSubmissionID
-                    }
-                }
-                poll.statusUpdatedAt = previousUpdatedAt
-                poll.statusUpdatedByMemberID = previousUpdatedBy
-            }
         )
     }
 }
