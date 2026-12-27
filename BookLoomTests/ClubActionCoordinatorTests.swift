@@ -261,16 +261,22 @@ final class ClubActionCoordinatorTests: XCTestCase {
 
         let service = ClubMutationSnapshotService()
         let moved = try BookSubmissionDetailsEditor.moveSubmissionToImports(
-            submission, inbox: inbox, in: club, context: context, actorMemberID: "member-1", actorMemberName: "Alex"
-        ) { queuedClub, queuedContext, memberID, memberName in
-            XCTAssertTrue(queuedClub === club)
-            XCTAssertTrue(queuedContext === context)
-            XCTAssertEqual(queuedClub.submissionDeletionLog.map(\.submissionSelectionID), [selectionID])
-            SharedClubSync.publishIfNeeded(
-                queuedClub, context: queuedContext, localMemberID: memberID, localMemberName: memberName,
-                service: service, isEnabled: true
-            )
-        }
+            submission,
+            inbox: inbox,
+            in: club,
+            context: context,
+            actorMemberID: "member-1",
+            actorMemberName: "Alex",
+            publish: { queuedClub, queuedContext, memberID, memberName in
+                XCTAssertTrue(queuedClub === club)
+                XCTAssertTrue(queuedContext === context)
+                XCTAssertEqual(queuedClub.submissionDeletionLog.map(\.submissionSelectionID), [selectionID])
+                SharedClubSync.publishIfNeeded(
+                    queuedClub, context: queuedContext, localMemberID: memberID, localMemberName: memberName,
+                    service: service, isEnabled: true
+                )
+            }
+        )
         XCTAssertTrue(moved)
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
         XCTAssertEqual(inbox.pending.count, 1)
