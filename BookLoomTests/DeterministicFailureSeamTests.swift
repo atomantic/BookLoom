@@ -537,7 +537,13 @@ final class DeterministicFailureSeamTests: XCTestCase {
             club, context: context, localMemberID: identity.memberID, localMemberName: identity.name,
             service: activePublish, isEnabled: true
         )
-        try await waitUntil { activePublish.events == ["publish-start"] }
+        do {
+            try await waitUntil { activePublish.events == ["publish-start"] }
+        } catch {
+            activePublish.releasePublish()
+            await SharedClubSync.waitForPendingPublishes(zoneName: zoneName)
+            throw error
+        }
 
         // Retain the service only through the queued request so we can check
         // whether reset released that request while the active write is blocked.
@@ -857,13 +863,16 @@ final class StubSnapshotQuery: MemberSnapshotQuerying {
 
 @MainActor
 private final class ManualGate {
+    private var isReleased = false
     private var continuation: CheckedContinuation<Void, Never>?
 
     func wait() async {
+        guard !isReleased else { return }
         await withCheckedContinuation { continuation = $0 }
     }
 
     func release() {
+        isReleased = true
         continuation?.resume()
         continuation = nil
     }
