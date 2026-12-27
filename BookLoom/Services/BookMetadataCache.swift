@@ -15,10 +15,17 @@ actor BookMetadataCache {
         let candidates: [BookMetadataCandidate]
     }
 
+    private typealias GoodreadsResult = Result<BookMetadataCandidate, Error>
+
+    private struct GoodreadsRequest {
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<GoodreadsResult, Never>]
+    }
+
     private let fileManager: FileManager
     private let rootURL: URL
     private let timeToLive: TimeInterval
-    private var goodreadsRequests: [String: Task<BookMetadataCandidate, Error>] = [:]
+    private var goodreadsRequests: [String: GoodreadsRequest] = [:]
     private var goodreadsGeneration = 0
 
     init(
@@ -62,35 +69,72 @@ actor BookMetadataCache {
         bookID: String,
         fetch: @escaping @Sendable () async throws -> BookMetadataCandidate
     ) async throws -> BookMetadataCandidate {
-        if let request = goodreadsRequests[bookID] {
-            return try await request.value
-        }
-        if let candidate = cachedGoodreads(bookID: bookID) {
+        try Task.checkCancellation()
+        if goodreadsRequests[bookID] == nil, let candidate = cachedGoodreads(bookID: bookID) {
             return candidate
         }
 
-        let generation = goodreadsGeneration
-        // One cache-owned task serves callers across all service instances. It
-        // writes the result before releasing the in-flight entry.
-        let request = Task {
-            defer {
-                if goodreadsGeneration == generation {
-                    goodreadsRequests.removeValue(forKey: bookID)
+        let waiterID = UUID()
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: .failure(CancellationError()))
+                } else if goodreadsRequests[bookID] != nil {
+                    goodreadsRequests[bookID]?.waiters[waiterID] = continuation
+                } else {
+                    // The cache owns the scrape. Individual callers can cancel
+                    // their waits without interrupting the other callers.
+                    let generation = goodreadsGeneration
+                    let task = Task {
+                        let result: GoodreadsResult
+                        do {
+                            result = .success(try await fetch())
+                        } catch {
+                            result = .failure(error)
+                        }
+                        finishGoodreads(bookID: bookID, generation: generation, result: result)
+                    }
+                    goodreadsRequests[bookID] = GoodreadsRequest(task: task, waiters: [waiterID: continuation])
                 }
             }
-            let candidate = try await fetch()
-            try Task.checkCancellation()
-            store(candidate, goodreadsBookID: bookID)
-            return candidate
+        } onCancel: {
+            Task { await self.cancelGoodreadsWaiter(bookID: bookID, waiterID: waiterID) }
         }
-        goodreadsRequests[bookID] = request
-        return try await request.value
+        try Task.checkCancellation()
+        return try result.get()
+    }
+
+    private func cancelGoodreadsWaiter(bookID: String, waiterID: UUID) {
+        goodreadsRequests[bookID]?.waiters.removeValue(forKey: waiterID)?
+            .resume(returning: .failure(CancellationError()))
+    }
+
+    private func finishGoodreads(bookID: String, generation: Int, result: GoodreadsResult) {
+        guard goodreadsGeneration == generation,
+              let request = goodreadsRequests.removeValue(forKey: bookID) else {
+            return
+        }
+        if case .success(let candidate) = result {
+            store(candidate, goodreadsBookID: bookID)
+        }
+        for waiter in request.waiters.values {
+            waiter.resume(returning: result)
+        }
+    }
+
+    // Exposes when callers have attached so the URL protocol tests can release
+    // a response while the two imports are guaranteed to overlap.
+    func goodreadsWaiterCount(bookID: String) -> Int {
+        goodreadsRequests[bookID]?.waiters.count ?? 0
     }
 
     func purgeAll() {
         goodreadsGeneration += 1
         for request in goodreadsRequests.values {
-            request.cancel()
+            request.task.cancel()
+            for waiter in request.waiters.values {
+                waiter.resume(returning: .failure(CancellationError()))
+            }
         }
         goodreadsRequests.removeAll()
         try? fileManager.removeItem(at: rootURL)

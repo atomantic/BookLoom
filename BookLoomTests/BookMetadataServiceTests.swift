@@ -8,7 +8,7 @@ final class BookMetadataServiceTests: XCTestCase {
         super.tearDown()
         MockURLProtocol.responses = [:]
         MockURLProtocol.statusCodes = [:]
-        MockURLProtocol.responseDelays = [:]
+        MockURLProtocol.responseGates = [:]
         MockURLProtocol.requests.withLock { $0.removeAll() }
     }
 
@@ -301,14 +301,14 @@ final class BookMetadataServiceTests: XCTestCase {
         let cacheURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("BookLoomGoodreadsMetadataCache-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: cacheURL) }
-        // Make sequential cache reuse impossible so that a single request
-        // proves the callers shared an in-flight scrape.
-        let cache = BookMetadataCache(rootURL: cacheURL, timeToLive: -1)
-        let canonicalURL = URL(string: "https://www.goodreads.com/book/show/60233239")!
+        let cache = BookMetadataCache(rootURL: cacheURL)
+        let bookID = "60233239"
+        let canonicalURL = URL(string: "https://www.goodreads.com/book/show/\(bookID)")!
         MockURLProtocol.responses = [
             canonicalURL.absoluteString: Data(#"<meta property="og:title" content="Shared Book">"#.utf8)
         ]
-        MockURLProtocol.responseDelays = [canonicalURL.absoluteString: 0.2]
+        let responseGate = DispatchSemaphore(value: 0)
+        MockURLProtocol.responseGates = [canonicalURL.absoluteString: responseGate]
         let inboxService = BookMetadataService(urlSession: .mocked, cache: cache)
         let sheetService = BookMetadataService(urlSession: .mocked, cache: cache)
 
@@ -318,6 +318,27 @@ final class BookMetadataServiceTests: XCTestCase {
         async let displayed = sheetService.importFromGoodreads(
             url: URL(string: "https://www.goodreads.com/book/show/60233239.babel?ref=nav")!
         )
+
+        let dismissed = Task {
+            try await sheetService.importFromGoodreads(url: canonicalURL)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        var attached = await cache.goodreadsWaiterCount(bookID: bookID)
+        while attached < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            attached = await cache.goodreadsWaiterCount(bookID: bookID)
+        }
+        XCTAssertEqual(attached, 3)
+        dismissed.cancel()
+        do {
+            _ = try await dismissed.value
+            XCTFail("Expected cancellation while waiting for Goodreads")
+        } catch is CancellationError {
+            // The other callers still need the gated response below.
+        } catch {
+            XCTFail("Unexpected import error: \(error)")
+        }
+        responseGate.signal()
 
         let (first, second) = try await (prefetched, displayed)
         XCTAssertEqual(first.title, "Shared Book")
@@ -705,7 +726,7 @@ final class BookMetadataServiceTests: XCTestCase {
 private final class MockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var responses: [String: Data] = [:]
     nonisolated(unsafe) static var statusCodes: [String: Int] = [:]
-    nonisolated(unsafe) static var responseDelays: [String: TimeInterval] = [:]
+    nonisolated(unsafe) static var responseGates: [String: DispatchSemaphore] = [:]
     static let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
 
     static func requestHeaders(for url: String) -> [String: String]? {
@@ -731,8 +752,10 @@ private final class MockURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        if let delay = Self.responseDelays[url.absoluteString] {
-            Thread.sleep(forTimeInterval: delay)
+        if let gate = Self.responseGates[url.absoluteString],
+           gate.wait(timeout: .now() + 10) == .timedOut {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
         }
 
         let response = HTTPURLResponse(

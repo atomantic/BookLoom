@@ -353,12 +353,9 @@ struct BookMetadataService: Sendable {
         guard let cache else {
             return try await fetchGoodreads(bookID: bookID)
         }
-        try Task.checkCancellation()
-        let candidate = try await cache.loadGoodreads(bookID: bookID) {
+        return try await cache.loadGoodreads(bookID: bookID) {
             try await fetchGoodreads(bookID: bookID)
         }
-        try Task.checkCancellation()
-        return candidate
     }
 
     private func fetchGoodreads(bookID: String) async throws -> BookMetadataCandidate {
