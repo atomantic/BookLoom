@@ -79,6 +79,8 @@ final class BookLoomAppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication,
                      userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
         AcceptedShareInbox.shared.enqueue(metadata)
+        ReopenMainWindowInbox.shared.requestReopenIfNoMainWindow()
+        application.activate(ignoringOtherApps: true)
     }
 
     /// Keep the app alive in the Dock when the last window is closed, matching
@@ -114,11 +116,25 @@ final class ReopenMainWindowInbox {
     /// Incremented on each reopen request so SwiftUI's `onChange` fires even for
     /// back-to-back requests.
     private(set) var reopenRequestCount = 0
+    private(set) var activeMainWindowCount = 0
 
     private init() {}
 
     func requestReopen() {
         reopenRequestCount += 1
+    }
+
+    func mainWindowDidAppear() {
+        activeMainWindowCount += 1
+    }
+
+    func mainWindowDidDisappear() {
+        activeMainWindowCount = max(0, activeMainWindowCount - 1)
+    }
+
+    func requestReopenIfNoMainWindow() {
+        guard activeMainWindowCount == 0 else { return }
+        requestReopen()
     }
 }
 #endif

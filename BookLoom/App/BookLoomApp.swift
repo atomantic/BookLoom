@@ -151,7 +151,15 @@ struct BookLoomApp: App {
                 .environment(goodreadsInbox)
                 .environment(shareAcceptance)
                 .environment(sharingStartupState)
-                .onAppear { goodreadsInbox.modelContext = sharedModelContainer.mainContext }
+                .onAppear {
+                    goodreadsInbox.modelContext = sharedModelContainer.mainContext
+                    #if os(macOS)
+                    reopenMainWindowInbox.mainWindowDidAppear()
+                    #endif
+                }
+                #if os(macOS)
+                .onDisappear { reopenMainWindowInbox.mainWindowDidDisappear() }
+                #endif
                 .preferredColorScheme(AppAppearance.resolved(from: appAppearanceRaw).preferredColorScheme)
                 .modifier(ScreenshotAppearanceOverride())
                 .modifier(ScreenshotDynamicTypeOverride())
