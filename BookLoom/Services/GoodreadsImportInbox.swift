@@ -112,7 +112,7 @@ final class GoodreadsImportInbox {
     func commitStagedShelfImport(_ staged: StagedShelfImport, now: Date = .now) {
         let enqueueDate = now.addingTimeInterval(-Self.autoPresentMaxAge - 1)
         SharedImportInbox.enqueue(staged.url, defaults: defaults, now: enqueueDate)
-        SharedImportInbox.update(staged.url, defaults: defaults, now: now) { entry in
+        SharedImportInbox.update(staged.url, defaults: defaults) { entry in
             entry.title = staged.title
             entry.author = staged.author
             entry.coverURLString = staged.coverURLString
