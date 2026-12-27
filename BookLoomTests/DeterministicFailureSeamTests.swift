@@ -160,6 +160,150 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
     }
 
+    func test_stoppedSharingDropsQueuedPublishAndDrainsInFlightPublishBeforeDeletingZone() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Stopped")
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+        let zone = club.cloudZoneName
+        defer { SharedClubSync.cancelStoppedZoneCleanup(zone) }
+        let service = ControlledSnapshotService()
+        defer { service.releaseFirstPublish() }
+
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: "reader", localMemberName: "Reader",
+            service: service, isEnabled: true
+        )
+        try await waitUntil { service.published.count == 1 }
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: "reader", localMemberName: "Reader",
+            service: service, isEnabled: true
+        )
+        try ClubSharingState.recordStoppedSharing(for: club, context: context)
+
+        var cleanupStarted = false
+        var deletedZones: [String] = []
+        let removal = Task { @MainActor in
+            cleanupStarted = true
+            try await SharedClubSync.deleteStoppedZoneIfNeeded(zoneName: zone, context: context) {
+                deletedZones.append($0)
+            }
+        }
+        try await waitUntil { cleanupStarted }
+        XCTAssertTrue(deletedZones.isEmpty)
+
+        service.releaseFirstPublish()
+        try await removal.value
+        XCTAssertEqual(service.published.count, 1)
+        XCTAssertEqual(deletedZones, [zone])
+        XCTAssertNil(club.lastSharedSnapshotAt)
+        XCTAssertFalse(SharedClubSync.pendingStoppedZones().contains(zone))
+    }
+
+    func test_stoppedZoneRetrySurvivesResetAndSkipsResharedClubs() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try makeContainer()
+        let context = container.mainContext
+        let stopped = BookClub(name: "Stopped")
+        let reshared = BookClub(name: "Reshared")
+        reshared.shareIsActive = true
+        context.insert(stopped)
+        context.insert(reshared)
+        try context.save()
+
+        let zone = stopped.cloudZoneName
+        let deletedClubZone = "BookClub-\(UUID().uuidString)"
+        try ClubSharingState.recordStoppedSharing(for: stopped, context: context, defaults: defaults)
+        do {
+            try await SharedClubSync.deleteStoppedZoneIfNeeded(zoneName: zone, context: context, defaults: defaults) {
+                XCTAssertEqual($0, zone)
+                throw CKError(.networkUnavailable)
+            }
+            XCTFail("Expected the network error so the zone remains pending")
+        } catch let error as CKError {
+            XCTAssertEqual(error.code, .networkUnavailable)
+        }
+
+        BookLoomDataReset.clearOwnedDefaults(defaults: defaults)
+        XCTAssertEqual(SharedClubSync.pendingStoppedZones(defaults: defaults), [zone])
+        SharedClubSync.recordStoppedZone(reshared.cloudZoneName, defaults: defaults)
+        SharedClubSync.recordStoppedZone(deletedClubZone, defaults: defaults)
+
+        var deletedZones: Set<String> = []
+        try await SharedClubSync.retryPendingStoppedZones(context: context, defaults: defaults) {
+            deletedZones.insert($0)
+            if $0 == deletedClubZone { throw CKError(.zoneNotFound) }
+        }
+        XCTAssertEqual(deletedZones, [zone, deletedClubZone])
+        XCTAssertTrue(SharedClubSync.pendingStoppedZones(defaults: defaults).isEmpty)
+        XCTAssertTrue(reshared.shareIsActive)
+    }
+
+    func test_stoppedZoneDeletionRequiresRemoteShareAbsence() async throws {
+        var deletions = 0
+        try await CloudKitSharingService.deleteStoppedZoneIfUnshared(
+            hasRemoteShare: { true },
+            deleteZone: { deletions += 1 }
+        )
+        XCTAssertEqual(deletions, 0)
+
+        do {
+            try await CloudKitSharingService.deleteStoppedZoneIfUnshared(
+                hasRemoteShare: { throw CKError(.networkUnavailable) },
+                deleteZone: { deletions += 1 }
+            )
+            XCTFail("Expected an unconfirmed lookup to leave cleanup pending")
+        } catch let error as CKError {
+            XCTAssertEqual(error.code, .networkUnavailable)
+        }
+        XCTAssertEqual(deletions, 0)
+
+        try await CloudKitSharingService.deleteStoppedZoneIfUnshared(
+            hasRemoteShare: { throw CKError(.unknownItem) },
+            deleteZone: { deletions += 1 }
+        )
+        XCTAssertEqual(deletions, 1)
+    }
+
+    func test_reshareWaitsForAnInFlightStoppedZoneDeletion() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Stopped")
+        context.insert(club)
+        try context.save()
+        let zone = club.cloudZoneName
+        try ClubSharingState.recordStoppedSharing(for: club, context: context)
+        defer { SharedClubSync.cancelStoppedZoneCleanup(zone) }
+        let gate = ManualGate()
+        defer { gate.release() }
+        var events: [String] = []
+        let removal = Task { @MainActor in
+            try await SharedClubSync.deleteStoppedZoneIfNeeded(zoneName: zone, context: context) { _ in
+                events.append("delete started")
+                await gate.wait()
+                events.append("delete completed")
+            }
+        }
+        try await waitUntil { events == ["delete started"] }
+
+        let reshare = Task { @MainActor in
+            events.append("reshare requested")
+            await SharedClubSync.withShareCreation(zoneName: zone) {
+                events.append("reshare started")
+            }
+        }
+        try await waitUntil { events.contains("reshare requested") }
+        XCTAssertEqual(events, ["delete started", "reshare requested"])
+        gate.release()
+        try await removal.value
+        await reshare.value
+        XCTAssertEqual(events, ["delete started", "reshare requested", "delete completed", "reshare started"])
+    }
+
     func test_overlappingPublishesSerializeAndNewestSnapshotWins() async throws {
         let container = try makeContainer()
         let context = container.mainContext

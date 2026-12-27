@@ -616,6 +616,26 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         context.insert(club)
         try context.save()
 
+        let zone = club.cloudZoneName
+        defer { SharedClubSync.cancelStoppedZoneCleanup(zone) }
+        let activeClubStore = ActiveClubStore()
+        let activeClubKey = "net.shadowpuppet.BookLoom.activeClubZoneName"
+        let previousActiveClub = UserDefaults.standard.object(forKey: activeClubKey)
+        defer { UserDefaults.standard.set(previousActiveClub, forKey: activeClubKey) }
+        activeClubStore.setActiveClub(club)
+        let route = ClubManagementRoute(clubZoneName: zone)
+
+        let overrideKeys = [
+            StatusOverrideStore.prefix, SubmissionDetailsOverrideStore.prefix, SubmissionDeletionStore.prefix,
+            PollOverrideStore.prefix, MeetingOverrideStore.prefix
+        ].map { $0 + zone }
+        let defaults = UserDefaults.standard
+        defer { overrideKeys.forEach { defaults.removeObject(forKey: $0) } }
+        overrideKeys.forEach { defaults.set(Data("entry".utf8), forKey: $0) }
+        PendingPublishStore.insert(zone)
+        defer { PendingPublishStore.remove(zone) }
+        SharedClubSyncStatus.shared.recordFailure(zoneName: zone, operation: .publish, error: CKError(.networkUnavailable))
+
         let root = CKRecord(
             recordType: "BookClub",
             recordID: CKRecord.ID(
@@ -635,6 +655,16 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertEqual(club.shareParticipantCount, 1)
         XCTAssertTrue(club.inviteURLString.isEmpty)
         XCTAssertNil(club.lastSharedSnapshotAt)
+        XCTAssertFalse(PendingPublishStore.contains(zone))
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+        XCTAssertTrue(overrideKeys.allSatisfy { defaults.object(forKey: $0) == nil })
+        XCTAssertEqual(club.cloudZoneName, route.clubZoneName)
+        XCTAssertEqual(activeClubStore.activeClubZoneName, zone)
+        XCTAssertTrue(activeClubStore.resolveActiveClub(from: [club]) === club)
+        XCTAssertTrue(SharedClubSync.pendingStoppedZones().contains(zone))
+
+        try ClubSharingState.recordSavedShare(share, for: club, context: context)
+        XCTAssertFalse(SharedClubSync.pendingStoppedZones().contains(zone))
     }
 
     func testConfirmedRemovalRequiresEveryCloudKitPartialFailureToBeAbsent() {
