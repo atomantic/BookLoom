@@ -216,14 +216,15 @@ extension ModelContext {
     /// silently diverging from disk; the publish step is fire-and-forget and
     /// reports its own failures through `SharedClubSyncStatus`.
     func saveAndPublishIfNeeded(club: BookClub?, memberIdentity: MemberIdentity) throws {
-        try save()
         if let club {
-            SharedClubSync.publishIfNeeded(
-                club,
+            try SharedClubSync.saveAndPublish(
                 context: self,
+                club: club,
                 localMemberID: memberIdentity.memberID,
                 localMemberName: memberIdentity.name
             )
+        } else {
+            try save()
         }
     }
 }

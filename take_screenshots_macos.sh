@@ -39,6 +39,14 @@ for arg in "$@"; do
 done
 [[ ${#LANGUAGES[@]} -eq 0 ]] && LANGUAGES=("${ALL_LANGUAGES[@]}")
 
+if [[ ! -d "$PROJECT" ]]; then
+    if ! command -v xcodegen >/dev/null 2>&1; then
+        echo "Error: xcodegen is required to generate $PROJECT." >&2
+        exit 1
+    fi
+    (cd "$PROJECT_DIR" && xcodegen generate >/dev/null)
+fi
+
 echo "=========================================="
 echo "  BookLoom macOS Screenshot Capture"
 echo "=========================================="
@@ -63,6 +71,18 @@ if [[ ! -d "$APP_PATH" ]]; then
     exit 1
 fi
 
+# Match the Debug executable from this checkout, including when the path has spaces.
+DEBUG_BINARY_PATTERN="$(printf '%s\n' "$APP_PATH/Contents/MacOS/BookLoom" | sed 's/[][(){}.^$*+?|\\]/\\&/g')"
+DEBUG_PROCESS_PATTERN="^${DEBUG_BINARY_PATTERN}([[:space:]]|$)"
+
+stop_debug_app() {
+    pkill -f "$DEBUG_PROCESS_PATTERN" 2>/dev/null || true
+}
+
+trap stop_debug_app EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 run_osascript_with_timeout() {
     local script="$1"
     local attempts="${2:-50}"
@@ -81,11 +101,10 @@ run_osascript_with_timeout() {
 }
 
 setup_window() {
+    local app_pid="$1"
     run_osascript_with_timeout "
-    tell application \"BookLoom\" to activate
-    delay 0.5
     tell application \"System Events\"
-        tell process \"BookLoom\"
+        tell (first application process whose unix id is $app_pid)
             set frontmost to true
             if (count of windows) = 0 then
                 click menu item \"New Window\" of menu \"File\" of menu bar 1
@@ -101,7 +120,7 @@ setup_window() {
 }
 
 bookloom_window_id() {
-    swift - <<'SWIFT'
+    swift - "$1" <<'SWIFT'
 import Foundation
 import CoreGraphics
 
@@ -112,9 +131,13 @@ func number(_ value: Any?) -> Double {
     return 0
 }
 
+guard CommandLine.arguments.count == 2,
+      let appPID = Double(CommandLine.arguments[1]) else {
+    exit(EXIT_FAILURE)
+}
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
 let candidates = windows.compactMap { window -> (area: Double, id: UInt32)? in
-    guard (window[kCGWindowOwnerName as String] as? String) == "BookLoom",
+    guard number(window[kCGWindowOwnerPID as String]) == appPID,
           number(window[kCGWindowLayer as String]) == 0,
           let id = window[kCGWindowNumber as String] as? UInt32,
           let bounds = window[kCGWindowBounds as String] as? [String: Any] else {
@@ -135,11 +158,12 @@ SWIFT
 
 capture_window() {
     local output_path="$1"
-    setup_window
+    local app_pid="$2"
+    setup_window "$app_pid"
     sleep 0.6
 
     local window_id
-    window_id="$(bookloom_window_id | tr -d '[:space:]')"
+    window_id="$(bookloom_window_id "$app_pid" | tr -d '[:space:]')"
     if [[ -n "$window_id" ]]; then
         screencapture -l "$window_id" -o -x "$output_path"
     else
@@ -150,15 +174,21 @@ capture_window() {
 capture_page() {
     local route="$1"
     local output="$2"
-    killall BookLoom 2>/dev/null || true
+    stop_debug_app
     sleep 0.5
-    open "$APP_PATH" --args \
+    open -n "$APP_PATH" --args \
         -SeedSampleData \
         -screenshotRoute "$route" \
         -AppleLanguages "($CURRENT_LANG)" \
-        -AppleLocale "$CURRENT_LANG"
+        -AppleLocale "$CURRENT_LANG" || return 1
     sleep 3
-    capture_window "$output"
+
+    local app_pid
+    if ! app_pid="$(pgrep -n -f "$DEBUG_PROCESS_PATTERN")"; then
+        echo "Error: Debug BookLoom process did not launch." >&2
+        return 1
+    fi
+    capture_window "$output" "$app_pid"
 }
 
 capture_locale() {
@@ -170,15 +200,15 @@ capture_locale() {
     echo "Capturing $lang..."
     CURRENT_LANG="$lang"
 
-    capture_page library     "$out_dir/01_shelf.png"
-    capture_page clubHome    "$out_dir/02_club_home.png"
-    capture_page import      "$out_dir/03_import.png"
-    capture_page currentRead "$out_dir/04_current_read.png"
-    capture_page poll        "$out_dir/05_vote.png"
-    capture_page discussions "$out_dir/06_discussions.png"
-    capture_page meeting     "$out_dir/07_meeting.png"
+    capture_page library     "$out_dir/01_shelf.png" || return 1
+    capture_page clubHome    "$out_dir/02_club_home.png" || return 1
+    capture_page import      "$out_dir/03_import.png" || return 1
+    capture_page currentRead "$out_dir/04_current_read.png" || return 1
+    capture_page poll        "$out_dir/05_vote.png" || return 1
+    capture_page discussions "$out_dir/06_discussions.png" || return 1
+    capture_page meeting     "$out_dir/07_meeting.png" || return 1
 
-    killall BookLoom 2>/dev/null || true
+    stop_debug_app
     sleep 1
 
     for file in "$out_dir"/*.png; do

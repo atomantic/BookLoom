@@ -97,6 +97,7 @@ private struct MainTabs: View {
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(ActiveClubStore.self) private var activeClubStore
     @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
+    @Environment(SharingStartupState.self) private var sharingStartupState
     @Query(sort: \BookClub.createdAt, order: .reverse) private var clubs: [BookClub]
     @State private var coordinator = NavigationCoordinator()
     // Passive background sync; real-time updates arrive via the CloudKit push path
@@ -257,6 +258,7 @@ private struct MainTabs: View {
     }
 
     private func refreshSharedClubs() async {
+        guard sharingStartupState.isReady, memberIdentity.isConfigured else { return }
         let targets = visibleClubs.filter(\.shareIsActive)
         guard !targets.isEmpty else { return }
         await SharedClubSync.refreshIfNeeded(

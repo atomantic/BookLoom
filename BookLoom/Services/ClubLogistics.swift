@@ -129,46 +129,55 @@ enum SelectionPollCoordinator {
         updatedAt: Date = .now,
         save: (() throws -> Void)? = nil
     ) throws {
-        if poll.pollID.isEmpty {
-            poll.pollID = UUID().uuidString
-        }
-        let previousEntry = club.pollOverrideLog.first {
-            $0.pollID == poll.pollID && $0.actorMemberID == actorMemberID
-        }
         let previousUpdatedAt = poll.statusUpdatedAt
         let previousUpdatedBy = poll.statusUpdatedByMemberID
-        let entry = PollOverrideEntry(
-            pollID: poll.pollID,
-            statusRaw: poll.statusRaw,
-            winnerSubmissionID: poll.winnerSubmissionID,
-            updatedAt: updatedAt,
-            actorMemberID: actorMemberID
+        try OverrideSaveTransaction.perform(
+            in: club,
+            context: context,
+            actorMemberID: actorMemberID,
+            actorMemberName: actorMemberName,
+            save: save,
+            mutation: {
+                recordPollOverride(poll, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
+            },
+            restorePersistedFields: {
+                if poll.persistentModelID.storeIdentifier != nil {
+                    let reader = ModelContext(context.container)
+                    let id = poll.persistentModelID
+                    var descriptor = FetchDescriptor<SelectionPoll>(predicate: #Predicate { $0.persistentModelID == id })
+                    descriptor.fetchLimit = 1
+                    if let persisted = try? reader.fetch(descriptor).first {
+                        poll.statusRaw = persisted.statusRaw
+                        poll.winnerSubmissionID = persisted.winnerSubmissionID
+                    }
+                }
+                poll.statusUpdatedAt = previousUpdatedAt
+                poll.statusUpdatedByMemberID = previousUpdatedBy
+            }
         )
-        poll.statusUpdatedAt = updatedAt
-        poll.statusUpdatedByMemberID = actorMemberID
-        club.recordPollOverride(entry)
+    }
+}
+
+@MainActor
+private enum OverrideSaveTransaction {
+    static func perform(
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)?,
+        mutation: () -> Void,
+        restorePersistedFields: () -> Void
+    ) throws {
+        let checkpoint = OverrideLogCheckpoint(zone: club.cloudZoneName)
+        mutation()
+        CoverDataCleanup.clearPersistedCoverData(in: club)
         do {
             try (save ?? { try context.save() })()
         } catch {
-            if poll.persistentModelID.storeIdentifier != nil {
-                let reader = ModelContext(context.container)
-                let id = poll.persistentModelID
-                var descriptor = FetchDescriptor<SelectionPoll>(predicate: #Predicate { $0.persistentModelID == id })
-                descriptor.fetchLimit = 1
-                if let persisted = try? reader.fetch(descriptor).first {
-                    poll.statusRaw = persisted.statusRaw
-                    poll.winnerSubmissionID = persisted.winnerSubmissionID
-                }
-            }
-            poll.statusUpdatedAt = previousUpdatedAt
-            poll.statusUpdatedByMemberID = previousUpdatedBy
+            restorePersistedFields()
             context.rollbackFailedSave()
-            PollOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
-                $0.pollID == entry.pollID && $0.actorMemberID == entry.actorMemberID
-            }
-            if let previousEntry {
-                club.recordPollOverride(previousEntry)
-            }
+            checkpoint.restore()
             throw error
         }
         SharedClubSync.publishIfNeeded(
@@ -397,19 +406,17 @@ enum ClubMeetingEditor {
             $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
         }
         let preservedDetailsAt = existing?.effectiveDetailsUpdatedAt
-        let reminderOffsetsRaw = preservedDetailsAt != nil
-            ? existing?.reminderOffsetsRaw ?? meeting.reminderOffsetsRaw
-            : meeting.reminderOffsetsRaw
+        let preservedDetails = preservedDetailsAt != nil ? existing : nil
         club.recordMeetingOverride(
             MeetingOverrideEntry(
                 meetingID: meeting.meetingID,
-                title: preservedDetailsAt != nil ? (existing?.title ?? meeting.title) : meeting.title,
-                scheduledAt: preservedDetailsAt != nil ? (existing?.scheduledAt ?? meeting.scheduledAt) : meeting.scheduledAt,
-                hostName: preservedDetailsAt != nil ? (existing?.hostName ?? meeting.hostName) : meeting.hostName,
-                location: preservedDetailsAt != nil ? (existing?.location ?? meeting.location) : meeting.location,
-                meetingURL: preservedDetailsAt != nil ? (existing?.meetingURL ?? meeting.meetingURL) : meeting.meetingURL,
-                reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(reminderOffsetsRaw),
-                agenda: preservedDetailsAt != nil ? (existing?.agenda ?? meeting.agenda) : meeting.agenda,
+                title: preservedDetails?.title ?? meeting.title,
+                scheduledAt: preservedDetails?.scheduledAt ?? meeting.scheduledAt,
+                hostName: preservedDetails?.hostName ?? meeting.hostName,
+                location: preservedDetails?.location ?? meeting.location,
+                meetingURL: preservedDetails?.meetingURL ?? meeting.meetingURL,
+                reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(preservedDetails?.reminderOffsetsRaw ?? meeting.reminderOffsetsRaw),
+                agenda: preservedDetails?.agenda ?? meeting.agenda,
                 completedAt: meeting.completedAt,
                 updatedAt: max(existing?.updatedAt ?? .distantPast, updatedAt),
                 actorMemberID: actorMemberID,
@@ -429,47 +436,34 @@ enum ClubMeetingEditor {
         updatedAt: Date = .now,
         save: (() throws -> Void)? = nil
     ) throws {
-        let previousEntry = club.meetingOverrideLog.first {
-            $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
-        }
         let previousDetailsAt = meeting.detailsUpdatedAt
         let previousDetailsBy = meeting.detailsUpdatedByMemberID
-        recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
-        CoverDataCleanup.clearPersistedCoverData(in: club)
-        do {
-            try (save ?? { try context.save() })()
-        } catch {
-            if meeting.persistentModelID.storeIdentifier != nil {
-                let reader = ModelContext(context.container)
-                let id = meeting.persistentModelID
-                var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
-                descriptor.fetchLimit = 1
-                if let persisted = try? reader.fetch(descriptor).first {
-                    meeting.title = persisted.title
-                    meeting.scheduledAt = persisted.scheduledAt
-                    meeting.hostName = persisted.hostName
-                    meeting.location = persisted.location
-                    meeting.meetingURL = persisted.meetingURL
-                    meeting.reminderOffsetsRaw = persisted.reminderOffsetsRaw
-                    meeting.agenda = persisted.agenda
-                }
-            }
-            meeting.detailsUpdatedAt = previousDetailsAt
-            meeting.detailsUpdatedByMemberID = previousDetailsBy
-            context.rollbackFailedSave()
-            MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
-                $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
-            }
-            if let previousEntry {
-                club.recordMeetingOverride(previousEntry)
-            }
-            throw error
-        }
-        SharedClubSync.publishIfNeeded(
-            club,
+        try OverrideSaveTransaction.perform(
+            in: club,
             context: context,
-            localMemberID: actorMemberID,
-            localMemberName: actorMemberName
+            actorMemberID: actorMemberID,
+            actorMemberName: actorMemberName,
+            save: save,
+            mutation: { recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) },
+            restorePersistedFields: {
+                if meeting.persistentModelID.storeIdentifier != nil {
+                    let reader = ModelContext(context.container)
+                    let id = meeting.persistentModelID
+                    var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
+                    descriptor.fetchLimit = 1
+                    if let persisted = try? reader.fetch(descriptor).first {
+                        meeting.title = persisted.title
+                        meeting.scheduledAt = persisted.scheduledAt
+                        meeting.hostName = persisted.hostName
+                        meeting.location = persisted.location
+                        meeting.meetingURL = persisted.meetingURL
+                        meeting.reminderOffsetsRaw = persisted.reminderOffsetsRaw
+                        meeting.agenda = persisted.agenda
+                    }
+                }
+                meeting.detailsUpdatedAt = previousDetailsAt
+                meeting.detailsUpdatedByMemberID = previousDetailsBy
+            }
         )
     }
 
@@ -483,41 +477,28 @@ enum ClubMeetingEditor {
         updatedAt: Date = .now,
         save: (() throws -> Void)? = nil
     ) throws {
-        let previousEntry = club.meetingOverrideLog.first {
-            $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
-        }
         let previousCompletionAt = meeting.completionUpdatedAt
         let previousCompletionBy = meeting.completionUpdatedByMemberID
-        recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
-        CoverDataCleanup.clearPersistedCoverData(in: club)
-        do {
-            try (save ?? { try context.save() })()
-        } catch {
-            if meeting.persistentModelID.storeIdentifier != nil {
-                let reader = ModelContext(context.container)
-                let id = meeting.persistentModelID
-                var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
-                descriptor.fetchLimit = 1
-                if let persisted = try? reader.fetch(descriptor).first {
-                    meeting.completedAt = persisted.completedAt
-                }
-            }
-            meeting.completionUpdatedAt = previousCompletionAt
-            meeting.completionUpdatedByMemberID = previousCompletionBy
-            context.rollbackFailedSave()
-            MeetingOverrideStore.pruneEntries(forZone: club.cloudZoneName) {
-                $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
-            }
-            if let previousEntry {
-                club.recordMeetingOverride(previousEntry)
-            }
-            throw error
-        }
-        SharedClubSync.publishIfNeeded(
-            club,
+        try OverrideSaveTransaction.perform(
+            in: club,
             context: context,
-            localMemberID: actorMemberID,
-            localMemberName: actorMemberName
+            actorMemberID: actorMemberID,
+            actorMemberName: actorMemberName,
+            save: save,
+            mutation: { recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) },
+            restorePersistedFields: {
+                if meeting.persistentModelID.storeIdentifier != nil {
+                    let reader = ModelContext(context.container)
+                    let id = meeting.persistentModelID
+                    var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
+                    descriptor.fetchLimit = 1
+                    if let persisted = try? reader.fetch(descriptor).first {
+                        meeting.completedAt = persisted.completedAt
+                    }
+                }
+                meeting.completionUpdatedAt = previousCompletionAt
+                meeting.completionUpdatedByMemberID = previousCompletionBy
+            }
         )
     }
 }

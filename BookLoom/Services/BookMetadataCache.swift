@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import os
@@ -262,6 +263,12 @@ actor BookCoverCache {
     private let fileManager: FileManager
     private let rootURL: URL
     private let manualRootURL: URL
+    private let imageDecoder = RemoteCoverImageDecoder()
+    private struct Download {
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<Data?, Never>]
+    }
+    private var inFlightDownloads: [URL: Download] = [:]
     /// Cover-image cap. Held below CloudKit's hard 1 MB (1024 * 1024)
     /// per-record limit with extra headroom for the snapshot fields a cover
     /// rides alongside, so a cached cover never blows the shared-snapshot record.
@@ -289,6 +296,19 @@ actor BookCoverCache {
         return data
     }
 
+    nonisolated func cachedThumbnail(for url: URL, maxPixelSize: CGFloat) -> CGImage? {
+        imageDecoder.cachedImage(for: url, maxPixelSize: maxPixelSize)
+    }
+
+    func thumbnail(for url: URL, maxPixelSize: CGFloat) async -> CGImage? {
+        if let image = cachedThumbnail(for: url, maxPixelSize: maxPixelSize) { return image }
+        guard !Task.isCancelled else { return nil }
+        let load = imageDecoder.beginLoad(for: url)
+        defer { imageDecoder.endLoad(load) }
+        guard let data = await data(for: url) else { return nil }
+        return await imageDecoder.decode(data, for: url, maxPixelSize: maxPixelSize, load: load)
+    }
+
     func data(for url: URL, urlSession: URLSession = .bookLoomEphemeral) async -> Data? {
         if let cached = cachedData(for: url) {
             return cached
@@ -298,15 +318,39 @@ actor BookCoverCache {
         // only allowlisted hosts are fetched. This also keeps manual covers off
         // the network: if their bytes aren't on disk (e.g. the user uploaded on
         // another device), render the placeholder.
-        guard Self.isAllowedRemoteCoverURL(url),
-              let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession),
-              !Task.isCancelled else {
-            return nil
+        guard Self.isAllowedRemoteCoverURL(url) else { return nil }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { return continuation.resume(returning: nil) }
+                if inFlightDownloads[url] != nil {
+                    inFlightDownloads[url]?.waiters[id] = continuation
+                    return
+                }
+                let task = Task {
+                    let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession)
+                    // A cancelled task must never remove a replacement for the same URL.
+                    guard !Task.isCancelled,
+                          let download = inFlightDownloads.removeValue(forKey: url) else { return }
+                    if let data {
+                        try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
+                        try? data.write(to: Self.cacheFileURL(for: url, in: rootURL), options: [.atomic])
+                    }
+                    for waiter in download.waiters.values { waiter.resume(returning: data) }
+                }
+                inFlightDownloads[url] = Download(task: task, waiters: [id: continuation])
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id, for: url) }
         }
+    }
 
-        try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try? data.write(to: Self.cacheFileURL(for: url, in: rootURL), options: [.atomic])
-        return data
+    private func cancelWaiter(_ id: UUID, for url: URL) {
+        guard let waiter = inFlightDownloads[url]?.waiters.removeValue(forKey: id) else { return }
+        if inFlightDownloads[url]?.waiters.isEmpty == true {
+            inFlightDownloads.removeValue(forKey: url)?.task.cancel()
+        }
+        waiter.resume(returning: nil)
     }
 
     private nonisolated static func download(_ url: URL, limit: Int, urlSession: URLSession) async -> Data? {
@@ -390,9 +434,16 @@ actor BookCoverCache {
         let trimmedID = Self.sanitizedIdentifier(identifier)
         guard !trimmedID.isEmpty else { return }
         try? FileManager.default.removeItem(at: Self.manualFileURL(identifier: trimmedID, in: manualRootURL))
+        imageDecoder.removeManual(identifier: trimmedID)
     }
 
     func purgeAll() throws {
+        for download in inFlightDownloads.values {
+            download.task.cancel()
+            for waiter in download.waiters.values { waiter.resume(returning: nil) }
+        }
+        inFlightDownloads.removeAll()
+        imageDecoder.removeAll()
         var firstError: Error?
         for url in [rootURL, manualRootURL] {
             do {

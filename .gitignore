@@ -33,6 +33,7 @@ Package.resolved
 
 # Screenshots
 screenshots/
+.screenshot_config.json
 
 # Python bytecode
 __pycache__/

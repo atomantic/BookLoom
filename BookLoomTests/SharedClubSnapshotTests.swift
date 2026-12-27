@@ -2663,6 +2663,103 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(club.meetingOverrideLog.isEmpty)
     }
 
+    func test_pollAndMeetingOverridesUseCurrentLogsAlongsideLocalSnapshot() throws {
+        let context = try makeContext()
+        let zone = "BookClub-LocalOverrideSource-\(UUID().uuidString)"
+        let club = try makeJoinedClub(zone: zone, in: context)
+        let (poll, meeting) = addPollAndMeeting(in: club, context: context, authorID: "member-alex")
+        let now = Date.now
+        let remote = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-alex", authorName: "Alex",
+            includeClubMeta: false, capturedAt: now
+        )
+        let pollEdit = PollOverrideEntry(
+            pollID: poll.pollID, statusRaw: SelectionPollStatus.closed.rawValue,
+            winnerSubmissionID: "sel-b", updatedAt: now, actorMemberID: "member-lena"
+        )
+        let meetingEdit = MeetingOverrideEntry(
+            meetingID: meeting.meetingID, title: "Updated meeting", scheduledAt: meeting.scheduledAt,
+            hostName: meeting.hostName, location: meeting.location, meetingURL: meeting.meetingURL,
+            reminderOffsetsRaw: meeting.reminderOffsetsRaw, agenda: meeting.agenda, completedAt: now,
+            updatedAt: now, actorMemberID: "member-lena", detailsUpdatedAt: now, completionUpdatedAt: now
+        )
+        club.recordPollOverride(pollEdit)
+        club.recordMeetingOverride(meetingEdit)
+        let local = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-lena", authorName: "Lena",
+            includeClubMeta: false, capturedAt: now
+        )
+        XCTAssertEqual(local.pollOverrides?.count, 1)
+        XCTAssertEqual(local.meetingOverrides?.count, 1)
+
+        // A captured overlay can outlive its pending edits. Its copies cannot replay those edits.
+        PollOverrideStore.clear(forZone: zone)
+        MeetingOverrideStore.clear(forZone: zone)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [remote], localSnapshot: local, into: club, context: context,
+            localMemberID: "member-lena", now: now, updateMeetingReminders: { _, _ in }
+        )
+        XCTAssertEqual(poll.status, .open)
+        XCTAssertEqual(meeting.title, "Book Discussion")
+        XCTAssertNil(meeting.completedAt)
+
+        // With the edits pending, evaluate the one source in the logs even if the overlay also contains them.
+        club.recordPollOverride(pollEdit)
+        club.recordMeetingOverride(meetingEdit)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [remote], localSnapshot: local, into: club, context: context,
+            localMemberID: "member-lena", now: now, updateMeetingReminders: { _, _ in }
+        )
+        XCTAssertEqual(poll.winnerSubmissionID, "sel-b")
+        XCTAssertEqual(meeting.title, "Updated meeting")
+        XCTAssertEqual(meeting.completedAt, now)
+        XCTAssertEqual(club.pollOverrideLog, [pollEdit])
+        XCTAssertEqual(club.meetingOverrideLog, [meetingEdit])
+    }
+
+    func test_equalRevisionPollCanonicalAndOverrideValuesHaveTheSameOrder() throws {
+        let now = Date.now
+        let authorID = "member-alex"
+        let closed = SelectionPollStatus.closed.rawValue
+        let expectedWinner = "sel-b"
+        func canonicalSnapshot(winner: String) -> MemberShareSnapshot {
+            MemberShareSnapshot(
+                capturedAt: now, authorMemberID: authorID, authorName: "Alex",
+                polls: [MemberShareSnapshot.PollPayload(
+                    pollID: "poll-1", createdByMemberID: authorID, title: "Next Book", createdAt: now,
+                    closesAt: nil, statusRaw: closed, isAnonymousResults: true, candidateIDsRaw: "sel-a,sel-b",
+                    winnerSubmissionID: winner, statusUpdatedAt: now, statusUpdatedByMemberID: authorID
+                )]
+            )
+        }
+        let lower = canonicalSnapshot(winner: "sel-a")
+        let higher = canonicalSnapshot(winner: expectedWinner)
+        let overrides = MemberShareSnapshot(
+            capturedAt: now, authorMemberID: authorID, authorName: "Alex",
+            pollOverrides: [expectedWinner, "sel-a"].map { winner in
+                MemberShareSnapshot.PollOverride(
+                    pollID: "poll-1", statusRaw: closed, winnerSubmissionID: winner,
+                    updatedAt: now, actorMemberID: authorID
+                )
+            }
+        )
+        for sequence in [[[lower], [higher]], [[higher], [lower]], [[lower, overrides]]] {
+            let context = try makeContext()
+            let club = try makeJoinedClub(zone: "BookClub-PollTie-\(UUID().uuidString)", in: context)
+            for snapshots in sequence {
+                try MemberShareSnapshotStore.merge(
+                    snapshots: snapshots,
+                    into: club, context: context, localMemberID: "member-lena", now: now,
+                    updateMeetingReminders: { _, _ in }
+                )
+            }
+            let poll = try XCTUnwrap(try context.fetch(FetchDescriptor<SelectionPoll>()).first)
+            XCTAssertEqual(poll.winnerSubmissionID, expectedWinner)
+            XCTAssertEqual(poll.statusUpdatedAt, now)
+            XCTAssertEqual(poll.statusUpdatedByMemberID, authorID)
+        }
+    }
+
     private func addPollAndMeeting(
         in club: BookClub, context: ModelContext, authorID: String
     ) -> (SelectionPoll, ClubMeeting) {

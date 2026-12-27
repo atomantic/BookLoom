@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import CloudKit
+import Observation
 import os
 #if os(macOS)
 import AppKit
@@ -23,20 +24,26 @@ struct SharingStartupGate {
 
     mutating func applicationDidBecomeReady(identityIsConfigured: Bool) -> Bool {
         isApplicationReady = true
-        return startIfPossible(identityIsConfigured: identityIsConfigured)
+        return identityConfigurationDidChange(isConfigured: identityIsConfigured)
     }
 
     mutating func identityConfigurationDidChange(isConfigured: Bool) -> Bool {
-        startIfPossible(identityIsConfigured: isConfigured)
-    }
-
-    private mutating func startIfPossible(identityIsConfigured: Bool) -> Bool {
-        guard isApplicationReady, identityIsConfigured, !hasStarted else {
+        guard isConfigured else {
+            hasStarted = false
+            return false
+        }
+        guard isApplicationReady, !hasStarted else {
             return false
         }
         hasStarted = true
         return true
     }
+}
+
+@MainActor
+@Observable
+final class SharingStartupState {
+    var isReady = false
 }
 
 @MainActor
@@ -78,6 +85,7 @@ struct BookLoomApp: App {
     )
     @State private var dataResetNotice = DataResetNotice()
     @State private var sharingStartupGate = SharingStartupGate()
+    @State private var sharingStartupState = SharingStartupState()
     private let acceptedShareInbox = AcceptedShareInbox.shared
     private let cloudKitChangeInbox = CloudKitChangeInbox.shared
     #if os(macOS)
@@ -144,6 +152,7 @@ struct BookLoomApp: App {
                 .environment(goodreadsInbox)
                 .environment(shareAcceptance)
                 .environment(dataResetNotice)
+                .environment(sharingStartupState)
                 .onAppear { goodreadsInbox.modelContext = sharedModelContainer.mainContext }
                 .preferredColorScheme(AppAppearance.resolved(from: appAppearanceRaw).preferredColorScheme)
                 .modifier(ScreenshotAppearanceOverride())
@@ -160,9 +169,7 @@ struct BookLoomApp: App {
                 .onContinueUserActivity(ShareAcceptance.activityType) { activity in
                     guard Features.cloudKitSharing,
                           let metadata = ShareAcceptance.metadata(from: activity) else { return }
-                    if !shareAcceptance.enqueue(metadata) {
-                        appLogger.debug("Ignored duplicate share-acceptance callback")
-                    }
+                    enqueueAcceptedShare(metadata)
                 }
                 .task {
                     // Make the free, author-hosted edition discoverable from
@@ -195,15 +202,20 @@ struct BookLoomApp: App {
                     if sharingStartupGate.applicationDidBecomeReady(
                         identityIsConfigured: memberIdentity.isConfigured
                     ) {
-                        await startSharingServices()
+                        await startSharingServices(for: memberIdentity.memberID)
                     }
                 }
                 .onChange(of: memberIdentity.isConfigured) { _, isConfigured in
+                    if !isConfigured {
+                        sharingStartupState.isReady = false
+                        shareAcceptance.suspend()
+                    }
                     guard sharingStartupGate.identityConfigurationDidChange(
                         isConfigured: isConfigured
                     ) else { return }
+                    let memberID = memberIdentity.memberID
                     Task { @MainActor in
-                        await startSharingServices()
+                        await startSharingServices(for: memberID)
                     }
                 }
                 .onChange(of: acceptedShareInbox.pending.count) { _, _ in
@@ -211,8 +223,8 @@ struct BookLoomApp: App {
                         await drainAcceptedShares()
                     }
                 }
-                .onChange(of: cloudKitChangeInbox.pendingChangeCount) { _, _ in
-                    guard memberIdentity.isConfigured else { return }
+                .onChange(of: sharingStartupState.isReady ? cloudKitChangeInbox.pendingChangeCount : 0) { _, changeCount in
+                    guard changeCount > 0 else { return }
                     Task { @MainActor in
                         await refreshCloudChanges()
                     }
@@ -265,20 +277,33 @@ struct BookLoomApp: App {
     }
 
     @MainActor
-    private func startSharingServices() async {
+    private func startSharingServices(for memberID: String) async {
+        // A reset can replace the identity while a startup operation is suspended.
+        guard isCurrentSharingIdentity(memberID) else { return }
         await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
+        guard isCurrentSharingIdentity(memberID) else { return }
         // This is the sole point where the acceptance queue becomes active.
         // Pending callbacks remain safely buffered until the member has chosen
         // a non-empty name and startup cleanup has completed.
-        configureShareAcceptance()
+        configureShareAcceptance(for: memberID)
         await shareAcceptance.waitForActiveOperation()
+        guard isCurrentSharingIdentity(memberID) else { return }
         await restoreAcceptedShares()
+        guard isCurrentSharingIdentity(memberID) else { return }
         await CloudKitChangeNotifications.configureIfNeeded()
+        guard isCurrentSharingIdentity(memberID) else { return }
         await SharedClubSync.synchronizeSharedClubs(
             in: sharedModelContainer.mainContext,
-            localMemberID: memberIdentity.memberID,
+            localMemberID: memberID,
             localMemberName: memberIdentity.name
         )
+        guard isCurrentSharingIdentity(memberID) else { return }
+        sharingStartupState.isReady = true
+    }
+
+    @MainActor
+    private func isCurrentSharingIdentity(_ memberID: String) -> Bool {
+        memberIdentity.isConfigured && memberIdentity.memberID == memberID
     }
 
     @MainActor
@@ -293,20 +318,30 @@ struct BookLoomApp: App {
             return
         }
         for metadata in pending {
-            if !shareAcceptance.enqueue(metadata) {
-                appLogger.debug("Ignored duplicate share-acceptance callback")
-            }
+            enqueueAcceptedShare(metadata)
         }
     }
 
     @MainActor
-    private func configureShareAcceptance() {
+    private func enqueueAcceptedShare(_ metadata: CKShare.Metadata) {
+        // A platform callback can arrive before SwiftUI delivers the identity change.
+        if !memberIdentity.isConfigured {
+            shareAcceptance.suspend()
+        }
+        if !shareAcceptance.enqueue(metadata) {
+            appLogger.debug("Ignored duplicate share-acceptance callback")
+        }
+    }
+
+    @MainActor
+    private func configureShareAcceptance(for memberID: String) {
         shareAcceptance.configure { metadata in
+            guard isCurrentSharingIdentity(memberID) else { throw CancellationError() }
             do {
                 return try await ShareAcceptance.handleAccept(
                     metadata: metadata,
                     context: sharedModelContainer.mainContext,
-                    localMemberID: memberIdentity.memberID,
+                    localMemberID: memberID,
                     localMemberName: memberIdentity.name
                 )
             } catch {
@@ -366,10 +401,12 @@ struct BookLoomApp: App {
 
     @MainActor
     private func refreshCloudChanges() async {
+        let memberID = memberIdentity.memberID
         await cloudRefreshCoordinator.request {
+            guard sharingStartupState.isReady, isCurrentSharingIdentity(memberID) else { return }
             await CloudKitChangeNotifications.refreshSharedClubs(
                 in: sharedModelContainer.mainContext,
-                localMemberID: memberIdentity.memberID,
+                localMemberID: memberID,
                 localMemberName: memberIdentity.name
             )
         }
