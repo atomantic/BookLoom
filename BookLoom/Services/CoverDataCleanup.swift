@@ -1,3 +1,4 @@
+import Foundation
 import SwiftData
 
 @MainActor
@@ -14,7 +15,9 @@ enum CoverDataCleanup {
 
     static func clearPersistedCoverData(in context: ModelContext) {
         do {
-            let submissions = try context.fetch(FetchDescriptor<BookSubmission>())
+            let submissions = try context.fetch(FetchDescriptor<BookSubmission>(
+                predicate: #Predicate { $0.coverData != nil }
+            ))
             var didClearCoverData = false
             for submission in submissions where submission.coverData != nil {
                 submission.coverData = nil
