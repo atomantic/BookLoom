@@ -100,6 +100,7 @@ extension BookClub {
     func reconcileConvergedOverrides(
         remoteSnapshots: [MemberShareSnapshot],
         localSnapshot: MemberShareSnapshot?,
+        preservedLocalSubmissionIDs: Set<String> = [],
         localMemberID: String,
         allowPruning: Bool,
         maxRevisionDate: Date
@@ -119,6 +120,7 @@ extension BookClub {
         guard hasLocalOverrides || hasLocalRemoteOverrides else { return }
 
         let localSubmissionIDs = Set((localSnapshot?.submissions ?? []).map(\.selectionID))
+            .union(preservedLocalSubmissionIDs)
         let convergence = allowPruning
             ? RemoteOverrideConvergence(
                 remoteSnapshots: remoteSnapshots,
