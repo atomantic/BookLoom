@@ -336,7 +336,12 @@ private struct NotificationPreferencesCard: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let url = BookLoomUserNotifications.systemNotificationSettingsURL {
-                    Button("Open Settings") {
+                    #if os(macOS)
+                    let settingsButtonTitle = "Open System Settings"
+                    #else
+                    let settingsButtonTitle = "Open Settings"
+                    #endif
+                    Button(settingsButtonTitle) {
                         openURL(url)
                     }
                     .buttonStyle(BookLoomSecondaryButtonStyle())
@@ -401,7 +406,7 @@ private struct CloudKitStatusCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label {
-                Text(Features.cloudKitSharing ? "Group sharing is enabled" : "Group sharing is in setup")
+                Text(Features.cloudKitSharing ? "iCloud sync and group sharing" : "Group sharing is in setup")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(BookLoomStyle.ink)
             } icon: {

@@ -11,6 +11,26 @@ import XCTest
 /// that remote failure leaves the complete local club available for retry.
 @MainActor
 final class ClubAdminServiceTests: XCTestCase {
+    private static let activeClubDefaultsKey = "net.shadowpuppet.BookLoom.activeClubZoneName"
+    private var savedActiveClub: Any?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        let defaults = UserDefaults.standard
+        savedActiveClub = defaults.object(forKey: Self.activeClubDefaultsKey)
+        defaults.removeObject(forKey: Self.activeClubDefaultsKey)
+    }
+
+    override func tearDown() async throws {
+        let defaults = UserDefaults.standard
+        if let savedActiveClub {
+            defaults.set(savedActiveClub, forKey: Self.activeClubDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.activeClubDefaultsKey)
+        }
+        try await super.tearDown()
+    }
+
     private enum TestFailure: Error {
         case cloudKit
         case localSave
@@ -576,10 +596,6 @@ final class ClubAdminServiceTests: XCTestCase {
         try context.save()
 
         let activeStore = ActiveClubStore()
-        // ActiveClubStore persists to a process-global UserDefaults key; clear
-        // it unconditionally so a throwing assertion below can't leak it into a
-        // later test.
-        addTeardownBlock { @MainActor in activeStore.clearActiveClub() }
         activeStore.setActiveClub(club)
         XCTAssertEqual(activeStore.activeClubZoneName, club.cloudZoneName)
         let meeting = ClubMeeting()
@@ -620,7 +636,6 @@ final class ClubAdminServiceTests: XCTestCase {
         try context.save()
 
         let activeStore = ActiveClubStore()
-        addTeardownBlock { @MainActor in activeStore.clearActiveClub() }
         activeStore.setActiveClub(active)
 
         try await ClubAdminService.deleteClub(
@@ -644,7 +659,6 @@ final class ClubAdminServiceTests: XCTestCase {
         try context.save()
         let clubID = club.persistentModelID
         let activeStore = ActiveClubStore()
-        addTeardownBlock { @MainActor in activeStore.clearActiveClub() }
         activeStore.setActiveClub(club)
         let sideEffects = ClubAdminSideEffects(
             cleanupClub: { target, memberID in
@@ -742,7 +756,6 @@ final class ClubAdminServiceTests: XCTestCase {
         let meetingID = meeting.persistentModelID
         let zone = club.cloudZoneName
         let activeStore = ActiveClubStore()
-        defer { activeStore.clearActiveClub() }
         activeStore.setActiveClub(club)
         let sideEffects = ClubAdminSideEffects(
             cleanupClub: { _, _ in }, revokeMember: { _, _ in },
@@ -774,7 +787,6 @@ final class ClubAdminServiceTests: XCTestCase {
             context.insert(club)
             try context.save()
             let activeStore = ActiveClubStore()
-            defer { activeStore.clearActiveClub() }
             activeStore.setActiveClub(club)
             let sideEffects = ClubAdminSideEffects(
                 cleanupClub: { _, _ in

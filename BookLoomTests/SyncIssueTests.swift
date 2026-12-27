@@ -34,6 +34,12 @@ final class SyncIssueTests: XCTestCase {
         )
         XCTAssertEqual(issue.severity, .warning)
         XCTAssertEqual(issue.title, "Sign in to iCloud")
+        #if os(macOS)
+        XCTAssertTrue(issue.message.contains("System Settings → Apple Account → iCloud"))
+        #else
+        XCTAssertTrue(issue.message.contains("Settings → Apple Account → iCloud"))
+        XCTAssertFalse(issue.message.contains("System Settings"))
+        #endif
     }
 
     func test_quotaExceededRendersAsActionableWarning() {

@@ -7,16 +7,33 @@ import XCTest
 
 @MainActor
 final class SharedClubSnapshotTests: XCTestCase {
-    /// Reset the per-zone override logs so tests sharing a defaults domain
-    /// can use the same zone names independently.
-    override func tearDown() {
-        let prefixes = ZoneOverrideStores.allPrefixes
+    private var savedOverrides: [String: Any] = [:]
+
+    override func setUp() async throws {
+        try await super.setUp()
         let defaults = UserDefaults.standard
-        for key in defaults.dictionaryRepresentation().keys
-        where prefixes.contains(where: key.hasPrefix) {
+        savedOverrides = overrideValues(in: defaults)
+        for key in savedOverrides.keys {
             defaults.removeObject(forKey: key)
         }
-        super.tearDown()
+    }
+
+    override func tearDown() async throws {
+        let defaults = UserDefaults.standard
+        for key in overrideValues(in: defaults).keys {
+            defaults.removeObject(forKey: key)
+        }
+        for (key, value) in savedOverrides {
+            defaults.set(value, forKey: key)
+        }
+        try await super.tearDown()
+    }
+
+    private func overrideValues(in defaults: UserDefaults) -> [String: Any] {
+        let prefixes = ZoneOverrideStores.allPrefixes
+        return defaults.dictionaryRepresentation().filter { key, _ in
+            prefixes.contains(where: key.hasPrefix)
+        }
     }
 
     // MARK: - Snapshot fetch and revocation by record creator

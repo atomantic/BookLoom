@@ -128,7 +128,14 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
     func testFailureMessagesGiveActionableRecoveryGuidance() {
         let notAuthenticated = NSError(domain: CKErrorDomain, code: CKError.notAuthenticated.rawValue)
-        XCTAssertTrue(ShareAcceptance.failureMessage(for: notAuthenticated).contains("Sign in to iCloud"))
+        let authenticationMessage = ShareAcceptance.failureMessage(for: notAuthenticated)
+        XCTAssertTrue(authenticationMessage.contains("Sign in to iCloud"))
+        #if os(macOS)
+        XCTAssertTrue(authenticationMessage.contains("System Settings"))
+        #else
+        XCTAssertTrue(authenticationMessage.contains("Settings"))
+        XCTAssertFalse(authenticationMessage.contains("System Settings"))
+        #endif
 
         let permissionFailure = NSError(domain: CKErrorDomain, code: CKError.permissionFailure.rawValue)
         XCTAssertTrue(ShareAcceptance.failureMessage(for: permissionFailure).contains("new invitation"))
