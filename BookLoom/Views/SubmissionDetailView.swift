@@ -3,7 +3,9 @@ import SwiftUI
 import SwiftData
 
 struct SubmissionDetailsDraft: Equatable {
-    static let editableFields: [WritableKeyPath<SubmissionDetailsDraft, String>] = [\.title, \.author, \.isbn]
+    static var editableFields: [WritableKeyPath<SubmissionDetailsDraft, String>] {
+        [\.title, \.author, \.isbn]
+    }
 
     var title = ""
     var author = ""
@@ -27,6 +29,15 @@ struct SubmissionDetailsDraft: Equatable {
 }
 
 struct SubmissionDetailView: View {
+    let submission: BookSubmission
+
+    var body: some View {
+        SubmissionDetailContent(submission: submission)
+            .id(submission.persistentModelID)
+    }
+}
+
+private struct SubmissionDetailContent: View {
     private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "SubmissionDetailView")
 
     @Environment(\.modelContext) private var context
