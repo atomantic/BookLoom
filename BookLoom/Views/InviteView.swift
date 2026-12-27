@@ -8,6 +8,8 @@ import CloudKit
 protocol ClubSharingProviding {
     func createOrFetchShare(for club: BookClub, context: ModelContext, ownerMemberID: String, ownerName: String) async throws -> CKShare
     func migrateShareToPrivate(_ share: CKShare, for club: BookClub) async throws -> CKShare
+    func stoppedZoneHasRemoteShare(zoneName: String) async throws -> Bool
+    func deleteStoppedSharedZone(zoneName: String) async throws
     func cloudKitContainer() -> CKContainer
 }
 
@@ -25,17 +27,26 @@ enum ClubSharingState {
             }.count
         )
         try context.save()
+        SharedClubSync.cancelStoppedZoneCleanup(club.cloudZoneName)
     }
 
-    static func recordStoppedSharing(for club: BookClub, context: ModelContext) throws {
+    static func recordStoppedSharing(
+        for club: BookClub,
+        context: ModelContext,
+        defaults: UserDefaults = .standard
+    ) throws {
+        guard club.isOwner else { throw SharingError.notOwner }
+        // Write the retry marker before committing so startup can verify
+        // iCloud's sharing state if the app exits before the local save.
+        SharedClubSync.recordStoppedZone(club.cloudZoneName, defaults: defaults)
         club.shareIsActive = false
         club.shareAwaitingInitialSync = false
         club.shareParticipantCount = 1
         club.inviteURLString = ""
         club.lastSharedSnapshotAt = nil
         club.publishedWrapData = nil
-        SharedClubSyncStatus.shared.clearFailure(zoneName: club.cloudZoneName)
         try context.save()
+        SharedClubSync.clearLocalZoneSyncState(zoneName: club.cloudZoneName)
     }
 }
 
@@ -213,6 +224,7 @@ struct InviteView: View {
     }
 
     private func shareSaved(_ savedShare: CKShare) {
+        guard !didStopSharing else { return }
         do {
             try ClubSharingState.recordSavedShare(savedShare, for: club, context: context)
             share = savedShare
@@ -226,6 +238,19 @@ struct InviteView: View {
             try ClubSharingState.recordStoppedSharing(for: club, context: context)
             share = nil
             didStopSharing = true
+            let zoneName = club.cloudZoneName
+            Task {
+                do {
+                    try await SharedClubSync.deleteStoppedZoneIfNeeded(
+                        zoneName: zoneName,
+                        context: context,
+                        hasRemoteShare: sharingService.stoppedZoneHasRemoteShare,
+                        deleteZone: sharingService.deleteStoppedSharedZone
+                    )
+                } catch {
+                    controllerErrorMessage = "Sharing stopped. BookLoom will retry removing the club’s shared iCloud data the next time it opens."
+                }
+            }
         } catch {
             controllerErrorMessage = "iCloud stopped sharing, but BookLoom couldn't save that status locally. Close this sheet and reopen the club."
         }
