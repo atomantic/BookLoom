@@ -644,17 +644,21 @@ enum MeetingReminderPlanner {
     }
 }
 
-struct MeetingReminderSchedule: Equatable, Sendable {
-    let meetingID: String
+struct MeetingReminderDetails: Equatable, Sendable {
     let isCompleted: Bool
-    let identifiers: [String]
-    /// Picks out the meeting's already-pending requests, which this schedule replaces.
-    let cancellationMarkers: [String]
     let scheduledAt: Date
     let offsetsMinutes: [Int]
     let title: String
     let bookSelectionID: String?
     let bookTitle: String?
+}
+
+struct MeetingReminderSchedule: Sendable {
+    let meetingID: String
+    let details: MeetingReminderDetails
+    let identifiers: [String]
+    /// Picks out the meeting's already-pending requests, which this schedule replaces.
+    let cancellationMarkers: [String]
 }
 
 enum MeetingReminderChange: Sendable {
@@ -682,15 +686,22 @@ struct MeetingReminderNotifications {
 }
 
 enum MeetingReminderScheduler {
-    static let identifierPrefix = "bookloom.meeting."
+    static let identifierPrefix = "bookloom.club-meeting."
+    private static let legacyIdentifierPrefix = "bookloom.meeting."
     static let remotelyCompletedKey = "net.shadowpuppet.BookLoom.remotelyCompletedMeetingReminders"
 
     static func schedule(for meeting: ClubMeeting) -> MeetingReminderSchedule {
         MeetingReminderSchedule(
             meetingID: meeting.meetingID,
-            isCompleted: meeting.isCompleted,
+            details: reminderDetails(for: meeting),
             identifiers: identifiers(for: meeting),
-            cancellationMarkers: cancellationMarkers(for: [meeting]),
+            cancellationMarkers: cancellationMarkers(for: [meeting])
+        )
+    }
+
+    static func reminderDetails(for meeting: ClubMeeting) -> MeetingReminderDetails {
+        MeetingReminderDetails(
+            isCompleted: meeting.isCompleted,
             scheduledAt: meeting.scheduledAt,
             offsetsMinutes: meeting.isCompleted ? [] : supportedOffsets(for: meeting),
             title: meeting.displayTitle,
@@ -720,13 +731,13 @@ enum MeetingReminderScheduler {
     static func scheduleReminders(for meeting: ClubMeeting, zoneName: String) {
         let schedule = schedule(for: meeting)
         enqueue {
-            if !schedule.isCompleted {
+            if !schedule.details.isCompleted {
                 updateCompletionRecord(zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false)
             }
             let notifications = MeetingReminderNotifications.system
             await removeReminders(matching: schedule.cancellationMarkers, using: notifications)
             // A completed meeting, or one without reminders, must not prompt for permission.
-            guard !schedule.offsetsMinutes.isEmpty else { return }
+            guard !schedule.identifiers.isEmpty else { return }
             let center = UNUserNotificationCenter.current()
             guard (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true else { return }
             await addReminders(for: schedule, using: notifications)
@@ -737,14 +748,14 @@ enum MeetingReminderScheduler {
     private static func addReminders(for schedule: MeetingReminderSchedule, using notifications: MeetingReminderNotifications) async {
         do {
             let reminderDates = MeetingReminderPlanner.reminderDates(
-                scheduledAt: schedule.scheduledAt,
-                offsetsMinutes: schedule.offsetsMinutes
+                scheduledAt: schedule.details.scheduledAt,
+                offsetsMinutes: schedule.details.offsetsMinutes
             )
 
             for (identifier, reminderDate) in zip(schedule.identifiers.suffix(reminderDates.count), reminderDates) {
                 let content = UNMutableNotificationContent()
-                content.title = schedule.title
-                content.body = reminderBody(for: schedule)
+                content.title = schedule.details.title
+                content.body = reminderBody(for: schedule.details)
                 content.sound = .default
 
                 let trigger = UNCalendarNotificationTrigger(
@@ -764,9 +775,20 @@ enum MeetingReminderScheduler {
     }
 
     static func identifiers(for meeting: ClubMeeting) -> [String] {
-        supportedOffsets(for: meeting).enumerated().map { index, offset in
-            "\(identifierPrefix)\(meeting.meetingID).\(offset).\(index)"
+        guard !meeting.isCompleted, let marker = scopedMarker(for: meeting) else { return [] }
+        return supportedOffsets(for: meeting).enumerated().map { index, offset in
+            "\(marker)\(offset).\(index)"
         }
+    }
+
+    private static func scopedMarker(for meeting: ClubMeeting) -> String? {
+        guard let zoneName = meeting.bookClub?.cloudZoneName, !zoneName.isEmpty, !meeting.meetingID.isEmpty else {
+            return nil
+        }
+        // Base64 components cannot contain the separator, even when remotely supplied IDs do.
+        let zone = Data(zoneName.utf8).base64EncodedString()
+        let meetingID = Data(meeting.meetingID.utf8).base64EncodedString()
+        return "\(identifierPrefix)\(zone).\(meetingID)."
     }
 
     private static func supportedOffsets(for meeting: ClubMeeting) -> [Int] {
@@ -776,13 +798,20 @@ enum MeetingReminderScheduler {
         return MeetingReminderOffset.allCases.map(\.rawValue).filter(selected.contains).sorted(by: >)
     }
 
-    /// Substrings of the pending request identifiers that belong to `meetings`.
+    /// Matching keys for pending requests that belong to `meetings`.
     /// Read these while the rows are still live, before deleting them.
     static func cancellationMarkers(for meetings: [ClubMeeting]) -> [String] {
         meetings.flatMap { meeting in
             var markers: [String] = []
-            if !meeting.meetingID.isEmpty {
-                markers.append("\(identifierPrefix)\(meeting.meetingID).")
+            if let marker = scopedMarker(for: meeting) { markers.append(marker) }
+            let meetingID = meeting.meetingID
+            // Previously generated stable IDs had no club namespace. Only
+            // adopt them when a single local row can own that meeting ID.
+            if !meetingID.isEmpty, let context = meeting.modelContext {
+                let descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.meetingID == meetingID })
+                if (try? context.fetchCount(descriptor)) == 1 {
+                    markers.append("\(legacyIdentifierPrefix)\(meetingID).")
+                }
             }
             // Older builds keyed requests on the description of `persistentModelID`.
             // It embeds a per-launch memory address, so it can't be rebuilt; only
@@ -797,9 +826,16 @@ enum MeetingReminderScheduler {
 
     static func identifiers(_ pending: [String], matching markers: [String]) -> [String] {
         pending.filter { identifier in
-            identifier.hasPrefix(identifierPrefix) && markers.contains { marker in
-                // Store URLs sit inside a legacy identifier; everything else starts one.
-                marker.hasPrefix("<") ? identifier.contains(marker) : identifier.hasPrefix(marker)
+            let isLegacy = identifier.hasPrefix(legacyIdentifierPrefix)
+            guard isLegacy || identifier.hasPrefix(identifierPrefix) else { return false }
+            let meetingMarker = identifier.split(separator: ".", omittingEmptySubsequences: false)
+                .dropLast(2).joined(separator: ".") + "."
+            return markers.contains { marker in
+                if marker == identifierPrefix || marker == legacyIdentifierPrefix {
+                    return identifier.hasPrefix(marker)
+                }
+                if marker.hasPrefix("<") { return isLegacy && identifier.contains(marker) }
+                return meetingMarker == marker
             }
         }
     }
@@ -835,7 +871,7 @@ enum MeetingReminderScheduler {
                 )
                 guard !pending.isEmpty || restore else { continue }
                 if !pending.isEmpty { notifications.removePending(pending) }
-                guard !schedule.offsetsMinutes.isEmpty, await notifications.canSchedule() else { continue }
+                guard !schedule.identifiers.isEmpty, await notifications.canSchedule() else { continue }
                 await addReminders(for: schedule, using: notifications)
             }
         }
@@ -859,7 +895,7 @@ enum MeetingReminderScheduler {
         enqueue {
             // A previously queued completion may run after clearOwnedDefaults().
             UserDefaults.standard.removeObject(forKey: remotelyCompletedKey)
-            await removeReminders(matching: [identifierPrefix], using: .system)
+            await removeReminders(matching: [identifierPrefix, legacyIdentifierPrefix], using: .system)
         }
     }
 
@@ -901,8 +937,8 @@ enum MeetingReminderScheduler {
         }
     }
 
-    private static func reminderBody(for schedule: MeetingReminderSchedule) -> String {
-        if let title = schedule.bookTitle {
+    private static func reminderBody(for details: MeetingReminderDetails) -> String {
+        if let title = details.bookTitle {
             return "Your book club is meeting about \(title)."
         }
         return "Your book club meeting is coming up."

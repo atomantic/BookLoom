@@ -3522,7 +3522,9 @@ final class SharedClubSnapshotTests: XCTestCase {
             into: club, context: context, reminders: reminders
         )
 
-        XCTAssertEqual(reminders.pending, ["bookloom.meeting.\(tracked).15.0"])
+        let meeting = try XCTUnwrap(club.meetings?.first { $0.meetingID == tracked })
+        XCTAssertEqual(reminders.pending, MeetingReminderScheduler.identifiers(for: meeting))
+        XCTAssertEqual(reminders.pending.count, 1)
         let request = try XCTUnwrap(reminders.added.first)
         let trigger = try XCTUnwrap(request.trigger as? UNCalendarNotificationTrigger)
         XCTAssertEqual(
@@ -3565,7 +3567,9 @@ final class SharedClubSnapshotTests: XCTestCase {
             payloads(completedAt: nil, revision: 7_000), into: club, context: context, reminders: reminders, defaults: defaults
         )
 
-        XCTAssertEqual(reminders.pending, ["bookloom.meeting.\(tracked).60.0"])
+        let meeting = try XCTUnwrap(club.meetings?.first { $0.meetingID == tracked })
+        XCTAssertEqual(reminders.pending, MeetingReminderScheduler.identifiers(for: meeting))
+        XCTAssertEqual(reminders.pending.count, 1)
         XCTAssertNil(defaults.object(forKey: MeetingReminderScheduler.remotelyCompletedKey))
     }
 

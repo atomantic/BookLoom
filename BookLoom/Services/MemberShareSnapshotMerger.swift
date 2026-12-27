@@ -276,7 +276,7 @@ extension MemberShareSnapshotStore {
         }
         let preMergeMeetingIDs = Set(meetingsByID.keys)
         // Capture the old values before submission updates can change a meeting's book title.
-        let previousReminderSchedules = meetingsByID.mapValues(MeetingReminderScheduler.schedule)
+        let previousReminderDetails = meetingsByID.mapValues(MeetingReminderScheduler.reminderDetails)
 
         // 3. Compute canonical sets from snapshots.
         var canonicalSubmissions: [String: MemberShareSnapshot.SubmissionPayload] = [:]
@@ -896,12 +896,14 @@ extension MemberShareSnapshotStore {
         try context.save()
         // Compare the saved result after all overrides, including completion changes.
         for (meetingID, meeting) in meetingsByID {
-            let previous = previousReminderSchedules[meetingID]
-            let current = MeetingReminderScheduler.schedule(for: meeting)
+            let previous = previousReminderDetails[meetingID]
+            let current = MeetingReminderScheduler.reminderDetails(for: meeting)
             if current.isCompleted, previous?.isCompleted != true {
-                reminderChanges.append(.completed(meetingID: meetingID, markers: current.cancellationMarkers))
+                reminderChanges.append(.completed(
+                    meetingID: meetingID, markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting])
+                ))
             } else if !current.isCompleted, let previous, previous != current {
-                reminderChanges.append(.updated(current, reopened: previous.isCompleted))
+                reminderChanges.append(.updated(MeetingReminderScheduler.schedule(for: meeting), reopened: previous.isCompleted))
             }
         }
         if !reminderChanges.isEmpty {
