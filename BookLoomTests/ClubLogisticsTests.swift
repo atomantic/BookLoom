@@ -57,6 +57,25 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(poll.candidateIDs, ["b", "a", "c", "d"])
     }
 
+    @MainActor
+    func test_selectionPollCandidateIndexSkipsEmptyIDsAndKeepsFirstDuplicate() {
+        let first = BookSubmission(title: "First")
+        first.selectionID = "shared"
+        let duplicate = BookSubmission(title: "Duplicate")
+        duplicate.selectionID = "shared"
+        let emptyFirst = BookSubmission(title: "Empty first")
+        emptyFirst.selectionID = ""
+        let emptySecond = BookSubmission(title: "Empty second")
+        emptySecond.selectionID = ""
+
+        let candidatesByID = SelectionPollDetailView.indexCandidates([
+            first, emptyFirst, duplicate, emptySecond
+        ])
+
+        XCTAssertEqual(Array(candidatesByID.keys), ["shared"])
+        XCTAssertTrue(candidatesByID["shared"] === first)
+    }
+
     func test_duplicateCandidatesDoNotCrashScoringOrMultiplyVotes() {
         let vote = BookVote(rankedSubmissionIDs: ["b", "b", "c"])
         let tally = SelectionPollScorer.tally(votes: [vote], candidateIDs: ["d", "b", "a", "b", "c", "d"])
