@@ -146,8 +146,8 @@ enum BookLoomDataReset {
     /// UserDefaults keys this app owns. Listed explicitly rather than
     /// prefix-matched so we never accidentally clear unrelated apps' values
     /// (UserDefaults.standard is a shared suite on macOS).
-    /// Deliberately excludes `pendingCleanupKey` and `pendingLocalCleanupKey`
-    /// so deferred CloudKit and local cleanup recovery survive local cleanup.
+    /// Keep deferred CloudKit recovery (including stopped sharing zones) and
+    /// local cleanup checkpoints until their work has completed.
     private static let ownedDefaultsKeys: [String] = [
         "net.shadowpuppet.BookLoom.appearance",
         "net.shadowpuppet.BookLoom.replayWelcome",
@@ -178,10 +178,18 @@ enum BookLoomDataReset {
         memberIdentity: MemberIdentity,
         onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async throws {
+        var sideEffects = DataResetSideEffects.production
+        let cleanupCloudKit = sideEffects.cleanupCloudKit
+        sideEffects.cleanupCloudKit = { targets, memberID in
+            try await cleanupCloudKit(targets, memberID)
+            if Features.cloudKitSharing {
+                try await SharedClubSync.retryPendingStoppedZones(context: context)
+            }
+        }
         try await resetAllData(
             store: ModelContextDataResetStore(context: context),
             memberIdentity: memberIdentity,
-            sideEffects: .production,
+            sideEffects: sideEffects,
             persistCleanupRecovery: true,
             onLocalErasureComplete: onLocalErasureComplete
         )
@@ -346,6 +354,11 @@ enum BookLoomDataReset {
             store: ModelContextDataResetStore(context: context),
             cleanupCloudKit: DataResetSideEffects.production.cleanupCloudKit
         )
+        do {
+            try await SharedClubSync.retryPendingStoppedZones(context: context)
+        } catch {
+            logger.error("Pending stopped-sharing CloudKit cleanup will retry next launch: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     static func retryPendingCloudKitCleanup(

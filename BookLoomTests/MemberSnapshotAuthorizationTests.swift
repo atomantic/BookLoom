@@ -857,7 +857,6 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
 
     func test_rejectsStableObjectIDClaimedByDifferentAuthors() {
         let ownerPoll = pollSnapshot(memberID: "member-owner", pollID: "poll-shared")
-        let memberPoll = pollSnapshot(memberID: "member-sam", pollID: "poll-shared")
         let owner = MemberShareSnapshot(
             authorMemberID: "member-owner",
             authorName: "Owner",
@@ -868,15 +867,18 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
             ),
             polls: ownerPoll.polls
         )
-        let batch = MemberSnapshotBatch(
-            ownerUserRecordName: "cloud-owner",
-            approvedParticipantUserRecordNames: ["cloud-owner", "cloud-sam"],
-            snapshots: [envelope(owner, creator: "cloud-owner"), envelope(memberPoll, creator: "cloud-sam")]
-        )
+        for pollID in ["poll-shared", " \tpoll-shared\n "] {
+            let memberPoll = pollSnapshot(memberID: "member-sam", pollID: pollID)
+            let batch = MemberSnapshotBatch(
+                ownerUserRecordName: "cloud-owner",
+                approvedParticipantUserRecordNames: ["cloud-owner", "cloud-sam"],
+                snapshots: [envelope(owner, creator: "cloud-owner"), envelope(memberPoll, creator: "cloud-sam")]
+            )
 
-        let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
+            let result = MemberSnapshotAuthorization.authorize(batch, existingBindings: [:], isShareOwner: false)
 
-        XCTAssertEqual(Set(result.rejectedRecordNames), ["MemberSnapshot-member-owner", "MemberSnapshot-member-sam"])
+            XCTAssertEqual(Set(result.rejectedRecordNames), ["MemberSnapshot-member-owner", "MemberSnapshot-member-sam"])
+        }
     }
 
     func test_nonAdminRenameProposalIsStrippedWithoutRejectingContributions() throws {

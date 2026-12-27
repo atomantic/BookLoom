@@ -95,7 +95,6 @@ targets:
         NSCameraUsageDescription: Scan ISBN barcodes and printed ISBNs to find book details.
         CKSharingSupported: true
         UIBackgroundModes:
-          - fetch
           - remote-notification
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

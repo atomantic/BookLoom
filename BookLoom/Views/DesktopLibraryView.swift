@@ -3,19 +3,48 @@ import SwiftUI
 import SwiftData
 
 struct DesktopLibraryView: View {
+    @State private var selectedBookID: PersistentIdentifier?
+    @State private var searchText = ""
+    @State private var filter: LibraryBookFilter = .all
+
+    var body: some View {
+        DesktopLibraryShelfView(searchText: $searchText, filter: $filter, selectedBookID: $selectedBookID)
+    }
+}
+
+private struct DesktopLibraryShelfView: View {
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(ActiveClubStore.self) private var activeClubStore
     @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
-    @Query(sort: \LibraryBook.updatedAt, order: .reverse) private var libraryBooks: [LibraryBook]
     @Query(sort: \BookClub.createdAt, order: .reverse) private var clubs: [BookClub]
+    @Query private var filteredBooks: [LibraryBook]
+    @Query private var selectedBooks: [LibraryBook]
+    private let showsAllBooks: Bool
 
-    @State private var selectedBookID: PersistentIdentifier?
-    @State private var searchText = ""
-    @State private var filter: LibraryBookFilter = .all
+    @Binding var searchText: String
+    @Binding var filter: LibraryBookFilter
+    @Binding var selectedBookID: PersistentIdentifier?
     @State private var presentedSidebar: DesktopLibrarySidebar?
     @State private var pendingDeleteBook: LibraryBook?
     @State private var mutationError: LibraryMutationError?
+
+    init(searchText: Binding<String>, filter: Binding<LibraryBookFilter>, selectedBookID: Binding<PersistentIdentifier?>) {
+        _searchText = searchText
+        _filter = filter
+        _selectedBookID = selectedBookID
+        let query = LibraryShelfQuery(filter: filter.wrappedValue, searchText: searchText.wrappedValue)
+        let descriptor = query.fetchDescriptor
+        _filteredBooks = Query(descriptor)
+        showsAllBooks = descriptor.predicate == nil
+
+        // Keep the selected detail live even when it falls outside the active query.
+        if let id = selectedBookID.wrappedValue {
+            _selectedBooks = Query(filter: #Predicate { $0.persistentModelID == id })
+        } else {
+            _selectedBooks = Query(filter: #Predicate { _ in false })
+        }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -119,16 +148,13 @@ struct DesktopLibraryView: View {
 
     private var librarySidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LibrarySummaryHeader(
-                allCount: libraryBooks.count,
-                ownedCount: libraryBooks.filter(\.countsAsOwned).count,
-                readCount: libraryBooks.filter(\.isRead).count,
-                wishlistCount: libraryBooks.filter(\.isWishlist).count,
-                signedCount: libraryBooks.filter(\.isSigned).count,
-                loanedCount: libraryBooks.filter(\.isOnLoan).count,
-                giftCount: libraryBooks.filter(\.hasGiftPlan).count,
-                shelfCount: goodreadsInbox.pending.count
-            )
+            Group {
+                if showsAllBooks {
+                    LibrarySummaryHeader(books: filteredBooks, importCount: goodreadsInbox.pending.count)
+                } else {
+                    LibraryFullShelfSummary(importCount: goodreadsInbox.pending.count)
+                }
+            }
             .padding(.horizontal, 14)
             .padding(.top, 14)
 
@@ -177,11 +203,7 @@ struct DesktopLibraryView: View {
     }
 
     private var selectedBook: LibraryBook? {
-        if let selectedBookID,
-           let match = libraryBooks.first(where: { $0.persistentModelID == selectedBookID }) {
-            return match
-        }
-        return filteredBooks.first
+        selectedBooks.first ?? filteredBooks.first
     }
 
     private var activeClub: BookClub? {
@@ -190,27 +212,6 @@ struct DesktopLibraryView: View {
 
     private var addBookComposerMode: AddBookComposerMode {
         activeClub.map { .club(name: $0.name) } ?? .library
-    }
-
-    private var filteredBooks: [LibraryBook] {
-        let filtered = libraryBooks.filter { book in
-            switch filter {
-            case .all: return true
-            case .owned: return book.countsAsOwned
-            case .wishlist: return book.isWishlist
-            case .loaned: return book.isOnLoan
-            }
-        }
-        let query = searchText.trimmed
-        guard !query.isEmpty else { return filtered }
-        return filtered.filter { book in
-            book.displayTitle.localizedCaseInsensitiveContains(query)
-                || book.displayAuthor.localizedCaseInsensitiveContains(query)
-                || book.isbn.localizedCaseInsensitiveContains(query)
-                || book.shelfLocation.localizedCaseInsensitiveContains(query)
-                || book.loanedTo.localizedCaseInsensitiveContains(query)
-                || book.intendedRecipient.localizedCaseInsensitiveContains(query)
-        }
     }
 
     private func refreshShelf() {
@@ -291,17 +292,21 @@ private enum DesktopLibrarySidebar: String, Identifiable {
     var id: String { rawValue }
 }
 
-private struct LibrarySummaryHeader: View {
-    let allCount: Int
-    let ownedCount: Int
-    let readCount: Int
-    let wishlistCount: Int
-    let signedCount: Int
-    let loanedCount: Int
-    let giftCount: Int
-    let shelfCount: Int
+private struct LibraryFullShelfSummary: View {
+    @Query private var books: [LibraryBook]
+    let importCount: Int
 
     var body: some View {
+        LibrarySummaryHeader(books: books, importCount: importCount)
+    }
+}
+
+private struct LibrarySummaryHeader: View {
+    let books: [LibraryBook]
+    let importCount: Int
+
+    var body: some View {
+        let counts = LibraryShelfCounts(books: books)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
                 BrandBadge(size: 42)
@@ -309,7 +314,7 @@ private struct LibrarySummaryHeader: View {
                     Text("Personal Shelf")
                         .font(.headline.bold())
                         .foregroundStyle(BookLoomStyle.ink)
-                    Text("\(allCount) books · \(ownedCount) owned")
+                    Text("\(counts.total ?? 0) books · \(counts.owned) owned")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -317,13 +322,13 @@ private struct LibrarySummaryHeader: View {
             }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
-                LibraryStatTile(value: "\(readCount)", label: "read", systemImage: "checkmark.seal.fill")
-                LibraryStatTile(value: "\(ownedCount)", label: "owned", systemImage: "books.vertical.fill")
-                LibraryStatTile(value: "\(wishlistCount)", label: "wishlist", systemImage: "star.fill")
-                LibraryStatTile(value: "\(signedCount)", label: "signed", systemImage: "signature")
-                LibraryStatTile(value: "\(loanedCount)", label: "loaned", systemImage: "arrowshape.turn.up.right.fill")
-                LibraryStatTile(value: "\(giftCount)", label: "gifts", systemImage: "gift.fill")
-                LibraryStatTile(value: "\(shelfCount)", label: "imports", systemImage: "tray.full.fill")
+                LibraryStatTile(value: "\(counts.read)", label: "read", systemImage: "checkmark.seal.fill")
+                LibraryStatTile(value: "\(counts.owned)", label: "owned", systemImage: "books.vertical.fill")
+                LibraryStatTile(value: "\(counts.wishlist)", label: "wishlist", systemImage: "star.fill")
+                LibraryStatTile(value: "\(counts.signed ?? 0)", label: "signed", systemImage: "signature")
+                LibraryStatTile(value: "\(counts.loaned)", label: "loaned", systemImage: "arrowshape.turn.up.right.fill")
+                LibraryStatTile(value: "\(counts.gifts ?? 0)", label: "gifts", systemImage: "gift.fill")
+                LibraryStatTile(value: "\(importCount)", label: "imports", systemImage: "tray.full.fill")
             }
         }
         .bookLoomCard(padding: 12)

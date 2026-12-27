@@ -4,6 +4,12 @@ import UniformTypeIdentifiers
 import PhotosUI
 #endif
 
+private enum ManualCoverPickResult: Sendable {
+    case readFailed
+    case processingFailed
+    case processed(Data)
+}
+
 /// Cross-platform "Upload Cover" / "Reset Cover" controls for a book entry
 /// whose cover URL is editable. Uses PhotosPicker on iOS (no Files-app
 /// detour, no photos-library permission required) and a `fileImporter`
@@ -119,9 +125,7 @@ struct ManualCoverPicker: View {
         Task {
             let bytes = try? await item.loadTransferable(type: Data.self)
             await applyPickedBytes(bytes)
-            await MainActor.run {
-                photoSelection = nil
-            }
+            photoSelection = nil
         }
     }
     #else
@@ -132,42 +136,56 @@ struct ManualCoverPicker: View {
             isProcessing = true
             errorMessage = nil
             Task {
-                let bytes = readSecurityScoped(pickedURL)
-                await applyPickedBytes(bytes)
+                let processed = await Task.detached(priority: .userInitiated) {
+                    Self.readAndCompressSecurityScoped(pickedURL)
+                }.value
+                await applyPickResult(processed)
             }
         case .failure(let error):
             errorMessage = error.localizedDescription
         }
     }
 
-    private func readSecurityScoped(_ url: URL) -> Data? {
+    private nonisolated static func readAndCompressSecurityScoped(_ url: URL) -> ManualCoverPickResult {
         let didStart = url.startAccessingSecurityScopedResource()
         defer {
             if didStart { url.stopAccessingSecurityScopedResource() }
         }
-        return try? Data(contentsOf: url)
+        guard let bytes = try? Data(contentsOf: url) else { return .readFailed }
+        guard let processed = ManualCoverProcessing.compress(bytes) else { return .processingFailed }
+        return .processed(processed)
     }
     #endif
 
     private func applyPickedBytes(_ bytes: Data?) async {
         guard let raw = bytes else {
-            await MainActor.run {
-                errorMessage = "Couldn't read that image. Try a different file."
-                isProcessing = false
-            }
+            await applyPickResult(.readFailed)
             return
         }
-        guard let processed = ManualCoverProcessing.compress(raw) else {
-            await MainActor.run {
-                errorMessage = "Image is too large or unsupported. Pick a smaller image."
-                isProcessing = false
-            }
+        let processed = await Task.detached(priority: .userInitiated) {
+            ManualCoverProcessing.compress(raw)
+        }.value
+        guard let processed else {
+            await applyPickResult(.processingFailed)
             return
         }
-        BookCoverCache.beginUpload(identifier: identifier)
-        defer { BookCoverCache.endUpload(identifier: identifier, in: context) }
-        let stored = await BookCoverCache.shared.storeManual(data: processed, identifier: identifier)
-        await MainActor.run {
+        await applyPickResult(.processed(processed))
+    }
+
+    private func applyPickResult(_ result: ManualCoverPickResult) async {
+        switch result {
+        case .readFailed:
+            errorMessage = "Couldn't read that image. Try a different file."
+            isProcessing = false
+            return
+        case .processingFailed:
+            errorMessage = "Image is too large or unsupported. Pick a smaller image."
+            isProcessing = false
+            return
+        case .processed(let processed):
+            BookCoverCache.beginUpload(identifier: identifier)
+            defer { BookCoverCache.endUpload(identifier: identifier, in: context) }
+            let stored = await BookCoverCache.shared.storeManual(data: processed, identifier: identifier)
             isProcessing = false
             guard let stored else {
                 errorMessage = "Couldn't save the cover. Free up some storage and try again."

@@ -415,11 +415,11 @@ enum MemberSnapshotAuthorization {
         for envelope in envelopes {
             let memberID = envelope.snapshot.authorMemberID
             let recordName = envelope.provenance.recordName
-            let keys = envelope.snapshot.submissions.map { "submission:\($0.selectionID)" }
-                + envelope.snapshot.prompts.map { "prompt:\($0.promptID)" }
-                + envelope.snapshot.polls.map { "poll:\($0.pollID)" }
-                + envelope.snapshot.meetings.map { "meeting:\($0.meetingID)" }
-            for key in keys where !key.hasSuffix(":") {
+            let keys = envelope.snapshot.submissions.map { "submission:\($0.selectionID.trimmed)" }
+                + envelope.snapshot.prompts.map { "prompt:\($0.promptID.trimmed)" }
+                + envelope.snapshot.polls.map { "poll:\($0.pollID.trimmed)" }
+                + envelope.snapshot.meetings.map { "meeting:\($0.meetingID.trimmed)" }
+            for key in keys {
                 if let prior = owners[key], prior.memberID != memberID {
                     rejected.insert(prior.recordName)
                     rejected.insert(recordName)
@@ -438,7 +438,7 @@ enum MemberSnapshotAuthorization {
               provenance.recordName == recordPrefix + envelope.snapshot.authorMemberID else {
             return false
         }
-        return hasSelfAttributedPayload(envelope.snapshot)
+        return envelope.snapshot.hasValidStableObjectIDs && hasSelfAttributedPayload(envelope.snapshot)
     }
 
     private static func hasSelfAttributedPayload(_ snapshot: MemberShareSnapshot) -> Bool {

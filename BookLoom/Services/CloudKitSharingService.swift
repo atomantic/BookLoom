@@ -150,6 +150,17 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             club.cloudZoneName = "BookClub-\(UUID().uuidString)"
         }
 
+        return try await SharedClubSync.withShareCreation(zoneName: club.cloudZoneName, context: context) {
+            try await createOrFetchShareInZone(for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName)
+        }
+    }
+
+    private func createOrFetchShareInZone(
+        for club: BookClub,
+        context: ModelContext,
+        ownerMemberID: String,
+        ownerName: String
+    ) async throws -> CKShare {
         let zone = CKRecordZone(zoneName: club.cloudZoneName)
         try await ensureZoneExists(zone)
 
@@ -495,6 +506,27 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             throw SharingError.notOwner
         }
         try await deleteSharedZone(zoneName: club.cloudZoneName)
+    }
+
+    func stoppedZoneHasRemoteShare(zoneName: String) async throws -> Bool {
+        guard Features.cloudKitSharing else { throw SharingError.featureDisabled }
+        let zoneID = CKRecordZone.ID(zoneName: zoneName)
+        do {
+            let root = try await rootRecord(zoneID: zoneID, in: privateDB)
+            guard let reference = root.share else { return false }
+            _ = try await privateDB.record(for: reference.recordID)
+            return true
+        } catch {
+            guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+            return false
+        }
+    }
+
+    func deleteStoppedSharedZone(zoneName: String) async throws {
+        // Check immediately before deleting in case another device already
+        // created a share. CloudKit cannot condition a zone delete on this read.
+        if try await stoppedZoneHasRemoteShare(zoneName: zoneName) { return }
+        try await deleteSharedZone(zoneName: zoneName)
     }
 
     func deleteSharedZone(zoneName: String) async throws {
@@ -1095,6 +1127,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
 
     private func markShareActive(_ share: CKShare, for club: BookClub) {
         if !club.shareIsActive { club.shareIsActive = true }
+        SharedClubSync.cancelStoppedZoneCleanup(club.cloudZoneName)
         let count = Self.acceptedParticipantCount(in: share)
         if club.shareParticipantCount != count { club.shareParticipantCount = count }
         // Invitation URLs are intentionally not replicated through snapshots.
@@ -1153,6 +1186,7 @@ enum SharingError: LocalizedError {
     case notOwner
     case cannotLeaveOwnShare
     case missingShare
+    case stoppedZoneCleanupPending
     case shareAccessRemoved
     case acceptanceResultMissing
     case conflictingLocalClub
@@ -1175,6 +1209,8 @@ enum SharingError: LocalizedError {
             return "You own this club — delete it instead of leaving."
         case .missingShare:
             return "The shared club's CloudKit share record is unavailable."
+        case .stoppedZoneCleanupPending:
+            return "BookLoom is still removing the previous share’s iCloud data. Try again when cleanup finishes."
         case .shareAccessRemoved:
             return "This invitation no longer grants access to the book club. Ask its owner for a new invitation."
         case .acceptanceResultMissing:

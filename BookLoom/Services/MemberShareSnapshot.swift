@@ -77,6 +77,49 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         self.rsvps = rsvps
     }
 
+    var hasValidStableObjectIDs: Bool {
+        submissions.allSatisfy { $0.selectionID.trimmedOrNil != nil }
+            && statusOverrides.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && (detailsOverrides ?? []).allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && (deletedSubmissions ?? []).allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && ratings.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && notes.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && prompts.allSatisfy(\.hasValidStableObjectIDs)
+            && polls.allSatisfy(\.hasValidStableObjectIDs)
+            && (pollOverrides ?? []).allSatisfy(\.hasValidStableObjectIDs)
+            && votes.allSatisfy(\.hasValidStableObjectIDs)
+            && meetings.allSatisfy(\.hasValidStableObjectIDs)
+            && (meetingOverrides ?? []).allSatisfy { $0.meetingID.trimmedOrNil != nil }
+            && rsvps.allSatisfy { $0.meetingID.trimmedOrNil != nil }
+    }
+
+    /// Keep valid contributions when merge is called without batch authorization.
+    /// Preserve the exact spelling of nonblank IDs for existing rows and references.
+    func droppingObjectsWithBlankIDs() -> Self {
+        guard !hasValidStableObjectIDs else { return self }
+        return Self(
+            schemaVersion: schemaVersion,
+            capturedAt: capturedAt,
+            authorMemberID: authorMemberID,
+            authorName: authorName,
+            clubMeta: clubMeta,
+            nameProposal: nameProposal,
+            submissions: submissions.filter { $0.selectionID.trimmedOrNil != nil },
+            statusOverrides: statusOverrides.filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            detailsOverrides: (detailsOverrides ?? []).filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            deletedSubmissions: (deletedSubmissions ?? []).filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            ratings: ratings.filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            notes: notes.filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            prompts: prompts.filter(\.hasValidStableObjectIDs),
+            polls: polls.filter(\.hasValidStableObjectIDs),
+            pollOverrides: (pollOverrides ?? []).filter(\.hasValidStableObjectIDs),
+            votes: votes.filter(\.hasValidStableObjectIDs),
+            meetings: meetings.filter(\.hasValidStableObjectIDs),
+            meetingOverrides: (meetingOverrides ?? []).filter { $0.meetingID.trimmedOrNil != nil },
+            rsvps: rsvps.filter { $0.meetingID.trimmedOrNil != nil }
+        )
+    }
+
     struct ClubMeta: Codable, Equatable, Sendable {
         let name: String
         let createdAt: Date
@@ -248,6 +291,22 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let sourceRaw: String
         let createdAt: Date
         let isArchived: Bool
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            promptID.trimmedOrNil != nil && submissionSelectionID.trimmedOrNil != nil
+        }
+    }
+
+    // Polls use an empty string to represent no winner in the wire format.
+    private static func hasValidPollIDs(pollID: String, winnerSubmissionID: String) -> Bool {
+        pollID.trimmedOrNil != nil && (winnerSubmissionID.isEmpty || winnerSubmissionID.trimmedOrNil != nil)
+    }
+
+    // A missing list is encoded as an empty string. Validate entries before the
+    // display decoder trims whitespace and drops empty elements.
+    private static func hasValidSubmissionIDList(_ encodedIDs: String) -> Bool {
+        encodedIDs.isEmpty || encodedIDs.split(separator: ",", omittingEmptySubsequences: false)
+            .allSatisfy { String($0).trimmedOrNil != nil }
     }
 
     struct PollPayload: Codable, Equatable, Sendable {
@@ -262,6 +321,11 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let winnerSubmissionID: String
         let statusUpdatedAt: Date?
         let statusUpdatedByMemberID: String?
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            MemberShareSnapshot.hasValidPollIDs(pollID: pollID, winnerSubmissionID: winnerSubmissionID)
+                && MemberShareSnapshot.hasValidSubmissionIDList(candidateIDsRaw)
+        }
 
         init(
             pollID: String,
@@ -296,6 +360,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let winnerSubmissionID: String
         let updatedAt: Date
         let actorMemberID: String
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            MemberShareSnapshot.hasValidPollIDs(pollID: pollID, winnerSubmissionID: winnerSubmissionID)
+        }
     }
 
     struct VotePayload: Codable, Equatable, Sendable {
@@ -304,6 +372,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let memberName: String
         let rankedSubmissionIDsRaw: String
         let updatedAt: Date
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            pollID.trimmedOrNil != nil && MemberShareSnapshot.hasValidSubmissionIDList(rankedSubmissionIDsRaw)
+        }
     }
 
     struct MeetingPayload: Codable, Equatable, Sendable {
@@ -323,6 +395,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let detailsUpdatedByMemberID: String?
         let completionUpdatedAt: Date?
         let completionUpdatedByMemberID: String?
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            meetingID.trimmedOrNil != nil && (submissionSelectionID?.trimmed.isEmpty != true)
+        }
 
         init(
             meetingID: String,

@@ -1,16 +1,26 @@
 import Foundation
 import SwiftData
 
-/// What the iOS shelf is showing: a `LibraryBookFilter` plus search text,
+/// A Shelf filter plus search text,
 /// expressed as a SwiftData predicate so it covers the whole store rather than
 /// only the pages loaded so far.
 struct LibraryShelfQuery: Equatable {
+    // Use the same stable order for desktop lists and offset-based paging.
+    static let sortDescriptors: [SortDescriptor<LibraryBook>] = [
+        SortDescriptor(\.updatedAt, order: .reverse),
+        SortDescriptor(\.libraryID)
+    ]
+
     var filter: LibraryBookFilter = .all
     private(set) var searchText = ""
 
     init(filter: LibraryBookFilter = .all, searchText: String = "") {
         self.filter = filter
         self.searchText = searchText.trimmed
+    }
+
+    var fetchDescriptor: FetchDescriptor<LibraryBook> {
+        FetchDescriptor(predicate: predicate, sortBy: Self.sortDescriptors)
     }
 
     /// `nil` when every book matches.
@@ -75,8 +85,7 @@ struct LibraryShelfQuery: Equatable {
         PredicateExpressions.build_Disjunction(lhs: lhs, rhs: rhs)
     }
 
-    /// The same fields the macOS shelf searches. Both shelves show a book with
-    /// no title as "Untitled", so that word finds it too.
+    /// Both shelves display an empty title as "Untitled", so that word finds it too.
     private func matchesSearch(_ book: Book) -> some StandardPredicateExpression<Bool> {
         let untitled = PredicateExpressions.build_Conjunction(
             lhs: PredicateExpressions.build_Arg("Untitled".localizedStandardContains(searchText)),
@@ -101,14 +110,36 @@ struct LibraryShelfQuery: Equatable {
     }
 }
 
-/// Full-store totals for the iOS shelf summary, independent of the active query.
+/// Full-store Shelf totals, independent of the active query.
 struct LibraryShelfCounts: Equatable {
     var owned = 0
     var read = 0
     var wishlist = 0
     var loaned = 0
 
+    // Only the desktop summary asks for these metrics.
+    private(set) var total: Int?
+    private(set) var signed: Int?
+    private(set) var gifts: Int?
+
     init() {}
+
+    /// Summarizes the live, unfiltered desktop query in a single pass.
+    init(books: [LibraryBook]) {
+        var signedCount = 0
+        var giftCount = 0
+        for book in books {
+            if book.countsAsOwned { owned += 1 }
+            if book.isRead { read += 1 }
+            if book.isWishlist { wishlist += 1 }
+            if book.isSigned { signedCount += 1 }
+            if book.isOnLoan { loaned += 1 }
+            if book.hasGiftPlan { giftCount += 1 }
+        }
+        total = books.count
+        signed = signedCount
+        gifts = giftCount
+    }
 
     @MainActor
     init(context: ModelContext) throws {
