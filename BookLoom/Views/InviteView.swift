@@ -105,7 +105,7 @@ struct InviteView: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Anyone currently joined through the public link will be disconnected and must be invited again by name, email address, or phone number. Their published club contributions remain available to the creator.")
+                    Text("Anyone currently joined through the public link will be disconnected and must be invited again by name, email address, or phone number. Their contributions will be hidden from the club until they accept a new private invitation; their published iCloud records are retained for re-import when they rejoin.")
                 }
                 .alert(
                     "Couldn't Update Sharing",
@@ -477,7 +477,7 @@ private struct LegacyShareMigrationView: View {
                 }
                 .buttonStyle(BookLoomProminentButtonStyle())
                 .disabled(isLoading)
-                Text("Existing members will need a new private invitation. Their already-published contributions remain in the club.")
+                Text("Existing members will need a new private invitation. Their contributions will be hidden until they accept it, then return automatically.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.tertiary)
