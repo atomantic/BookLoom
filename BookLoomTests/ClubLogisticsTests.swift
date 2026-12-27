@@ -154,33 +154,76 @@ final class ClubLogisticsTests: XCTestCase {
     }
 
     @MainActor
-    func test_meetingReminders_areKeyedOnMeetingIDAndStillMatchLegacyRequests() throws {
+    func test_meetingReminders_areScopedAndStillMatchLegacyRequests() throws {
         let container = try ModelContainer(
             for: BookClub.self, BookSubmission.self, ClubMeeting.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
         let context = ModelContext(container)
+        let club = BookClub(name: "West")
+        club.cloudZoneName = "zone-west"
         let meeting = ClubMeeting(reminderOffsets: [60])
         meeting.meetingID = "meeting-1"
+        context.insert(club)
         context.insert(meeting)
+        club.addMeeting(meeting)
         try context.save()
 
         let stable = MeetingReminderScheduler.identifiers(for: meeting)
-        XCTAssertEqual(stable, ["bookloom.meeting.meeting-1.60.0"])
+        XCTAssertEqual(stable, ["bookloom.club-meeting.em9uZS13ZXN0.bWVldGluZy0x.60.0"])
 
         let markers = MeetingReminderScheduler.cancellationMarkers(for: [meeting])
         let storeURL = try XCTUnwrap(markers.first { $0.hasPrefix("<x-coredata://") })
         // An older build's request: same store URL, different memory address.
         let legacy = "bookloom.meeting.PersistentIdentifier(managedObjectID(0x1234 \(storeURL))).60.0"
+        let unscoped = "bookloom.meeting.meeting-1.60.0"
         let unrelated = [
             "bookloom.meeting.meeting-10.60.0",
+            "bookloom.meeting.meeting-1.extra.60.0",
             "bookloom.meeting.PersistentIdentifier(managedObjectID(0x1234 \(storeURL.dropLast())0>)).60.0",
             "bookloom.wrap.meeting-1.",
         ]
 
         XCTAssertEqual(
-            MeetingReminderScheduler.identifiers(stable + [legacy] + unrelated, matching: markers),
-            stable + [legacy]
+            MeetingReminderScheduler.identifiers(stable + [legacy, unscoped] + unrelated, matching: markers),
+            stable + [legacy, unscoped]
+        )
+    }
+
+    @MainActor
+    func test_meetingReminders_doNotMatchAnotherClubsRequestsWithTheSameMeetingID() throws {
+        let container = try ModelContainer(
+            for: BookClub.self, BookSubmission.self, ClubMeeting.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = ModelContext(container)
+        let meetings = ["west", "east"].map { zone in
+            let club = BookClub(name: zone)
+            club.cloudZoneName = zone
+            context.insert(club)
+            let meeting = ClubMeeting(reminderOffsets: [60])
+            meeting.meetingID = "same.meeting"
+            context.insert(meeting)
+            club.addMeeting(meeting)
+            return meeting
+        }
+        try context.save()
+        let westIDs = MeetingReminderScheduler.identifiers(for: meetings[0])
+        let eastIDs = MeetingReminderScheduler.identifiers(for: meetings[1])
+        XCTAssertEqual(westIDs.count, 1)
+        XCTAssertEqual(eastIDs.count, 1)
+        XCTAssertNotEqual(westIDs, eastIDs)
+        let markers = MeetingReminderScheduler.cancellationMarkers(for: [meetings[0]])
+        let legacy = "bookloom.meeting.same.meeting.60.0"
+        let pending = westIDs + eastIDs + [legacy]
+        XCTAssertEqual(MeetingReminderScheduler.identifiers(pending, matching: markers), westIDs)
+
+        let deletionMarkers = MeetingReminderScheduler.cancellationMarkers(
+            for: [meetings[0]], discardingAmbiguousLegacy: true
+        )
+        XCTAssertEqual(
+            MeetingReminderScheduler.identifiers(pending, matching: deletionMarkers),
+            westIDs + [legacy]
         )
     }
 
@@ -207,7 +250,7 @@ final class ClubLogisticsTests: XCTestCase {
         let meeting = ClubMeeting(reminderOffsets: [60])
         meeting.completedAt = .now
 
-        XCTAssertTrue(MeetingReminderScheduler.schedule(for: meeting).offsetsMinutes.isEmpty)
+        XCTAssertTrue(MeetingReminderScheduler.reminderDetails(for: meeting).offsetsMinutes.isEmpty)
     }
 
     func test_discussionPromptLibraryAddsStarterPromptsOnce() throws {

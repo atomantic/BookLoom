@@ -586,9 +586,14 @@ final class ClubAdminServiceTests: XCTestCase {
         context.insert(meeting)
         club.addMeeting(meeting)
         try context.save()
+        let deletedZone = club.cloudZoneName
+        var clearedZone: String?
         var cancelled: [String] = []
         var sideEffects = ClubAdminSideEffects.production
-        sideEffects.cancelMeetingReminders = { cancelled += $0 }
+        sideEffects.removeClubReminders = { zone, markers in
+            clearedZone = zone
+            cancelled = markers
+        }
 
         try await ClubAdminService.deleteClub(
             club,
@@ -599,6 +604,7 @@ final class ClubAdminServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-1."), "Deleting cancels the meetings' reminders")
+        XCTAssertEqual(clearedZone, deletedZone)
 
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty, "Deleting removes the local row")
         XCTAssertNil(activeStore.activeClubZoneName, "Deleting the active club clears the active selection")

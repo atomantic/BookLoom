@@ -219,7 +219,7 @@ enum BookLoomUserNotifications {
         }
     }
 
-    private static func notificationsCanBeDelivered() async -> Bool {
+    static func notificationsCanBeDelivered() async -> Bool {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral:

@@ -92,7 +92,7 @@ struct DataResetSideEffects {
                 center.removeAllDeliveredNotifications()
                 // Also queued behind any reminder operation still in flight, which
                 // could otherwise add a deleted meeting's reminders afterwards.
-                MeetingReminderScheduler.cancelReminders(matching: [MeetingReminderScheduler.identifierPrefix])
+                MeetingReminderScheduler.resetReminders()
             },
             clearDefaults: { BookLoomDataReset.clearOwnedDefaults() }
         )
@@ -164,6 +164,7 @@ enum BookLoomDataReset {
         "net.shadowpuppet.BookLoom.notifications.discussion",
         BookLoomNotificationPreferences.wrapKey,
         PendingPublishStore.key,
+        MeetingReminderScheduler.remotelyCompletedKey,
         "net.shadowpuppet.BookLoom.didSaveSharedRootSubscription",
         "net.shadowpuppet.BookLoom.didSaveSharedRootSubscription.v2",
         "net.shadowpuppet.BookLoom.didSavePrivateMemberSubscription.v3",

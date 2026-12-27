@@ -1,6 +1,7 @@
 import CloudKit
 import Foundation
 import SwiftData
+import UserNotifications
 import XCTest
 @testable import BookLoom
 
@@ -3259,21 +3260,25 @@ final class SharedClubSnapshotTests: XCTestCase {
     private func emptyMeetingPayload(
         meetingID: String = "meeting-1",
         title: String = "Meeting",
-        completedAt: Date? = nil
+        scheduledAt: Date = Date(timeIntervalSince1970: 8_000),
+        reminderOffsetsRaw: String = "",
+        completedAt: Date? = nil,
+        completionUpdatedAt: Date? = nil
     ) -> MemberShareSnapshot.MeetingPayload {
         MemberShareSnapshot.MeetingPayload(
             meetingID: meetingID,
             title: title,
-            scheduledAt: Date(timeIntervalSince1970: 8_000),
+            scheduledAt: scheduledAt,
             hostName: "Alex",
             hostMemberID: "member-alex",
             location: "",
             meetingURL: "",
-            reminderOffsetsRaw: "",
+            reminderOffsetsRaw: reminderOffsetsRaw,
             agenda: "",
             createdAt: Date(timeIntervalSince1970: 4_000),
             completedAt: completedAt,
-            submissionSelectionID: nil
+            submissionSelectionID: nil,
+            completionUpdatedAt: completionUpdatedAt
         )
     }
 
@@ -3424,21 +3429,30 @@ final class SharedClubSnapshotTests: XCTestCase {
             authorName: "Alex",
             meetings: [emptyMeetingPayload(completedAt: Date(timeIntervalSince1970: 9_000))]
         )
-        var cancelled: [String] = []
+        var deleted: [String] = []
+        var completed: [String] = []
 
         try MemberShareSnapshotStore.merge(
             snapshots: [owner],
             into: club,
             context: context,
             localMemberID: "member-eve",
-            cancelMeetingReminders: { cancelled += $0 }
+            updateMeetingReminders: { changes, _ in
+                for change in changes {
+                    switch change {
+                    case let .deleted(_, markers): deleted += markers
+                    case let .completed(_, markers): completed += markers
+                    case .updated: XCTFail("Unexpected reminder update")
+                    }
+                }
+            }
         )
 
         let meetings = (try context.fetch(FetchDescriptor<ClubMeeting>()))
             .filter { $0.bookClub?.persistentModelID == club.persistentModelID }
         XCTAssertEqual(meetings.map(\.meetingID), ["meeting-1"], "A remote meeting absent from canonical must be deleted")
-        XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-stale."))
-        XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-1."), "Remote completion cancels reminders too")
+        XCTAssertTrue(deleted.contains("bookloom.meeting.meeting-stale."))
+        XCTAssertTrue(completed.contains("bookloom.meeting.meeting-1."), "Remote completion cancels reminders too")
     }
 
     func test_mergeCancelsRemindersForMeetingCompletedByAnOverride() throws {
@@ -3478,11 +3492,144 @@ final class SharedClubSnapshotTests: XCTestCase {
             into: club,
             context: context,
             localMemberID: "member-eve",
-            cancelMeetingReminders: { cancelled += $0 }
+            updateMeetingReminders: { changes, _ in
+                for case let .completed(_, markers) in changes { cancelled += markers }
+            }
         )
 
         XCTAssertTrue(meeting.isCompleted)
         XCTAssertTrue(cancelled.contains("bookloom.meeting.meeting-1."))
+    }
+
+    func test_remoteMeetingRescheduleMovesOnlyPendingReminders() async throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-ReminderMove", in: context)
+        let firstDate = Date.now.addingTimeInterval(7_200)
+        let nextDate = firstDate.addingTimeInterval(3_600)
+        let tracked = "meeting-tracked"
+        let untracked = "meeting-untracked"
+        func payload(_ id: String, at date: Date, offsets: String) -> MemberShareSnapshot.MeetingPayload {
+            emptyMeetingPayload(meetingID: id, scheduledAt: date, reminderOffsetsRaw: offsets)
+        }
+        let reminders = TestMeetingReminders(pending: ["bookloom.meeting.\(tracked).60.0"])
+        try await mergeMeetings(
+            [payload(tracked, at: firstDate, offsets: "60"), payload(untracked, at: firstDate, offsets: "60")],
+            into: club, context: context, reminders: reminders
+        )
+        XCTAssertTrue(reminders.added.isEmpty)
+        let updated = [
+            payload(tracked, at: nextDate, offsets: "15,15,\(Int.max)"),
+            payload(untracked, at: nextDate, offsets: "15"),
+        ]
+        reminders.failNextAdd = true
+        try await mergeMeetings(updated, into: club, context: context, reminders: reminders)
+        XCTAssertEqual(reminders.pending, ["bookloom.meeting.\(tracked).60.0"])
+        XCTAssertEqual(reminders.retries.count, 1)
+        try await mergeMeetings(updated, into: club, context: context, reminders: reminders)
+        XCTAssertTrue(reminders.retries.isEmpty)
+
+        let meeting = try XCTUnwrap(club.meetings?.first { $0.meetingID == tracked })
+        XCTAssertEqual(reminders.pending, MeetingReminderScheduler.identifiers(for: meeting))
+        XCTAssertEqual(reminders.pending.count, 1)
+        let request = try XCTUnwrap(reminders.added.first)
+        let trigger = try XCTUnwrap(request.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(
+            trigger.dateComponents,
+            Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: nextDate.addingTimeInterval(-900))
+        )
+    }
+
+    func test_remoteMeetingReopenRestoresOnlyLocallyCancelledReminders() async throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-ReminderReopen", in: context)
+        let scheduledAt = Date.now.addingTimeInterval(7_200)
+        let tracked = "meeting-tracked"
+        let untracked = "meeting-untracked"
+        func payloads(completedAt: Date?, revision: TimeInterval) -> [MemberShareSnapshot.MeetingPayload] {
+            [tracked, untracked].map {
+                emptyMeetingPayload(
+                    meetingID: $0, scheduledAt: scheduledAt, reminderOffsetsRaw: "60", completedAt: completedAt,
+                    completionUpdatedAt: Date(timeIntervalSince1970: revision)
+                )
+            }
+        }
+        let reminders = TestMeetingReminders(pending: ["bookloom.meeting.\(tracked).60.0"])
+        let suite = "BookLoomMeetingReminderTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try await mergeMeetings(
+            payloads(completedAt: nil, revision: 5_000), into: club, context: context, reminders: reminders, defaults: defaults
+        )
+        try await mergeMeetings(
+            payloads(completedAt: .now, revision: 6_000), into: club, context: context, reminders: reminders, defaults: defaults
+        )
+        XCTAssertTrue(reminders.pending.isEmpty)
+        XCTAssertEqual(
+            defaults.dictionary(forKey: MeetingReminderScheduler.remotelyCompletedKey) as? [String: [String]],
+            [club.cloudZoneName: [tracked]]
+        )
+
+        let reopened = payloads(completedAt: nil, revision: 7_000)
+        reminders.failNextAdd = true
+        try await mergeMeetings(reopened, into: club, context: context, reminders: reminders, defaults: defaults)
+        XCTAssertEqual(reminders.retries.count, 1)
+        XCTAssertNotNil(defaults.object(forKey: MeetingReminderScheduler.remotelyCompletedKey))
+        try await mergeMeetings(reopened, into: club, context: context, reminders: reminders, defaults: defaults)
+        XCTAssertTrue(reminders.retries.isEmpty)
+
+        let meeting = try XCTUnwrap(club.meetings?.first { $0.meetingID == tracked })
+        XCTAssertEqual(reminders.pending, MeetingReminderScheduler.identifiers(for: meeting))
+        XCTAssertEqual(reminders.pending.count, 1)
+        XCTAssertNil(defaults.object(forKey: MeetingReminderScheduler.remotelyCompletedKey))
+    }
+
+    private func mergeMeetings(
+        _ payloads: [MemberShareSnapshot.MeetingPayload],
+        into club: BookClub,
+        context: ModelContext,
+        reminders: TestMeetingReminders,
+        defaults: UserDefaults = .standard
+    ) async throws {
+        var changes: [MeetingReminderChange] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [MemberShareSnapshot(authorMemberID: "member-alex", authorName: "Alex", meetings: payloads)],
+            into: club,
+            context: context,
+            localMemberID: "member-eve",
+            updateMeetingReminders: { updates, _ in changes = updates }
+        )
+        reminders.retries = await MeetingReminderScheduler.apply(
+            changes, retrying: reminders.retries, zoneName: club.cloudZoneName, using: reminders.client, defaults: defaults
+        )
+    }
+
+    @MainActor
+    private final class TestMeetingReminders {
+        var pending: [String]
+        var added: [UNNotificationRequest] = []
+        var retries: [MeetingReminderChange] = []
+        var failNextAdd = false
+
+        init(pending: [String]) {
+            self.pending = pending
+        }
+
+        var client: MeetingReminderNotifications {
+            MeetingReminderNotifications(
+                pendingIdentifiers: { self.pending },
+                removePending: { identifiers in self.pending.removeAll(where: identifiers.contains) },
+                canSchedule: { true },
+                add: { request in
+                    if self.failNextAdd {
+                        self.failNextAdd = false
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    self.added.append(request)
+                    self.pending.removeAll { $0 == request.identifier }
+                    self.pending.append(request.identifier)
+                }
+            )
+        }
     }
 
     func test_mergeKeepsLocallyHostedMeetingAbsentFromCanonical() throws {
