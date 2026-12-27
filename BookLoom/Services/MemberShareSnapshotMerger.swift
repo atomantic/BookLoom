@@ -19,6 +19,7 @@ extension MemberShareSnapshotStore {
         reactivatedMemberIDs: Set<String> = [],
         retiredAdminMemberIDs: Set<String> = [],
         preservingMemberIDs: Set<String> = [],
+        save: (() throws -> Void)? = nil,
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
         },
@@ -82,7 +83,7 @@ extension MemberShareSnapshotStore {
 
         let notificationEvents = try finalizeMerge(
             for: club, context: context, index: index, canonical: canonical, activity: activity, members: members,
-            reminderChanges: reminderChanges, localMemberID: localMemberID, now: now,
+            reminderChanges: reminderChanges, localMemberID: localMemberID, now: now, save: save,
             updateMeetingReminders: updateMeetingReminders
         )
         if !members.remoteSnapshots.isEmpty || preservingMemberIDs.isEmpty {
@@ -477,7 +478,7 @@ extension MemberShareSnapshotStore {
             }
             for rating in snap.ratings where Rating.validStars.contains(rating.stars) {
                 let key = "\(rating.submissionSelectionID)|\(memberKey(rating.memberID))"
-                if let existing = canonical.ratingsByKey[key], existing.createdAt >= rating.createdAt { continue }
+                if let existing = canonical.ratingsByKey[key], !ratingPrecedes(existing, rating) { continue }
                 canonical.ratingsByKey[key] = rating
             }
             for note in snap.notes {
@@ -486,12 +487,12 @@ extension MemberShareSnapshotStore {
             }
             for vote in snap.votes {
                 let key = "\(vote.pollID)|\(memberKey(vote.memberID))"
-                if let existing = canonical.votesByKey[key], existing.updatedAt >= vote.updatedAt { continue }
+                if let existing = canonical.votesByKey[key], !votePrecedes(existing, vote) { continue }
                 canonical.votesByKey[key] = vote
             }
             for rsvp in snap.rsvps {
                 let key = "\(rsvp.meetingID)|\(memberKey(rsvp.memberID))"
-                if let existing = canonical.rsvpsByKey[key], existing.updatedAt >= rsvp.updatedAt { continue }
+                if let existing = canonical.rsvpsByKey[key], !rsvpPrecedes(existing, rsvp) { continue }
                 canonical.rsvpsByKey[key] = rsvp
             }
         }
@@ -504,6 +505,35 @@ extension MemberShareSnapshotStore {
             grouping: activeRemoteSnapshots.flatMap { $0.meetingOverrides ?? [] }, by: \.meetingID
         )
         return canonical
+    }
+
+    // Newest timestamps win. Equal timestamps use a stable lexicographic key,
+    // so CloudKit query order cannot change the canonical member contribution.
+    private static func ratingPrecedes(
+        _ existing: MemberShareSnapshot.RatingPayload,
+        _ candidate: MemberShareSnapshot.RatingPayload
+    ) -> Bool {
+        if existing.createdAt != candidate.createdAt { return existing.createdAt < candidate.createdAt }
+        return (existing.memberID, existing.stars, existing.memberName)
+            < (candidate.memberID, candidate.stars, candidate.memberName)
+    }
+
+    private static func votePrecedes(
+        _ existing: MemberShareSnapshot.VotePayload,
+        _ candidate: MemberShareSnapshot.VotePayload
+    ) -> Bool {
+        if existing.updatedAt != candidate.updatedAt { return existing.updatedAt < candidate.updatedAt }
+        return (existing.memberID, existing.rankedSubmissionIDsRaw, existing.memberName)
+            < (candidate.memberID, candidate.rankedSubmissionIDsRaw, candidate.memberName)
+    }
+
+    private static func rsvpPrecedes(
+        _ existing: MemberShareSnapshot.RSVPPayload,
+        _ candidate: MemberShareSnapshot.RSVPPayload
+    ) -> Bool {
+        if existing.updatedAt != candidate.updatedAt { return existing.updatedAt < candidate.updatedAt }
+        return (existing.memberID, existing.statusRaw, existing.bringingNote, existing.memberName)
+            < (candidate.memberID, candidate.statusRaw, candidate.bringingNote, candidate.memberName)
     }
 
     private static func pendingMergeActivity(
@@ -969,7 +999,8 @@ extension MemberShareSnapshotStore {
     private static func finalizeMerge(
         for club: BookClub, context: ModelContext, index: LocalClubIndex, canonical: CanonicalPayloads,
         activity: PendingMergeActivity, members: MergeMembers, reminderChanges deletedMeetingReminders: [MeetingReminderChange],
-        localMemberID: String, now: Date, updateMeetingReminders: @MainActor ([MeetingReminderChange], String) -> Void
+        localMemberID: String, now: Date, save: (() throws -> Void)?,
+        updateMeetingReminders: @MainActor ([MeetingReminderChange], String) -> Void
     ) throws -> [BookLoomNotificationEvent] {
         var reminderChanges = deletedMeetingReminders
         // 12. Notification events (only after we have a baseline snapshot —
@@ -1032,7 +1063,7 @@ extension MemberShareSnapshotStore {
         }
         club.knownMemberRoster = roster
 
-        try context.save()
+        try (save ?? { try context.save() })()
         // Compare the saved result after all overrides, including completion changes.
         for (meetingID, meeting) in index.meetingsByID {
             let previous = index.previousReminderDetails[meetingID]

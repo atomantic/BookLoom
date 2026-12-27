@@ -377,6 +377,42 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertFalse(club.shareAwaitingInitialSync)
     }
 
+    func testAcceptedShareRollsBackFailedSaveBeforeRetry() async throws {
+        for hasSnapshot in [false, true] {
+            let context = try makeContext()
+            let zone = "BookClub-\(UUID())"
+            let snapshot = ownerSnapshot(submissions: [submissionPayload("remote-book")])
+            let info = joinedInfo(zoneName: zone, snapshots: hasSnapshot ? [(snapshot, "cloud-owner")] : [])
+            var saveCalls = 0
+            do {
+                _ = try await ShareAcceptance.importAcceptedShare(
+                    info, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                    save: {
+                        saveCalls += 1
+                        XCTAssertEqual(context.insertedModelsArray.filter { $0 is BookClub }.count, 1)
+                        XCTAssertEqual(context.insertedModelsArray.filter { $0 is BookSubmission }.count, hasSnapshot ? 1 : 0)
+                        throw TestError.unavailable
+                    }
+                )
+                XCTFail("Expected the failed local save to fail acceptance")
+            } catch TestError.unavailable {
+                XCTAssertEqual(saveCalls, 1)
+            }
+
+            XCTAssertFalse(context.hasChanges)
+            try context.save()
+            XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+            XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+
+            let outcome = try await ShareAcceptance.importAcceptedShare(
+                info, context: context, localMemberID: "member-eve", localMemberName: "Eve"
+            )
+            XCTAssertEqual(outcome.awaitingInitialSync, !hasSnapshot)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<BookClub>()), 1)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<BookSubmission>()), hasSnapshot ? 1 : 0)
+        }
+    }
+
     func testAcceptedShareRejectsSameZoneFromDifferentOwnerWithoutMutation() async throws {
         let context = try makeContext()
         let existing = BookClub(name: "My Private Club")
@@ -777,6 +813,81 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
         try ClubSharingState.recordSavedShare(share, for: club, context: context)
         XCTAssertFalse(SharedClubSync.pendingStoppedZones().contains(zone))
+    }
+
+    func testNativeSharingCallbacksRollBackFailedSavesAndSkipDeletedClub() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Callback Club")
+        club.shareAwaitingInitialSync = true
+        club.shareParticipantCount = 3
+        club.inviteURLString = "https://example.invalid/invite"
+        context.insert(club)
+        try context.save()
+        let zone = club.cloudZoneName
+        defer { SharedClubSync.cancelStoppedZoneCleanup(zone) }
+        let root = CKRecord(
+            recordType: "BookClub",
+            recordID: CKRecord.ID(recordName: "BookClubRoot", zoneID: CKRecordZone.ID(zoneName: zone))
+        )
+        let share = CKShare(rootRecord: root)
+        func failSave() throws {
+            XCTAssertTrue(context.hasChanges)
+            throw TestError.unavailable
+        }
+
+        XCTAssertThrowsError(try ClubSharingState.recordSavedShare(share, for: club, context: context, save: failSave))
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertFalse(club.shareIsActive)
+        XCTAssertTrue(club.shareAwaitingInitialSync)
+        XCTAssertEqual(club.shareParticipantCount, 3)
+
+        try ClubSharingState.recordSavedShare(share, for: club, context: context)
+        XCTAssertThrowsError(try ClubSharingState.recordStoppedSharing(for: club, context: context, save: failSave))
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertTrue(club.shareIsActive)
+        XCTAssertEqual(club.inviteURLString, "https://example.invalid/invite")
+        XCTAssertTrue(SharedClubSync.pendingStoppedZones().contains(zone))
+
+        context.delete(club)
+        try context.save()
+        func unexpectedSave() throws { XCTFail("A callback for a deleted club attempted a save") }
+        try ClubSharingState.recordSavedShare(share, for: club, context: context, save: unexpectedSave)
+        try ClubSharingState.recordStoppedSharing(for: club, context: context, save: unexpectedSave)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+        XCTAssertTrue(SharedClubSync.pendingStoppedZones().contains(zone))
+    }
+
+    func testPrivateShareMigrationDoesNotUpdateClubDeletedDuringCloudKitSave() async throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Legacy Club")
+        club.inviteURLString = "https://example.invalid/invite"
+        context.insert(club)
+        try context.save()
+        let root = CKRecord(
+            recordType: "BookClub",
+            recordID: CKRecord.ID(
+                recordName: "BookClubRoot", zoneID: CKRecordZone.ID(zoneName: club.cloudZoneName)
+            )
+        )
+        let share = CKShare(rootRecord: root)
+        share.publicPermission = .readWrite
+
+        let migrated = try await CloudKitSharingService.migrateShareToPrivate(
+            share, for: club,
+            saveShare: {
+                context.delete(club)
+                try context.save()
+                return [$0.recordID: .success($0)]
+            },
+            fetchShare: { _ in
+                XCTFail("The saved share does not need hydration")
+                return nil
+            }
+        )
+
+        XCTAssertEqual(migrated.publicPermission, .none)
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
     }
 
     func testConfirmedRemovalRequiresEveryCloudKitPartialFailureToBeAbsent() {

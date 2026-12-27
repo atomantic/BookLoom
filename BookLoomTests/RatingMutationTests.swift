@@ -60,6 +60,40 @@ final class RatingMutationTests: XCTestCase {
         XCTAssertEqual(RatingSummary(ratings: submission.ratings ?? []).displayValue, "No ratings")
     }
 
+    func test_updatingLegacyRatingNormalizesAuthorAndPublishesNewerTimestamp() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Tuesday")
+        club.shareIsActive = true
+        club.cloudZoneName = "BookClub-LegacyRating-\(UUID().uuidString)"
+        let submission = BookSubmission(title: "Piranesi", submittedByMemberID: "member-rater")
+        submission.selectionID = "legacy-rating-book"
+        club.addSubmission(submission)
+        context.insert(club)
+
+        let oldDate = Date(timeIntervalSince1970: 2_000)
+        let legacyRating = Rating(memberID: "", memberName: "Rae", stars: 2, createdAt: oldDate)
+        legacyRating.submission = submission
+        context.insert(legacyRating)
+        try context.save()
+
+        let coordinator = makeCoordinator(context: context)
+        XCTAssertTrue(coordinator.setRating(5, for: submission))
+        XCTAssertEqual(legacyRating.memberID, "member-rater")
+        XCTAssertEqual(legacyRating.memberName, "Rae")
+        XCTAssertEqual(legacyRating.stars, 5)
+        XCTAssertGreaterThan(legacyRating.createdAt, oldDate)
+        try context.save()
+
+        let snapshot = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-rater", authorName: "Rae",
+            includeClubMeta: false
+        )
+        XCTAssertEqual(snapshot.ratings.count, 1)
+        XCTAssertEqual(snapshot.ratings.first?.memberID, "member-rater")
+        XCTAssertEqual(snapshot.ratings.first?.stars, 5)
+        XCTAssertEqual(snapshot.ratings.first?.createdAt, legacyRating.createdAt)
+    }
+
     func test_clearingRatingRemovesItFromPeerSnapshotMerge() throws {
         let sourceContext = try makeContext()
         let sourceClub = BookClub(name: "Tuesday")

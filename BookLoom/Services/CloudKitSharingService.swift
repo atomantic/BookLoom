@@ -144,10 +144,13 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             throw SharingError.featureDisabled
         }
 
-        // Backfill a zone name if this BookClub was created before the field
-        // existed (or somehow ended up empty).
+        guard club.isAttachedToContext else { throw CancellationError() }
+
+        // Persist a legacy club's zone before creating the remote share so
+        // a retry after a failed sharing-state save reuses the same zone.
         if club.cloudZoneName.isEmpty {
             club.cloudZoneName = "BookClub-\(UUID().uuidString)"
+            try context.saveOrRollback()
         }
 
         return try await SharedClubSync.withShareCreation(zoneName: club.cloudZoneName, context: context) {
@@ -161,6 +164,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         ownerMemberID: String,
         ownerName: String
     ) async throws -> CKShare {
+        guard club.isAttachedToContext else { throw CancellationError() }
         let zone = CKRecordZone(zoneName: club.cloudZoneName)
         try await ensureZoneExists(zone)
 
@@ -170,13 +174,20 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         // Reuse an existing root record when a prior build created one but
         // failed before surfacing the share. Re-inserting the same root ID
         // causes CloudKit to reject the save on later invite attempts.
-        if let existingRoot = try? await privateDB.record(for: rootID) {
+        let existingRoot = try? await privateDB.record(for: rootID)
+        guard club.isAttachedToContext else { throw CancellationError() }
+        if let existingRoot {
             rootRecord = existingRoot
             applyClubMeta(to: rootRecord, club: club)
             if let existingShare = try await existingShare(for: existingRoot) {
                 try await saveRootRecord(rootRecord, in: privateDB)
+                guard club.isAttachedToContext else { throw CancellationError() }
+                try await publishOwnerMemberSnapshot(
+                    for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName,
+                    parentRootID: rootID, participantCount: Self.acceptedParticipantCount(in: existingShare)
+                )
+                guard club.isAttachedToContext else { throw CancellationError() }
                 markShareActive(existingShare, for: club)
-                try await publishOwnerMemberSnapshot(for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName, parentRootID: rootID)
                 return existingShare
             }
         } else {
@@ -184,6 +195,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             applyClubMeta(to: rootRecord, club: club)
         }
 
+        guard club.isAttachedToContext else { throw CancellationError() }
         let share = CKShare(rootRecord: rootRecord)
         share[CKShare.SystemFieldKey.title] = "Book Club: \(club.name)" as CKRecordValue
         // Private participants retain bidirectional write access, but knowing
@@ -207,8 +219,13 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             finalShare = resolution.share
         }
 
+        guard club.isAttachedToContext else { throw CancellationError() }
+        try await publishOwnerMemberSnapshot(
+            for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName,
+            parentRootID: rootID, participantCount: Self.acceptedParticipantCount(in: finalShare)
+        )
+        guard club.isAttachedToContext else { throw CancellationError() }
         markShareActive(finalShare, for: club)
-        try await publishOwnerMemberSnapshot(for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName, parentRootID: rootID)
         Self.logger.info("✅ Created share for club '\(club.name, privacy: .private)' (zone \(club.cloudZoneName, privacy: .public))")
         return finalShare
     }
@@ -479,6 +496,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     ) async throws -> CKShare {
         guard club.isOwner else { throw SharingError.notOwner }
         guard share.publicPermission != .none else { return share }
+        let originalContext = club.modelContext
         share.publicPermission = .none
         let saveResults = try await saveShare(share)
         let resolution = try ShareSaveResultResolver.resolve(
@@ -490,6 +508,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         } else {
             resolution.share
         }
+        guard club.modelContext === originalContext, !club.isDeleted else { return saved }
         club.inviteURLString = ""
         club.shareParticipantCount = Self.acceptedParticipantCount(in: saved)
         return saved
@@ -603,6 +622,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         guard club.isOwner else {
             throw SharingError.notOwner
         }
+        let originalContext = club.modelContext
         let sanitizedMemberIDs = Set(memberIDs.filter { !$0.isEmpty })
         guard !sanitizedMemberIDs.isEmpty else {
             throw SharingError.missingLocalMemberID
@@ -648,7 +668,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         // Query only after revocation, so no further records can be written.
         let createdRecordIDs = try await findCreatedSnapshots(participantUserRecordName, zoneID, share)
         try await deleteSnapshotRecords(Array(Set(recordIDs).union(createdRecordIDs)), deleteRecords: deleteRecords)
-        Self.logger.info("✂️ Removed member snapshot(s) from \(club.cloudZoneName, privacy: .public)")
+        Self.logger.info("✂️ Removed member snapshot(s) from \(zoneID.zoneName, privacy: .public)")
+        guard club.modelContext === originalContext, !club.isDeleted else { return }
         if club.shareParticipantCount != remainingParticipantCount {
             club.shareParticipantCount = remainingParticipantCount
         }
@@ -1035,7 +1056,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         context: ModelContext,
         ownerMemberID: String,
         ownerName: String,
-        parentRootID: CKRecord.ID
+        parentRootID: CKRecord.ID,
+        participantCount: Int
     ) async throws {
         guard !ownerMemberID.isEmpty else {
             throw SharingError.missingLocalMemberID
@@ -1045,7 +1067,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             context: context,
             authorMemberID: ownerMemberID,
             authorName: ownerName,
-            includeClubMeta: true
+            includeClubMeta: true,
+            shareParticipantCount: participantCount
         )
         let recordID = CKRecord.ID(recordName: Self.memberRecordPrefix + ownerMemberID, zoneID: parentRootID.zoneID)
         let record: CKRecord

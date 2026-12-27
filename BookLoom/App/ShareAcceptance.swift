@@ -376,6 +376,7 @@ enum ShareAcceptance {
         context: ModelContext,
         localMemberID: String,
         localMemberName: String,
+        save: (() throws -> Void)? = nil,
         mayImport: () -> Bool = { true }
     ) async throws -> ShareAcceptanceOutcome {
 
@@ -393,59 +394,64 @@ enum ShareAcceptance {
             throw SharingError.conflictingLocalClub
         }
         let joined: BookClub
-        // Only an existing club can hold unpublished changes. Capture them
-        // before the bindings below change, as a refresh does.
-        var localSnapshot: MemberShareSnapshot?
-        if let existingClub = zoneMatches.first {
-            joined = existingClub
-            localSnapshot = MemberShareSnapshotStore.snapshot(
-                from: existingClub,
-                context: context,
-                authorMemberID: localMemberID,
-                authorName: localMemberName,
-                includeClubMeta: existingClub.isShareOwner
-            )
-            logger.info("↺ Share accept matched existing owner-scoped zone \(info.zoneName, privacy: .public)")
-        } else {
-            joined = BookClub(name: info.title)
-            joined.cloudZoneName = info.zoneName
-            context.insert(joined)
-        }
-
-        joined.ownerUserRecordName = info.ownerUserRecordName
-        joined.shareIsActive = true
-        joined.shareAwaitingInitialSync = info.isMaterializing
-        joined.shareParticipantCount = max(1, info.participantCount)
-        let authorization = MemberSnapshotAuthorization.authorize(
-            info.memberSnapshotBatch,
-            existingBindings: joined.memberIdentityBindings,
-            isShareOwner: false
-        )
-        joined.memberIdentityBindings = bindingsAfterAuthorization(
-            existing: joined.memberIdentityBindings,
-            authorization: authorization
-        )
-
         let importedInitialSync: Bool
-        if authorization.isTrustEstablished,
-           authorization.rejectedRecordNames.isEmpty,
-           !authorization.snapshots.isEmpty {
-            joined.shareAwaitingInitialSync = false
-            try MemberShareSnapshotStore.merge(
-                snapshots: authorization.snapshots,
-                localSnapshot: localSnapshot,
-                into: joined,
-                context: context,
-                localMemberID: localMemberID,
-                preservingMemberIDs: authorization.missingMemberIDs
+        do {
+            // Only an existing club can hold unpublished changes. Capture them
+            // before the bindings below change, as a refresh does.
+            var localSnapshot: MemberShareSnapshot?
+            if let existingClub = zoneMatches.first {
+                joined = existingClub
+                localSnapshot = MemberShareSnapshotStore.snapshot(
+                    from: existingClub,
+                    context: context,
+                    authorMemberID: localMemberID,
+                    authorName: localMemberName,
+                    includeClubMeta: existingClub.isShareOwner
+                )
+                logger.info("↺ Share accept matched existing owner-scoped zone \(info.zoneName, privacy: .public)")
+            } else {
+                joined = BookClub(name: info.title)
+                joined.cloudZoneName = info.zoneName
+                context.insert(joined)
+            }
+
+            joined.ownerUserRecordName = info.ownerUserRecordName
+            joined.shareIsActive = true
+            joined.shareAwaitingInitialSync = info.isMaterializing
+            joined.shareParticipantCount = max(1, info.participantCount)
+            let authorization = MemberSnapshotAuthorization.authorize(
+                info.memberSnapshotBatch,
+                existingBindings: joined.memberIdentityBindings,
+                isShareOwner: false
             )
-            try context.save()
-            importedInitialSync = true
-            logger.info("✅ Accepted share — imported '\(joined.name, privacy: .private)' from \(authorization.snapshots.count) authenticated member snapshot(s)")
-        } else {
-            try context.save()
-            importedInitialSync = false
-            logger.info("✅ Accepted share — joined '\(info.title, privacy: .private)' (zone \(info.zoneName, privacy: .public)); waiting for the first authenticated sync")
+            joined.memberIdentityBindings = bindingsAfterAuthorization(
+                existing: joined.memberIdentityBindings,
+                authorization: authorization
+            )
+
+            if authorization.isTrustEstablished,
+               authorization.rejectedRecordNames.isEmpty,
+               !authorization.snapshots.isEmpty {
+                joined.shareAwaitingInitialSync = false
+                try MemberShareSnapshotStore.merge(
+                    snapshots: authorization.snapshots,
+                    localSnapshot: localSnapshot,
+                    into: joined,
+                    context: context,
+                    localMemberID: localMemberID,
+                    preservingMemberIDs: authorization.missingMemberIDs,
+                    save: save
+                )
+                importedInitialSync = true
+                logger.info("✅ Accepted share — imported '\(joined.name, privacy: .private)' from \(authorization.snapshots.count) authenticated member snapshot(s)")
+            } else {
+                try (save ?? { try context.save() })()
+                importedInitialSync = false
+                logger.info("✅ Accepted share — joined '\(info.title, privacy: .private)' (zone \(info.zoneName, privacy: .public)); waiting for the first authenticated sync")
+            }
+        } catch {
+            context.rollbackFailedSave()
+            throw error
         }
 
         // Publish the joining member's empty snapshot so the owner gets
