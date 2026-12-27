@@ -72,6 +72,35 @@ final class ClubActionCoordinator {
         }
     }
 
+    /// Sets the current member's rating, or removes it when the selected stars
+    /// are cleared. The caller persists a changed mutation so it can surface save
+    /// errors in its own UI. Invalid values are treated as unrated so a zero
+    /// star row can never be published to other club members.
+    @discardableResult
+    func setRating(_ stars: Int, for submission: BookSubmission) -> Bool {
+        let existing = (submission.ratings ?? []).first {
+            $0.matches(memberID: localMemberID, memberName: localMemberName)
+        }
+        guard Rating.validStars.contains(stars) else {
+            guard let existing else { return false }
+            var ratings = submission.ratings ?? []
+            ratings.removeAll { $0.persistentModelID == existing.persistentModelID }
+            submission.ratings = ratings
+            context.delete(existing)
+            return true
+        }
+
+        if let existing {
+            guard existing.stars != stars else { return false }
+            existing.stars = stars
+        } else {
+            let rating = Rating(memberID: localMemberID, memberName: localMemberName, stars: stars)
+            rating.submission = submission
+            context.insert(rating)
+        }
+        return true
+    }
+
     // MARK: - Polls
 
     /// Returns the open poll if one exists, otherwise creates and inserts a new

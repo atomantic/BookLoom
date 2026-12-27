@@ -710,6 +710,10 @@ private struct CompactBookStatusBadge: View {
 private struct PersonalRatingLine: View {
     let stars: Int?
 
+    private var validStars: Int? {
+        stars.flatMap { Rating.validStars.contains($0) ? $0 : nil }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Text("Your rating")
@@ -718,12 +722,12 @@ private struct PersonalRatingLine: View {
 
             HStack(spacing: 2) {
                 ForEach(1...5, id: \.self) { index in
-                    Image(systemName: index <= (stars ?? 0) ? "star.fill" : "star")
+                    Image(systemName: index <= (validStars ?? 0) ? "star.fill" : "star")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(index <= (stars ?? 0) ? BookLoomStyle.gold : Color.secondary.opacity(0.32))
+                        .foregroundStyle(index <= (validStars ?? 0) ? BookLoomStyle.gold : Color.secondary.opacity(0.32))
                 }
             }
-            .accessibilityLabel(stars.map { "\($0) out of 5 stars" } ?? "Not rated")
+            .accessibilityLabel(validStars.map { "\($0) out of 5 stars" } ?? "Not rated")
         }
     }
 }
