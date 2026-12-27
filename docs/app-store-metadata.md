@@ -2,7 +2,7 @@
 
 Ready-to-paste App Store Connect metadata for both the iOS and macOS platform versions.
 
-Release candidate for iOS and macOS 1.3.0.
+Submitted for iOS and macOS 1.3.0.
 
 ## App Information
 
@@ -36,7 +36,18 @@ Use the same localized metadata for both iOS and macOS unless App Store Connect 
 
 ### Promotional Text
 
-Plan your next book club pick with shared proposals, ranked voting, meetings, RSVPs, reminders, notes, and discussion prompts.
+Which book did your club rate highest? Swipe through BookLoom Wrap to revisit the books you finished, count your meetups, and share your year in reading.
+
+### Header and Search Results
+
+The two illustrations share BookLoom’s woven bookmarks. The search image brings the book closer so it stays legible at smaller sizes.
+
+| Placement | Opaque sRGB PNG | Centered art safe area |
+| --- | --- | --- |
+| [Product page header](app-store-artwork/BookLoom-Header.png) | 3840 × 1646 | 1646 × 661 |
+| [Search results](app-store-artwork/BookLoom-Search.png) | 3840 × 2560 | 2168 × 1030 |
+
+See Apple’s [creative asset specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/creative-assets-specifications) and [placement instructions](https://developer.apple.com/help/app-store-connect/manage-app-information/manage-your-app-store-assets).
 
 ### Description
 
@@ -100,6 +111,6 @@ Send to Club is available to owners of iCloud-shared clubs. Members see the reca
 
 - Name: 27 characters, within Apple's 30-character limit.
 - Subtitle: 26 characters, within Apple's 30-character limit.
-- Promotional text: 126 characters, within Apple's 170-character limit.
+- Promotional text: 153 characters, within Apple's 170-character limit.
 - Description: 942 characters, within Apple's 4000-character limit.
 - Keywords: 90 bytes, within Apple's 100-byte limit.
