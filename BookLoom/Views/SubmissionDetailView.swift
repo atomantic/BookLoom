@@ -492,6 +492,7 @@ private struct RatingsCard: View {
     let ratings: [Rating]
 
     var body: some View {
+        let validRatings = ratings.filter { Rating.validStars.contains($0.stars) }
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
                 StarRatingPicker(stars: $stars)
@@ -503,23 +504,22 @@ private struct RatingsCard: View {
                 }
             }
 
-            if ratings.isEmpty {
+            if validRatings.isEmpty {
                 Text("No group ratings yet.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
                 Divider()
                 VStack(spacing: 8) {
-                    ForEach(ratings) { rating in
-                        let stars = min(max(rating.stars, 0), Rating.validStars.upperBound)
+                    ForEach(validRatings) { rating in
                         HStack {
                             Text(rating.memberName)
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Text(String(repeating: "★", count: stars))
+                            Text(String(repeating: "★", count: rating.stars))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(BookLoomStyle.gold)
-                                .accessibilityLabel("\(stars) stars")
+                                .accessibilityLabel("\(rating.stars) stars")
                         }
                     }
                 }
