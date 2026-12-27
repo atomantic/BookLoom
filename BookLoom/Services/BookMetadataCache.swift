@@ -75,7 +75,7 @@ actor BookMetadataCache {
         }
 
         let waiterID = UUID()
-        let result = await withTaskCancellationHandler {
+        let result: GoodreadsResult = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if Task.isCancelled {
                     continuation.resume(returning: .failure(CancellationError()))
