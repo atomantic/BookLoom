@@ -13,13 +13,18 @@ enum ManualCoverProcessing {
     /// Long-edge pixel limit; covers don't need to be larger than this on
     /// any current device.
     static let thumbnailPixelSize: CGFloat = 800
+    /// Largest source image (width × height) that `decodeThumbnail` will decode.
+    /// ImageIO builds the full bitmap for interlaced PNGs before downscaling, so
+    /// a small file can declare a huge size. 25 MP covers any realistic cover.
+    static let maxDecodeSourcePixels = 25_000_000
 
     /// Decode image data into a bounded thumbnail so remote covers cannot
     /// allocate a full-size bitmap while SwiftUI renders a tile or preview.
     static func decodeThumbnail(_ data: Data, maxPixelSize: CGFloat = 900) -> CGImage? {
         guard !data.isEmpty, maxPixelSize.isFinite, maxPixelSize >= 1,
               let maxPixelCount = Int(exactly: maxPixelSize.rounded(.down)),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              isWithinDecodeLimit(source) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -45,6 +50,17 @@ enum ManualCoverProcessing {
             return nil
         }
         return encodeJPEG(thumbnail, targetBytes: maxOutputBytes)
+    }
+
+    /// Reads the header-declared size without decoding pixels. Missing or
+    /// non-positive dimensions are rejected. The product is checked by division
+    /// so it cannot overflow.
+    private static func isWithinDecodeLimit(_ source: CGImageSource) -> Bool {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0 else { return false }
+        return width <= maxDecodeSourcePixels / height
     }
 
     private static func encodeJPEG(_ image: CGImage, targetBytes: Int) -> Data? {
