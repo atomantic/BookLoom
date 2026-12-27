@@ -39,10 +39,7 @@ actor BookMetadataCache {
         let url = searchURL(title: title, author: author)
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { return nil }
-        guard !isExpired(payload, now: now) else {
-            try? fileManager.removeItem(at: url)
-            return nil
-        }
+        guard !removeExpiredFile(at: url, payload: payload, now: now) else { return nil }
         return payload.candidates
     }
 
@@ -59,10 +56,7 @@ actor BookMetadataCache {
         let url = isbnURL(isbn)
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { return nil }
-        guard !isExpired(payload, now: now) else {
-            try? fileManager.removeItem(at: url)
-            return nil
-        }
+        guard !removeExpiredFile(at: url, payload: payload, now: now) else { return nil }
         return payload.candidates.first
     }
 
@@ -82,11 +76,11 @@ actor BookMetadataCache {
         now.timeIntervalSince(payload.storedAt) > timeToLive
     }
 
-    private func removeExpiredFile(at url: URL, now: Date) {
-        guard let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-              isExpired(payload, now: now) else { return }
+    @discardableResult
+    private func removeExpiredFile(at url: URL, payload: SearchPayload, now: Date) -> Bool {
+        guard isExpired(payload, now: now) else { return false }
         try? fileManager.removeItem(at: url)
+        return true
     }
 
     private func sweepExpiredFilesIfNeeded(now: Date) {
@@ -104,9 +98,8 @@ actor BookMetadataCache {
         lastExpiredFileSweepAt = now
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file),
-                  let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-                  isExpired(payload, now: now) else { continue }
-            try? fileManager.removeItem(at: file)
+                  let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { continue }
+            _ = removeExpiredFile(at: file, payload: payload, now: now)
         }
     }
 

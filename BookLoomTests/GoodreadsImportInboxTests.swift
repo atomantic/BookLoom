@@ -48,6 +48,11 @@ final class GoodreadsImportInboxTests: XCTestCase {
         let inbox = GoodreadsImportInbox(defaults: defaults)
         inbox.presentNextIfNeeded()
         XCTAssertEqual(inbox.presentedItem?.url, first)
+        inbox.dismiss(saved: false)
+        XCTAssertNil(inbox.presentedItem)
+        inbox.presentNextIfNeeded()
+        XCTAssertEqual(inbox.presentedItem?.url, second, "The dismissed first item is skipped for this session")
+
         inbox.reset()
 
         XCTAssertTrue(inbox.pending.isEmpty)
