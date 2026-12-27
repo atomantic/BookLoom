@@ -55,6 +55,11 @@ final class ManualCoverProcessingTests: XCTestCase {
         XCTAssertNil(ManualCoverProcessing.decodeThumbnail(Data("not an image".utf8)))
     }
 
+    func test_decodeThumbnail_returnsNilForUnrepresentablePixelLimit() throws {
+        let bytes = try makeJPEG(pixelSize: 32, quality: 0.85)
+        XCTAssertNil(ManualCoverProcessing.decodeThumbnail(bytes, maxPixelSize: .greatestFiniteMagnitude))
+    }
+
     private func makeSolidPNG(pixelSize: Int) throws -> Data {
         let context = try XCTUnwrap(CGContext(
             data: nil,

@@ -17,11 +17,12 @@ enum ManualCoverProcessing {
     /// allocate a full-size bitmap while SwiftUI renders a tile or preview.
     static func decodeThumbnail(_ data: Data, maxPixelSize: CGFloat = 900) -> CGImage? {
         guard !data.isEmpty, maxPixelSize.isFinite, maxPixelSize >= 1,
+              let maxPixelCount = Int(exactly: maxPixelSize.rounded(.down)),
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize),
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelCount,
             kCGImageSourceShouldCacheImmediately: true
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)

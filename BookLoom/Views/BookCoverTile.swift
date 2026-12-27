@@ -47,14 +47,17 @@ struct BookCoverTile: View {
                 cachedCoverImage = nil
                 return
             }
-            guard let data = await BookCoverCache.shared.data(for: coverURL) else {
+            let data = await BookCoverCache.shared.data(for: coverURL)
+            guard !Task.isCancelled else { return }
+            guard let data else {
                 cachedCoverImage = nil
                 return
             }
             let thumbnail = await Task.detached(priority: .utility) {
                 ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: 400)
             }.value
-            guard !Task.isCancelled, let thumbnail else {
+            guard !Task.isCancelled else { return }
+            guard let thumbnail else {
                 cachedCoverImage = nil
                 return
             }
@@ -174,14 +177,17 @@ struct BookCoverZoomView: View {
                 cachedCoverImage = nil
                 return
             }
-            guard let data = await BookCoverCache.shared.data(for: coverURL) else {
+            let data = await BookCoverCache.shared.data(for: coverURL)
+            guard !Task.isCancelled else { return }
+            guard let data else {
                 cachedCoverImage = nil
                 return
             }
             let thumbnail = await Task.detached(priority: .utility) {
                 ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: 900)
             }.value
-            guard !Task.isCancelled, let thumbnail else {
+            guard !Task.isCancelled else { return }
+            guard let thumbnail else {
                 cachedCoverImage = nil
                 return
             }
