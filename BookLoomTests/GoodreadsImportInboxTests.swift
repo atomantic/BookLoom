@@ -217,9 +217,10 @@ final class GoodreadsImportInboxTests: XCTestCase {
         SerialPrefetchURLProtocol.releaseHeldRequests()
         await fulfillment(of: [secondStarted], timeout: 2)
 
-        XCTAssertEqual(SerialPrefetchURLProtocol.maximumConcurrentRequests, 1)
-        XCTAssertEqual(SerialPrefetchURLProtocol.requestCount, 2)
-        XCTAssertEqual(SerialPrefetchURLProtocol.requestSessionLabels, ["first", "second"])
+        let snapshot = SerialPrefetchURLProtocol.snapshot()
+        XCTAssertEqual(snapshot.maximumConcurrentRequests, 1)
+        XCTAssertEqual(snapshot.requestCount, 2)
+        XCTAssertEqual(snapshot.requestSessionLabels, ["first", "second"])
     }
 
     private func makePrefetchService(protocolClass: URLProtocol.Type) -> BookMetadataService {
@@ -235,9 +236,15 @@ private class SerialPrefetchURLProtocol: URLProtocol {
     nonisolated(unsafe) private static var heldURL: URL?
     nonisolated(unsafe) private static var heldRequests: [SerialPrefetchURLProtocol] = []
     nonisolated(unsafe) private static var activeRequests = 0
-    nonisolated(unsafe) private(set) static var maximumConcurrentRequests = 0
-    nonisolated(unsafe) private(set) static var requestCount = 0
-    nonisolated(unsafe) private(set) static var requestSessionLabels: [String] = []
+    nonisolated(unsafe) private static var maximumConcurrentRequests = 0
+    nonisolated(unsafe) private static var requestCount = 0
+    nonisolated(unsafe) private static var requestSessionLabels: [String] = []
+
+    struct Snapshot: Sendable {
+        let maximumConcurrentRequests: Int
+        let requestCount: Int
+        let requestSessionLabels: [String]
+    }
 
     class var sessionLabel: String { "shared" }
 
@@ -263,6 +270,16 @@ private class SerialPrefetchURLProtocol: URLProtocol {
         heldURL = nil
         lock.unlock()
         held.forEach { $0.finishRequest() }
+    }
+
+    static func snapshot() -> Snapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return Snapshot(
+            maximumConcurrentRequests: maximumConcurrentRequests,
+            requestCount: requestCount,
+            requestSessionLabels: requestSessionLabels
+        )
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }

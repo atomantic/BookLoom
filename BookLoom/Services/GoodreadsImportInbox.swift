@@ -216,20 +216,33 @@ final class GoodreadsImportInbox {
         }
         guard prefetchTask == nil, !pendingPrefetchURLs.isEmpty else { return }
         prefetchTask = Task { [weak self] in
-            await self?.drainPrefetchQueue()
+            while !Task.isCancelled {
+                guard let work = self?.takeNextPrefetch() else { break }
+                await self?.runPrefetch(work.url, service: work.service)
+            }
+            self?.finishPrefetchQueue(cancelled: Task.isCancelled)
         }
     }
 
-    private func drainPrefetchQueue() async {
-        while !Task.isCancelled, !pendingPrefetchURLs.isEmpty {
+    private struct PrefetchWork {
+        let url: URL
+        let service: BookMetadataService
+    }
+
+    private func takeNextPrefetch() -> PrefetchWork? {
+        while !pendingPrefetchURLs.isEmpty {
             let url = pendingPrefetchURLs.removeFirst()
             guard let service = prefetchServicesByURL.removeValue(forKey: url) else {
                 prefetching.remove(url)
                 continue
             }
-            await runPrefetch(url, service: service)
+            return PrefetchWork(url: url, service: service)
         }
-        if Task.isCancelled {
+        return nil
+    }
+
+    private func finishPrefetchQueue(cancelled: Bool) {
+        if cancelled {
             for url in pendingPrefetchURLs {
                 prefetching.remove(url)
                 prefetchServicesByURL.removeValue(forKey: url)
