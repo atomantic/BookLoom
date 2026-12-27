@@ -32,11 +32,16 @@ final class BookLoomAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        if CKNotification(fromRemoteNotificationDictionary: userInfo) != nil {
-            CloudKitChangeInbox.shared.enqueueChangeNotification()
-            completionHandler(.newData)
-        } else {
+        guard CKNotification(fromRemoteNotificationDictionary: userInfo) != nil else {
             completionHandler(.noData)
+            return
+        }
+        Task { @MainActor in
+            switch await CloudKitChangeInbox.shared.handleRemoteNotification(timeout: .seconds(25)) {
+            case .newData: completionHandler(.newData)
+            case .noData: completionHandler(.noData)
+            case .failed: completionHandler(.failed)
+            }
         }
     }
 }
@@ -99,7 +104,9 @@ final class BookLoomAppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         if CKNotification(fromRemoteNotificationDictionary: userInfo) != nil {
-            CloudKitChangeInbox.shared.enqueueChangeNotification()
+            Task { @MainActor in
+                _ = await CloudKitChangeInbox.shared.handleRemoteNotification()
+            }
         }
     }
 }

@@ -9,6 +9,14 @@ struct BookCoverTile: View {
 
     private var thumbnail = CoverThumbnail(maxPixelSize: 400)
 
+    init(title: String, author: String, coverURL: URL? = nil, width: CGFloat = 58, height: CGFloat = 78) {
+        self.title = title
+        self.author = author
+        self.coverURL = coverURL
+        self.width = width
+        self.height = height
+    }
+
     var body: some View {
         let coverImage = thumbnail.image(for: coverURL)
         ZStack(alignment: .bottomLeading) {
@@ -95,6 +103,13 @@ struct BookCoverZoomView: View {
     let onDismiss: () -> Void
 
     private var thumbnail = CoverThumbnail(maxPixelSize: 900)
+
+    init(title: String, author: String, coverURL: URL? = nil, onDismiss: @escaping () -> Void) {
+        self.title = title
+        self.author = author
+        self.coverURL = coverURL
+        self.onDismiss = onDismiss
+    }
 
     var body: some View {
         GeometryReader { proxy in

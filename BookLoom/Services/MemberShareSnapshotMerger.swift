@@ -155,7 +155,7 @@ extension MemberShareSnapshotStore {
         let metaSnapshots = allSnapshots.filter { $0.clubMeta != nil }
         applyPublishedClubName(from: metaSnapshots, remoteSnapshots: remoteSnapshots, to: club, localMemberID: localMemberID)
         if let metaSnapshot = metaSnapshots
-            .max(by: { clubMetaVersion($0) < clubMetaVersion($1) }),
+            .max(by: { $0.clubMetaVersion < $1.clubMetaVersion }),
            let meta = metaSnapshot.clubMeta {
             if club.createdAt != meta.createdAt { club.createdAt = meta.createdAt }
             if club.cloudZoneName.isEmpty {
@@ -220,7 +220,7 @@ extension MemberShareSnapshotStore {
                 if lhsNameVersion != rhsNameVersion {
                     return lhsNameVersion < rhsNameVersion
                 }
-                return clubMetaVersion(lhs) < clubMetaVersion(rhs)
+                return lhs.clubMetaVersion < rhs.clubMetaVersion
             })?
             .clubMeta {
             let nextNameUpdatedAt = nameMeta.nameUpdatedAt ?? .distantPast
@@ -1131,11 +1131,6 @@ extension MemberShareSnapshotStore {
     private static func optionalValuePrecedes<T: Comparable>(_ lhs: T?, _ rhs: T?) -> Bool {
         guard let rhs else { return false }
         return lhs.map { $0 < rhs } ?? true
-    }
-
-    private static func clubMetaVersion(_ snapshot: MemberShareSnapshot) -> Date {
-        guard let meta = snapshot.clubMeta else { return .distantPast }
-        return meta.metadataUpdatedAt ?? snapshot.capturedAt
     }
 
     private static func isValidPollOverride(

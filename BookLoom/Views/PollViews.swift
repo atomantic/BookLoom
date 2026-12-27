@@ -165,6 +165,22 @@ struct SelectionPollDetailView: View {
         }
     }
 
+    static func canPromote(
+        _ poll: SelectionPoll,
+        tally: SelectionPollTally,
+        candidatesByID: [String: BookSubmission]
+    ) -> Bool {
+        guard poll.isOpen,
+              !tally.hasTie,
+              let leader = tally.leader,
+              leader.score > 0,
+              candidatesByID[leader.id] != nil,
+              poll.bookClub != nil else {
+            return false
+        }
+        return true
+    }
+
     var body: some View {
         ClubModelDetail(poll) {
             detail
@@ -241,6 +257,18 @@ struct SelectionPollDetailView: View {
                         .foregroundStyle(.secondary)
                         .bookLoomCard(padding: 10)
                 }
+
+                if poll.isOpen,
+                   !tally.hasTie,
+                   let leader = tally.leader,
+                   leader.score > 0,
+                   candidatesByID[leader.id] == nil {
+                    Label("The leading book is no longer in this club. Update your votes to promote an available book.", systemImage: "book.closed.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .bookLoomCard(padding: 10)
+                }
             } header: {
                 SectionTitle(title: "Results", detail: "\((poll.votes ?? []).count)")
             }
@@ -272,7 +300,7 @@ struct SelectionPollDetailView: View {
                 } label: {
                     Label("Promote Winner", systemImage: "checkmark.seal")
                 }
-                .disabled(!canPromote(tally))
+                .disabled(!Self.canPromote(poll, tally: tally, candidatesByID: candidatesByID))
             }
         }
         .onChange(of: storedBallot, initial: true) { _, stored in
@@ -318,10 +346,6 @@ struct SelectionPollDetailView: View {
         if savePollChanges() {
             ballot.reset(storedBallot)
         }
-    }
-
-    private func canPromote(_ tally: SelectionPollTally) -> Bool {
-        poll.isOpen && !tally.hasTie && (tally.leader?.score ?? 0) > 0
     }
 
     private func promoteWinner(_ tally: SelectionPollTally) {

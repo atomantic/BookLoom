@@ -319,7 +319,9 @@ enum MemberShareSnapshotStore {
         guard let fetched = try? context.fetch(FetchDescriptor<T>(predicate: predicate)) else {
             return fallback
         }
-        return fetched.isEmpty ? fallback : fetched
+        // A successful empty fetch rules out previously persisted children.
+        // Keep transient children for snapshots built before their first save.
+        return fetched.isEmpty ? fallback.filter { $0.persistentModelID.storeIdentifier == nil } : fetched
     }
 
     // MARK: - Shared helpers

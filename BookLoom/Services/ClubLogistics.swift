@@ -280,7 +280,8 @@ enum BookSubmissionDetailsEditor {
         actorMemberID: String,
         actorMemberName: String,
         deletedAt: Date = .now,
-        save: (() throws -> Void)? = nil
+        save: (() throws -> Void)? = nil,
+        publish: @MainActor (BookClub, ModelContext, String, String) -> Void = LibraryMutationService.publishClub
     ) throws -> Bool {
         guard let staged = GoodreadsImportInbox.stageSubmissionForShelf(submission) else { return false }
         let selectionID = submission.selectionID
@@ -302,9 +303,6 @@ enum BookSubmissionDetailsEditor {
             && submission.persistentModelID.storeIdentifier != nil
             && club.persistentModelID.storeIdentifier != nil
 
-        var publishClub = club
-        var publishContext = context
-
         do {
             if useIsolated {
                 let isolated = ModelContext(context.container)
@@ -324,10 +322,8 @@ enum BookSubmissionDetailsEditor {
                 clubDescriptor.fetchLimit = 1
                 if let isolatedClub = try isolated.fetch(clubDescriptor).first {
                     CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
-                    publishClub = isolatedClub
                 }
                 try isolated.save()
-                publishContext = isolated
             } else {
                 context.delete(submission)
                 CoverDataCleanup.clearPersistedCoverData(in: club)
@@ -344,13 +340,10 @@ enum BookSubmissionDetailsEditor {
             )
             throw error
         }
-        publishClub.recordSubmissionDeletion(entry)
-        SharedClubSync.publishIfNeeded(
-            publishClub,
-            context: publishContext,
-            localMemberID: actorMemberID,
-            localMemberName: actorMemberName
-        )
+        if club.modelContext != nil {
+            club.recordSubmissionDeletion(entry)
+            publish(club, context, actorMemberID, actorMemberName)
+        }
         return true
     }
 }
@@ -855,8 +848,13 @@ enum MeetingReminderScheduler {
 
     @MainActor
     static func updateAfterMerge(_ changes: [MeetingReminderChange], zoneName: String) {
-        guard !Features.isRunningTests else { return }
-        enqueue {
+        _ = enqueueMergeUpdate(changes, zoneName: zoneName)
+    }
+
+    @MainActor
+    static func enqueueMergeUpdate(_ changes: [MeetingReminderChange], zoneName: String) -> Task<Void, Never>? {
+        guard !Features.isRunningTests else { return nil }
+        return enqueue {
             let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
             guard !changes.isEmpty || !retries.isEmpty else { return }
             let failed = await apply(changes, retrying: retries, zoneName: zoneName, using: .system)
