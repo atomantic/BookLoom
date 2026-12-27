@@ -42,6 +42,53 @@ final class ShareSaveResultResolverTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func test_subscriptionSaveValidationAcceptsEmptyAndSuccessfulResults() {
+        let subscription = CKDatabaseSubscription(subscriptionID: "subscription")
+        let results: [CKSubscription.ID: Result<CKSubscription, Error>] = [
+            subscription.subscriptionID: .success(subscription)
+        ]
+
+        XCTAssertNoThrow(try CloudKitChangeNotifications.validateSubscriptionSaveResults(
+            [:], for: subscription.subscriptionID
+        ))
+        XCTAssertNoThrow(try CloudKitChangeNotifications.validateSubscriptionSaveResults(
+            results, for: subscription.subscriptionID
+        ))
+    }
+
+    @MainActor
+    func test_subscriptionSaveValidationThrowsPerSubscriptionFailure() {
+        let subscription = CKDatabaseSubscription(subscriptionID: "subscription")
+        let error = cloudKitError(.serverRejectedRequest)
+        let results: [CKSubscription.ID: Result<CKSubscription, Error>] = [
+            subscription.subscriptionID: .failure(error)
+        ]
+
+        XCTAssertThrowsError(try CloudKitChangeNotifications.validateSubscriptionSaveResults(
+            results, for: subscription.subscriptionID
+        )) {
+            XCTAssertEqual($0 as NSError, error)
+        }
+    }
+
+    @MainActor
+    func test_subscriptionSaveValidationThrowsAnyReturnedFailure() {
+        let requested = CKDatabaseSubscription(subscriptionID: "requested")
+        let unexpected = CKDatabaseSubscription(subscriptionID: "unexpected")
+        let error = cloudKitError(.permissionFailure)
+        let results: [CKSubscription.ID: Result<CKSubscription, Error>] = [
+            requested.subscriptionID: .success(requested),
+            unexpected.subscriptionID: .failure(error)
+        ]
+
+        XCTAssertThrowsError(try CloudKitChangeNotifications.validateSubscriptionSaveResults(
+            results, for: requested.subscriptionID
+        )) {
+            XCTAssertEqual($0 as NSError, error)
+        }
+    }
+
     func test_recordSaveReportsRequestedRecordConflictWithServerRecord() {
         let record = CKRecord(recordType: "BookClubShareRoot")
         let otherID = CKRecord.ID(recordName: "other")
