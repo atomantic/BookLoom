@@ -272,8 +272,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// accepted. SwiftData's automatic mirroring only covers the user's own
     /// private database; a cross-Apple-ID CKShare must be re-associated with a
     /// local `BookClub` after an app reinstall or store rebuild.
-    /// Zones in `skippingZoneKeys` already have a local club, which
-    /// `SharedClubSync` keeps current, so nothing is fetched for them.
+    /// Skips zones with active local clubs and zones awaiting reset cleanup.
     func restoreAcceptedShares(skippingZoneKeys: Set<String> = []) async throws -> [AcceptedShareInfo] {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
@@ -326,13 +325,23 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             && !skippingZoneKeys.contains(zoneKey(ownerName: zoneID.ownerName, zoneName: zoneID.zoneName))
     }
 
-    /// Keys for the joined clubs that launch restoration can leave alone. An
-    /// inactive row is left out so its accepted zone can still reactivate it.
-    static func restorationSkipKeys(for clubs: [BookClub]) -> Set<String> {
-        Set(clubs.compactMap { club in
+    /// Inactive local clubs can be restored unless their zones are awaiting
+    /// cleanup after a committed reset.
+    static func restorationSkipKeys(
+        for clubs: [BookClub],
+        pendingCleanups: [BookLoomDataReset.PendingCleanup] = []
+    ) -> Set<String> {
+        var keys = Set(clubs.compactMap { club -> String? in
             guard club.shareIsActive, let ownerName = club.ownerUserRecordName?.trimmedOrNil else { return nil }
             return zoneKey(ownerName: ownerName, zoneName: club.cloudZoneName)
         })
+        for cleanup in pendingCleanups where cleanup.isCommitted {
+            for target in cleanup.targets {
+                guard let ownerName = target.ownerUserRecordName?.trimmedOrNil else { continue }
+                keys.insert(zoneKey(ownerName: ownerName, zoneName: target.zoneName))
+            }
+        }
+        return keys
     }
 
     private static func zoneKey(ownerName: String, zoneName: String) -> String {

@@ -739,6 +739,63 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults, fileURL: queueFile), 0)
     }
 
+    func test_restorationSkipsCommittedResetZonesUntilCleanupSucceeds() async throws {
+        let suiteName = "BookLoomRestorationCleanupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let deletedClub = BookClub(name: "Deleted Club")
+        deletedClub.cloudZoneName = "BookClub-Deleted"
+        deletedClub.ownerUserRecordName = "cloud-owner"
+        let retainedClub = BookClub(name: "Retained Club")
+        retainedClub.cloudZoneName = "BookClub-Retained"
+        retainedClub.ownerUserRecordName = "cloud-owner"
+        let memberID = "member"
+        let batches = [
+            BookLoomDataReset.PendingCleanup(
+                targets: [ClubCleanupTarget(deletedClub, localMemberID: memberID)],
+                memberID: memberID,
+                isCommitted: true
+            ),
+            BookLoomDataReset.PendingCleanup(
+                targets: [ClubCleanupTarget(retainedClub, localMemberID: memberID)],
+                memberID: memberID,
+                isCommitted: false
+            )
+        ]
+        defaults.set(try JSONEncoder().encode(batches), forKey: BookLoomDataReset.pendingCleanupKey)
+
+        func restores(_ zoneName: String, ownerName: String = "cloud-owner") -> Bool {
+            let keys = CloudKitSharingService.restorationSkipKeys(
+                for: [],
+                pendingCleanups: BookLoomDataReset.loadPendingCleanups(defaults: defaults)
+            )
+            return CloudKitSharingService.shouldRestore(
+                CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName),
+                skippingZoneKeys: keys
+            )
+        }
+
+        XCTAssertFalse(restores(deletedClub.cloudZoneName))
+        XCTAssertTrue(restores(deletedClub.cloudZoneName, ownerName: "other-owner"))
+        XCTAssertTrue(restores(retainedClub.cloudZoneName))
+
+        let store = StubResetStore(clubs: [retainedClub], books: [], failure: nil)
+        await BookLoomDataReset.retryPendingCloudKitCleanup(
+            store: store,
+            cleanupCloudKit: { _, _ in throw CKError(.networkUnavailable) },
+            defaults: defaults
+        )
+        XCTAssertFalse(restores(deletedClub.cloudZoneName))
+
+        await BookLoomDataReset.retryPendingCloudKitCleanup(
+            store: store,
+            cleanupCloudKit: { _, _ in },
+            defaults: defaults
+        )
+        XCTAssertTrue(restores(deletedClub.cloudZoneName))
+    }
+
     func test_retryPendingCloudKitCleanupRemovesLegacySingleRecordAfterSuccess() async throws {
         let suiteName = "BookLoomLegacyCleanupTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

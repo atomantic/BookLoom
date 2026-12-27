@@ -183,7 +183,9 @@ struct BookLoomApp: App {
                             }
                         )
                     }
-                    await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
+                    if !memberIdentity.isConfigured {
+                        await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
+                    }
                     // A cold-launch share callback may arrive before onboarding.
                     // Move it into the serial queue now, but leave that queue
                     // unconfigured so it cannot import with an empty name.
@@ -261,6 +263,7 @@ struct BookLoomApp: App {
 
     @MainActor
     private func startSharingServices() async {
+        await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
         // This is the sole point where the acceptance queue becomes active.
         // Pending callbacks remain safely buffered until the member has chosen
         // a non-empty name and startup cleanup has completed.
@@ -316,8 +319,12 @@ struct BookLoomApp: App {
         do {
             // Clubs already in the store are synchronized by `SharedClubSync`.
             let localClubs = (try? sharedModelContainer.mainContext.fetch(FetchDescriptor<BookClub>())) ?? []
+            let skippingZoneKeys = CloudKitSharingService.restorationSkipKeys(
+                for: localClubs,
+                pendingCleanups: BookLoomDataReset.loadPendingCleanups()
+            )
             let acceptedShares = try await CloudKitSharingService.shared.restoreAcceptedShares(
-                skippingZoneKeys: CloudKitSharingService.restorationSkipKeys(for: localClubs)
+                skippingZoneKeys: skippingZoneKeys
             )
             for info in acceptedShares {
                 do {
