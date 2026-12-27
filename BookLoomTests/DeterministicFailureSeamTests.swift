@@ -750,10 +750,20 @@ final class DeterministicFailureSeamTests: XCTestCase {
         let retainedClub = BookClub(name: "Retained Club")
         retainedClub.cloudZoneName = "BookClub-Retained"
         retainedClub.ownerUserRecordName = "cloud-owner"
+        let legacyClub = BookClub(name: "Legacy Share")
+        legacyClub.cloudZoneName = "BookClub-Legacy"
+        legacyClub.shareIsActive = true
+        let blankOwnerClub = BookClub(name: "Blank Owner")
+        blankOwnerClub.cloudZoneName = "BookClub-BlankOwner"
+        blankOwnerClub.ownerUserRecordName = ""
+        let localClub = BookClub(name: "Local Club")
+        localClub.cloudZoneName = "BookClub-Local"
         let memberID = "member"
         let batches = [
             BookLoomDataReset.PendingCleanup(
-                targets: [ClubCleanupTarget(deletedClub, localMemberID: memberID)],
+                targets: [deletedClub, legacyClub, blankOwnerClub, localClub].map {
+                    ClubCleanupTarget($0, localMemberID: memberID)
+                },
                 memberID: memberID,
                 isCommitted: true
             ),
@@ -778,6 +788,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
 
         XCTAssertFalse(restores(deletedClub.cloudZoneName))
         XCTAssertTrue(restores(deletedClub.cloudZoneName, ownerName: "other-owner"))
+        XCTAssertFalse(restores(legacyClub.cloudZoneName))
+        XCTAssertFalse(restores(blankOwnerClub.cloudZoneName))
+        XCTAssertTrue(restores(localClub.cloudZoneName))
         XCTAssertTrue(restores(retainedClub.cloudZoneName))
 
         let store = StubResetStore(clubs: [retainedClub], books: [], failure: nil)
@@ -794,6 +807,8 @@ final class DeterministicFailureSeamTests: XCTestCase {
             defaults: defaults
         )
         XCTAssertTrue(restores(deletedClub.cloudZoneName))
+        XCTAssertTrue(restores(legacyClub.cloudZoneName))
+        XCTAssertTrue(restores(blankOwnerClub.cloudZoneName))
     }
 
     func test_retryPendingCloudKitCleanupRemovesLegacySingleRecordAfterSuccess() async throws {

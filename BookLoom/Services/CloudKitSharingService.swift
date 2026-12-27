@@ -323,6 +323,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     static func shouldRestore(_ zoneID: CKRecordZone.ID, skippingZoneKeys: Set<String>) -> Bool {
         zoneID.zoneName.hasPrefix("BookClub-")
             && !skippingZoneKeys.contains(zoneKey(ownerName: zoneID.ownerName, zoneName: zoneID.zoneName))
+            && !skippingZoneKeys.contains(zoneKey(ownerName: "", zoneName: zoneID.zoneName))
     }
 
     /// Inactive local clubs can be restored unless their zones are awaiting
@@ -337,8 +338,13 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         })
         for cleanup in pendingCleanups where cleanup.isCommitted {
             for target in cleanup.targets {
-                guard let ownerName = target.ownerUserRecordName?.trimmedOrNil else { continue }
-                keys.insert(zoneKey(ownerName: ownerName, zoneName: target.zoneName))
+                if let ownerName = target.ownerUserRecordName?.trimmedOrNil {
+                    keys.insert(zoneKey(ownerName: ownerName, zoneName: target.zoneName))
+                } else if target.shareIsActive || target.ownerUserRecordName != nil {
+                    // A legacy shared target can lack an owner. Defer that zone
+                    // name across owners until its committed cleanup is removed.
+                    keys.insert(zoneKey(ownerName: "", zoneName: target.zoneName))
+                }
             }
         }
         return keys
