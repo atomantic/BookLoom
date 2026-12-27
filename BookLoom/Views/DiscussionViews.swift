@@ -15,9 +15,15 @@ struct DiscussionPromptCard: View {
     @State private var saveErrorMessage: String?
 
     var body: some View {
+        if submission.isAttachedToContext {
+            card
+        }
+    }
+
+    private var card: some View {
         let prompts = submission.activeDiscussionPrompts
 
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 TextField("Add a discussion question", text: $draftPrompt, axis: .vertical)
                     .lineLimit(1...4)
@@ -31,6 +37,7 @@ struct DiscussionPromptCard: View {
 
             if prompts.isEmpty {
                 Button {
+                    guard submission.isAttachedToContext else { return }
                     DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
                     saveDiscussionChanges()
                 } label: {
@@ -51,7 +58,10 @@ struct DiscussionPromptCard: View {
                     }
                 }
 
-                Button(action: onStartDiscussion) {
+                Button {
+                    guard submission.isAttachedToContext else { return }
+                    onStartDiscussion()
+                } label: {
                     Label("Discussion Mode", systemImage: "rectangle.on.rectangle.angled")
                 }
                 .buttonStyle(BookLoomProminentButtonStyle())
@@ -71,7 +81,7 @@ struct DiscussionPromptCard: View {
     }
 
     private func addPrompt() {
-        guard let question = draftPrompt.trimmedOrNil else { return }
+        guard submission.isAttachedToContext, let question = draftPrompt.trimmedOrNil else { return }
         var prompts = submission.discussionPrompts ?? []
         let prompt = DiscussionPrompt(
             question: question,
@@ -102,9 +112,20 @@ struct DiscussionPromptCard: View {
     }
 }
 
+struct DiscussionSession: Identifiable {
+    let id = UUID()
+    let title: String
+    let questions: [String]
+
+    init(submission: BookSubmission) {
+        title = submission.displayTitle
+        questions = submission.activeDiscussionPrompts.map(\.question)
+    }
+}
+
 struct DiscussionModeView: View {
     let submissionTitle: String
-    let prompts: [DiscussionPrompt]
+    let questions: [String]
 
     @Environment(\.dismiss) private var dismiss
     @State private var index: Int = 0
@@ -113,10 +134,10 @@ struct DiscussionModeView: View {
         NavigationStack {
             VStack(spacing: 18) {
                 Spacer(minLength: 12)
-                Text("Question \(min(index + 1, prompts.count)) of \(prompts.count)")
+                Text("Question \(min(index + 1, questions.count)) of \(questions.count)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(prompts[safe: index]?.question ?? "No prompts yet.")
+                Text(questions[safe: index] ?? "No prompts yet.")
                     .font(.title2.bold())
                     .foregroundStyle(BookLoomStyle.ink)
                     .multilineTextAlignment(.center)
@@ -136,11 +157,11 @@ struct DiscussionModeView: View {
                     Spacer()
 
                     Button {
-                        index = min(index + 1, max(prompts.count - 1, 0))
+                        index = min(index + 1, max(questions.count - 1, 0))
                     } label: {
                         Label("Next", systemImage: "chevron.right")
                     }
-                    .disabled(index >= prompts.count - 1)
+                    .disabled(index >= questions.count - 1)
                 }
                 .buttonStyle(BookLoomProminentButtonStyle())
                 .frame(maxWidth: 620)

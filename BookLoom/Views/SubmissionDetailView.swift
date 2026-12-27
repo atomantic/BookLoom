@@ -51,7 +51,7 @@ private struct SubmissionDetailContent: View {
     @State private var detailsDraft = SyncedDraft(SubmissionDetailsDraft())
     @State private var draftNote: String = ""
     @State private var draftPrompt: String = ""
-    @State private var showingDiscussionMode: Bool = false
+    @State private var discussion: DiscussionSession?
     @State private var showingSetCurrentConfirmation: Bool = false
     @State private var showingMarkReadConfirmation: Bool = false
     @State private var showingMoveToProposalsConfirmation: Bool = false
@@ -65,11 +65,7 @@ private struct SubmissionDetailContent: View {
     @State private var isRemoved: Bool = false
 
     var body: some View {
-        // A deleted SwiftData model can't be read, and this view still renders
-        // while it is being dismissed.
-        if isRemoved {
-            Color.clear.bookLoomScreenBackground()
-        } else {
+        ClubModelDetail(submission, isRemoved: isRemoved) {
             detail
         }
     }
@@ -139,7 +135,7 @@ private struct SubmissionDetailContent: View {
                 DiscussionPromptCard(
                     submission: submission,
                     draftPrompt: $draftPrompt,
-                    onStartDiscussion: { showingDiscussionMode = true }
+                    onStartDiscussion: { discussion = DiscussionSession(submission: submission) }
                 )
             } header: {
                 SectionTitle(title: "Discussion", detail: "\(prompts.count)")
@@ -174,24 +170,26 @@ private struct SubmissionDetailContent: View {
             Text(message)
         }
         .keepOnShelfDialog(isPresented: $showingKeepInLibraryConfirmation, onSave: saveToPersonalLibrary)
-        .sheet(isPresented: $showingDiscussionMode) {
-            DiscussionModeView(submissionTitle: submission.displayTitle, prompts: prompts)
+        .sheet(item: $discussion) { session in
+            DiscussionModeView(submissionTitle: session.title, questions: session.questions)
         }
         .sheet(isPresented: $showingMetadataSearch) {
-            BookMetadataSearchView(
-                title: detailsDraft.value.title,
-                author: detailsDraft.value.author,
-                isbn: detailsDraft.value.isbn,
-                onSelect: apply
-            )
+            if submission.isAttachedToContext {
+                BookMetadataSearchView(
+                    title: detailsDraft.value.title,
+                    author: detailsDraft.value.author,
+                    isbn: detailsDraft.value.isbn,
+                    onSelect: apply
+                )
+            }
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCoverZoom) {
-            coverZoomView
+            if submission.isAttachedToContext { coverZoomView }
         }
         #else
         .sheet(isPresented: $showingCoverZoom) {
-            coverZoomView
+            if submission.isAttachedToContext { coverZoomView }
         }
         #endif
         .confirmationDialog(
@@ -298,11 +296,13 @@ private struct SubmissionDetailContent: View {
     }
 
     private func setAsCurrent() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         perform { $0.assignCurrent(submission, in: club) }
     }
 
     private func markComplete() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         var offersShelfCopy = false
         perform { coordinator in
@@ -316,11 +316,13 @@ private struct SubmissionDetailContent: View {
     }
 
     private func moveToProposals() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         perform { $0.moveCurrentToProposals(submission, in: club) }
     }
 
     private func moveToShelf() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         if perform({ $0.moveSubmissionToImports(submission, inbox: goodreadsInbox, in: club) }) {
             dismissRemovedSubmission()
@@ -328,6 +330,7 @@ private struct SubmissionDetailContent: View {
     }
 
     private func deleteSubmission() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         if perform({ $0.delete(submission, in: club) }) {
             dismissRemovedSubmission()
@@ -335,6 +338,7 @@ private struct SubmissionDetailContent: View {
     }
 
     private func saveToPersonalLibrary() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         perform(failureTitle: "Shelf Change Failed") { $0.saveToPersonalLibrary(submission) }
     }
 
@@ -359,6 +363,7 @@ private struct SubmissionDetailContent: View {
     }
 
     private func saveBookDetails() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         // Sync may have changed the model since the last view update.
         var updatedDraft = detailsDraft
@@ -375,6 +380,7 @@ private struct SubmissionDetailContent: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub, !candidate.title.trimmed.isEmpty else { return }
         let previousCoverURL = submission.coverURL
         submission.applyMetadata(candidate)
@@ -386,6 +392,7 @@ private struct SubmissionDetailContent: View {
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         let previousCoverURL = submission.coverURL
         submission.coverURL = newCoverURL
@@ -407,10 +414,11 @@ private struct SubmissionDetailContent: View {
     private func bindingForOwnRating() -> Binding<Int> {
         Binding(
             get: {
-                guard let stars = ownRating()?.stars, Rating.validStars.contains(stars) else { return 0 }
+                guard submission.isAttachedToContext, let stars = ownRating()?.stars, Rating.validStars.contains(stars) else { return 0 }
                 return stars
             },
             set: { newValue in
+                guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
                 let coordinator = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
                 guard coordinator.setRating(newValue, for: submission) else { return }
                 saveSubmissionChanges()
@@ -423,6 +431,7 @@ private struct SubmissionDetailContent: View {
     }
 
     private func saveNote() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let trimmed = draftNote.trimmedOrNil else { return }
         let note = BookNote(memberID: memberIdentity.memberID, memberName: memberIdentity.name, text: trimmed)
         note.submission = submission

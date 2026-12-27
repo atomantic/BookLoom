@@ -20,7 +20,7 @@ private struct DiscussionsTabContent: View {
     @Query(sort: \BookSubmission.submittedAt) private var submissions: [BookSubmission]
 
     @State private var draftPrompt: String = ""
-    @State private var presentedDiscussion: BookSubmission?
+    @State private var presentedDiscussion: DiscussionSession?
 
     var body: some View {
         let sections = club.sections
@@ -36,7 +36,7 @@ private struct DiscussionsTabContent: View {
                     DiscussionPromptCard(
                         submission: current,
                         draftPrompt: $draftPrompt,
-                        onStartDiscussion: { presentedDiscussion = current }
+                        onStartDiscussion: { presentedDiscussion = DiscussionSession(submission: current) }
                     )
                     .bookLoomListRow()
                 } header: {
@@ -87,11 +87,8 @@ private struct DiscussionsTabContent: View {
         .navigationDestination(for: BookSubmission.self) { submission in
             SubmissionDetailView(submission: submission)
         }
-        .sheet(item: $presentedDiscussion) { submission in
-            DiscussionModeView(
-                submissionTitle: submission.displayTitle,
-                prompts: submission.activeDiscussionPrompts
-            )
+        .sheet(item: $presentedDiscussion) { session in
+            DiscussionModeView(submissionTitle: session.title, questions: session.questions)
         }
     }
 }
