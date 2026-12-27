@@ -573,7 +573,7 @@ enum SharedClubSync {
                     for: club.meetings ?? [], discardingAmbiguousLegacy: true
                 )
                 if deleteOrphanedClub(club, in: context, save: saveOrphanDeletion) {
-                    clearPerZoneOverrideStores(forZone: zoneName)
+                    ZoneOverrideStores.clearAll(forZone: zoneName)
                     PendingPublishStore.remove(zoneName)
                     MeetingReminderScheduler.removeClubReminders(zoneName: zoneName, matching: reminderMarkers)
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
@@ -878,16 +878,8 @@ enum SharedClubSync {
     static func clearLocalZoneSyncState(zoneName: String) {
         queuedPublishes.removeValue(forKey: zoneName)
         SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
-        clearPerZoneOverrideStores(forZone: zoneName)
+        ZoneOverrideStores.clearAll(forZone: zoneName)
         PendingPublishStore.remove(zoneName)
-    }
-
-    private static func clearPerZoneOverrideStores(forZone zoneName: String) {
-        StatusOverrideStore.clear(forZone: zoneName)
-        SubmissionDetailsOverrideStore.clear(forZone: zoneName)
-        SubmissionDeletionStore.clear(forZone: zoneName)
-        PollOverrideStore.clear(forZone: zoneName)
-        MeetingOverrideStore.clear(forZone: zoneName)
     }
 
     static func pendingStoppedZones(defaults: UserDefaults = .standard) -> Set<String> {
@@ -917,7 +909,7 @@ enum SharedClubSync {
         zoneName: String,
         context: ModelContext,
         defaults: UserDefaults = .standard,
-        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone,
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) },
         create: @MainActor () async throws -> T
     ) async throws -> T {
         try await deleteStoppedZoneIfNeeded(
@@ -942,8 +934,8 @@ enum SharedClubSync {
         zoneName: String,
         context: ModelContext,
         defaults: UserDefaults = .standard,
-        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = CloudKitSharingService.shared.stoppedZoneHasRemoteShare,
-        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = { try await CloudKitSharingService.shared.stoppedZoneHasRemoteShare(zoneName: $0) },
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) }
     ) async throws {
         if let deletion = stoppedZoneDeletions[zoneName] {
             return try await deletion.value
@@ -989,8 +981,8 @@ enum SharedClubSync {
     static func retryPendingStoppedZones(
         context: ModelContext,
         defaults: UserDefaults = .standard,
-        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = CloudKitSharingService.shared.stoppedZoneHasRemoteShare,
-        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = { try await CloudKitSharingService.shared.stoppedZoneHasRemoteShare(zoneName: $0) },
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) }
     ) async throws {
         var firstFailure: Error?
         for zoneName in pendingStoppedZones(defaults: defaults).sorted() {
@@ -1088,9 +1080,11 @@ enum ClubAdminService {
         activeClubStore: ActiveClubStore,
         sideEffects: ClubAdminSideEffects = .production
     ) async throws {
+        guard club.isAttachedToContext else { return }
         let zoneName = club.cloudZoneName
         let isActive = zoneName == activeClubStore.activeClubZoneName
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
+        guard club.isAttachedToContext else { return }
         let coverURLs = club.submissions?.map(\.coverURL) ?? []
         let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(
             for: club.meetings ?? [], discardingAmbiguousLegacy: true
@@ -1114,6 +1108,7 @@ enum ClubAdminService {
         localMemberName: String,
         sideEffects: ClubAdminSideEffects = .production
     ) async throws {
+        guard club.isAttachedToContext else { return }
         let relatedMemberIDs = club.relatedMemberIDs(to: memberID)
         guard club.isOwner,
               !memberID.isEmpty,
@@ -1121,6 +1116,7 @@ enum ClubAdminService {
         if club.shareIsActive {
             try await sideEffects.revokeMember(club, relatedMemberIDs)
         }
+        guard club.isAttachedToContext else { return }
         club.removeMembers(memberIDs: relatedMemberIDs)
         club.advanceClubMetaUpdatedAt()
         try SharedClubSync.saveAndPublish(

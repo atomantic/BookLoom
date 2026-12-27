@@ -85,6 +85,16 @@ struct ScheduleMeetingView: View {
     }
 
     var body: some View {
+        ClubModelDetail(club) {
+            if let meeting {
+                ClubModelDetail(meeting) { editor }
+            } else {
+                editor
+            }
+        }
+    }
+
+    private var editor: some View {
         NavigationStack {
             Form {
                 Section("Meeting") {
@@ -115,7 +125,7 @@ struct ScheduleMeetingView: View {
                         .lineLimit(3...8)
                 }
 
-                if let currentSubmission {
+                if let currentSubmission, currentSubmission.isAttachedToContext {
                     Section("Book") {
                         LabeledContent("Current read", value: currentSubmission.displayTitle)
                         if meeting == nil {
@@ -161,10 +171,11 @@ struct ScheduleMeetingView: View {
     }
 
     private func loadDraftIfNeeded() {
-        guard !didLoadDraft else { return }
+        guard !didLoadDraft, club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         didLoadDraft = true
 
         if let meeting {
+            guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
             title = meeting.title
             scheduledAt = meeting.scheduledAt
             hostName = meeting.hostName
@@ -178,7 +189,7 @@ struct ScheduleMeetingView: View {
         if hostName.isEmpty {
             hostName = memberIdentity.name
         }
-        if title.isEmpty, let currentSubmission {
+        if title.isEmpty, let currentSubmission, currentSubmission.isAttachedToContext {
             title = "\(currentSubmission.displayTitle) Discussion"
         }
     }
@@ -205,6 +216,7 @@ struct ScheduleMeetingView: View {
     }
 
     private func createMeeting() {
+        guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         let meeting = ClubMeeting(
             title: title.trimmed,
             scheduledAt: scheduledAt,
@@ -217,13 +229,13 @@ struct ScheduleMeetingView: View {
         )
         context.insert(meeting)
         club.addMeeting(meeting)
-        meeting.bookSubmission = currentSubmission
         meeting.upsertRSVP(
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
             status: .attending
         )
-        if let currentSubmission {
+        if let currentSubmission, currentSubmission.isAttachedToContext {
+            meeting.bookSubmission = currentSubmission
             DiscussionPromptLibrary.ensureStarterPrompts(for: currentSubmission, context: context)
         }
         do {
@@ -244,6 +256,8 @@ struct ScheduleMeetingView: View {
     }
 
     private func update(_ meeting: ClubMeeting) {
+        guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction),
+              club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         meeting.title = title.trimmed
         meeting.scheduledAt = scheduledAt
         meeting.hostName = hostName.trimmedOrNil ?? memberIdentity.name
@@ -275,6 +289,7 @@ struct ScheduleMeetingView: View {
 }
 
 struct MeetingDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
     @Environment(MemberIdentity.self) private var memberIdentity
@@ -286,6 +301,12 @@ struct MeetingDetailView: View {
     @State private var saveErrorMessage: String?
 
     var body: some View {
+        ClubModelDetail(meeting) {
+            detail
+        }
+    }
+
+    private var detail: some View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
@@ -311,7 +332,7 @@ struct MeetingDetailView: View {
                         Text("Opens \(url.host ?? "")")
                             .font(.caption)
                     }
-                    if let book = meeting.bookSubmission {
+                    if let book = meeting.bookSubmission, book.isAttachedToContext {
                         Label(book.displayTitle, systemImage: "book.closed.fill")
                     }
                 }
@@ -405,16 +426,13 @@ struct MeetingDetailView: View {
                 }
                 .disabled(meeting.bookClub == nil)
 
-                Button {
-                    meeting.completedAt = meeting.isCompleted ? nil : .now
-                    saveCompletionToggle()
-                } label: {
+                Button(action: saveCompletionToggle) {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")
                 }
             }
         }
         .sheet(isPresented: $showingEditMeeting) {
-            if let club = meeting.bookClub {
+            if meeting.isAttachedToContext, let club = meeting.bookClub {
                 ScheduleMeetingView(club: club, currentSubmission: meeting.bookSubmission, meeting: meeting)
             }
         }
@@ -440,6 +458,7 @@ struct MeetingDetailView: View {
     }
 
     private func saveRSVP() {
+        guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         let saved = meeting.upsertRSVP(
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
@@ -453,6 +472,8 @@ struct MeetingDetailView: View {
     }
 
     private func saveCompletionToggle() {
+        guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
+        meeting.completedAt = meeting.isCompleted ? nil : .now
         guard let club = meeting.bookClub else {
             saveMeetingChanges()
             return

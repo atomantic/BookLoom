@@ -147,6 +147,7 @@ struct PollBallot: Equatable {
 }
 
 struct SelectionPollDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
 
@@ -181,12 +182,18 @@ struct SelectionPollDetailView: View {
     }
 
     var body: some View {
+        ClubModelDetail(poll) {
+            detail
+        }
+    }
+
+    private var detail: some View {
         let candidateIDs = poll.candidateIDs
-        let candidatesByID = Self.indexCandidates(candidates)
+        let candidatesByID = Self.indexCandidates(candidates.filter(\.isAttachedToContext))
         let orderedCandidates = candidateIDs.compactMap { candidatesByID[$0] }
         let tally = SelectionPollScorer.tally(votes: poll.votes ?? [], candidateIDs: candidateIDs)
 
-        List {
+        return List {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(poll.displayTitle)
@@ -330,6 +337,7 @@ struct SelectionPollDetailView: View {
     }
 
     private func saveVote() {
+        guard poll.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         poll.replaceVote(
             memberID: memberIdentity.memberID,
             memberName: memberIdentity.name,
@@ -341,8 +349,9 @@ struct SelectionPollDetailView: View {
     }
 
     private func promoteWinner(_ tally: SelectionPollTally) {
+        guard poll.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let winnerID = tally.leader?.id,
-              let winner = candidates.first(where: { $0.selectionID == winnerID }),
+              let winner = candidates.first(where: { $0.isAttachedToContext && $0.selectionID == winnerID }),
               let club = poll.bookClub else {
             return
         }

@@ -6,6 +6,7 @@ import CloudKit
 struct RootView: View {
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(ShareAcceptanceQueue<CKShare.Metadata>.self) private var shareAcceptance
+    @Environment(DataResetNotice.self) private var dataResetNotice
     @AppStorage(WelcomeReplay.storageKey) private var replayWelcome = false
 
     var body: some View {
@@ -51,6 +52,14 @@ struct RootView: View {
             }
         } message: {
             Text(shareAcceptance.alertMessage)
+        }
+        .alert(dataResetNotice.title, isPresented: Binding(
+            get: { dataResetNotice.isPresented },
+            set: { if !$0 { dataResetNotice.dismiss() } }
+        )) {
+            Button("OK", role: .cancel) { dataResetNotice.dismiss() }
+        } message: {
+            Text(dataResetNotice.message ?? "")
         }
     }
 }

@@ -244,8 +244,8 @@ struct InviteView: View {
                     try await SharedClubSync.deleteStoppedZoneIfNeeded(
                         zoneName: zoneName,
                         context: context,
-                        hasRemoteShare: sharingService.stoppedZoneHasRemoteShare,
-                        deleteZone: sharingService.deleteStoppedSharedZone
+                        hasRemoteShare: { try await sharingService.stoppedZoneHasRemoteShare(zoneName: $0) },
+                        deleteZone: { try await sharingService.deleteStoppedSharedZone(zoneName: $0) }
                     )
                 } catch {
                     controllerErrorMessage = "Sharing stopped. BookLoom will retry removing the club’s shared iCloud data the next time it opens."

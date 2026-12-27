@@ -58,6 +58,8 @@ struct ClubScopedScaffold<Content: View>: View {
         .navigationDestination(for: ClubManagementRoute.self) { route in
             if let club = visible.first(where: { $0.cloudZoneName == route.clubZoneName }) {
                 ClubManagementView(club: club)
+            } else {
+                RemovedClubModelScreen()
             }
         }
         #if os(macOS)

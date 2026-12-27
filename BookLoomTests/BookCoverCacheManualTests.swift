@@ -165,6 +165,33 @@ final class BookCoverCacheManualTests: XCTestCase {
         await assertAbortsEarly(.unfinished(Data(repeating: 0, count: 700 * 1024 + 1), contentLength: nil))
     }
 
+    func test_data_cancelsUnfinishedStreamWhenCallerIsCancelled() async {
+        let url = URL(string: "https://m.media-amazon.com/unfinished.jpg")!
+        let started = expectation(description: "Stream delivered its first chunk")
+        let stopped = expectation(description: "URLSession cancelled the stream")
+        let completed = expectation(description: "The caller resumed")
+        CoverStubProtocol.reset([
+            url.absoluteString: .unfinished(
+                Data(repeating: 1, count: 1024),
+                contentLength: nil,
+                started: started,
+                stopped: stopped
+            )
+        ])
+
+        let task = Task { [cache = cache!] in
+            let result = await cache.data(for: url, urlSession: .coverStub)
+            XCTAssertNil(result)
+            completed.fulfill()
+        }
+        await fulfillment(of: [started], timeout: 5)
+        task.cancel()
+        await fulfillment(of: [stopped, completed], timeout: 5)
+
+        let cached = await cache.cachedData(for: url)
+        XCTAssertNil(cached)
+    }
+
     private func assertAbortsEarly(_ stub: CoverStubProtocol.Stub, line: UInt = #line) async {
         let url = URL(string: "https://m.media-amazon.com/huge.jpg")!
         CoverStubProtocol.reset([url.absoluteString: stub])
@@ -544,7 +571,12 @@ private final class CoverStubProtocol: URLProtocol, @unchecked Sendable {
         case body(Data)
         case held(Data, DispatchGroup, XCTestExpectation)
         case redirect(String)
-        case unfinished(Data, contentLength: Int?)
+        case unfinished(
+            Data,
+            contentLength: Int?,
+            started: XCTestExpectation? = nil,
+            stopped: XCTestExpectation? = nil
+        )
     }
 
     private struct State {
@@ -577,7 +609,7 @@ private final class CoverStubProtocol: URLProtocol, @unchecked Sendable {
         switch stub {
         case .body(let data):
             respond(url: url, status: 200, headers: [:])
-            client?.urlProtocol(self, didLoad: data)
+            sendBody(data)
             client?.urlProtocolDidFinishLoading(self)
         case .held(let data, let gate, let started):
             started.fulfill()
@@ -591,9 +623,17 @@ private final class CoverStubProtocol: URLProtocol, @unchecked Sendable {
                 url: url, statusCode: 302, httpVersion: nil, headerFields: ["Location": target]
             )!
             client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: target)!), redirectResponse: response)
-        case .unfinished(let data, let contentLength):
+        case .unfinished(let data, let contentLength, let started, _):
             respond(url: url, status: 200, headers: contentLength.map { ["Content-Length": "\($0)"] } ?? [:])
-            client?.urlProtocol(self, didLoad: data)
+            sendBody(data)
+            started?.fulfill()
+        }
+    }
+
+    private func sendBody(_ data: Data) {
+        let chunkSize = 32 * 1024
+        for offset in stride(from: data.startIndex, to: data.endIndex, by: chunkSize) {
+            client?.urlProtocol(self, didLoad: data[offset..<min(offset + chunkSize, data.endIndex)])
         }
     }
 
@@ -607,7 +647,11 @@ private final class CoverStubProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        guard let url = request.url,
+              case .unfinished(_, _, _, let stopped) = Self.state.withLockUnchecked({ $0.stubs[url.absoluteString] }) else { return }
+        stopped?.fulfill()
+    }
 }
 
 private extension URLSession {

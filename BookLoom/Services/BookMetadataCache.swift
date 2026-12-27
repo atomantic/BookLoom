@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+import os
 
 private func sha256Hex(_ value: String) -> String {
     SHA256.hash(data: Data(value.utf8))
@@ -227,8 +228,50 @@ actor BookMetadataCache {
     }
 }
 
-/// Cancels any cover redirect that leaves the allowed HTTPS hosts.
-private final class CoverRedirectGuard: NSObject, URLSessionTaskDelegate {
+/// Streams and validates one cover response on the caller's session.
+private final class CoverDownload: NSObject, URLSessionDataDelegate {
+    private struct State {
+        var task: URLSessionDataTask?
+        var continuation: CheckedContinuation<Data?, Never>?
+        var data: Data?
+        var isCancelled = false
+    }
+
+    private let limit: Int
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func download(_ url: URL, urlSession: URLSession) async -> Data? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let task = urlSession.dataTask(with: url)
+                task.delegate = self
+                let shouldStart = state.withLock { state in
+                    guard !state.isCancelled else { return false }
+                    state.task = task
+                    state.continuation = continuation
+                    return true
+                }
+                if shouldStart {
+                    task.resume()
+                } else {
+                    task.cancel()
+                    continuation.resume(returning: nil)
+                }
+            }
+        } onCancel: {
+            let task = self.state.withLock { state in
+                state.isCancelled = true
+                state.data = nil
+                return state.task
+            }
+            task?.cancel()
+        }
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -242,6 +285,61 @@ private final class CoverRedirectGuard: NSObject, URLSessionTaskDelegate {
             return
         }
         completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let finalURL = http.url,
+              BookCoverCache.isAllowedCoverRedirectURL(finalURL),
+              http.expectedContentLength <= limit else {
+            state.withLock { $0.data = nil }
+            completionHandler(.cancel)
+            return
+        }
+
+        let accepted = state.withLock { state in
+            guard !state.isCancelled else { return false }
+            if state.data == nil {
+                state.data = Data()
+                if http.expectedContentLength > 0 {
+                    state.data?.reserveCapacity(Int(http.expectedContentLength))
+                }
+            }
+            return true
+        }
+        completionHandler(accepted ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let shouldCancel = state.withLock { state in
+            guard let byteCount = state.data?.count, data.count <= limit - byteCount else {
+                state.data = nil
+                return true
+            }
+            state.data?.append(data)
+            return false
+        }
+        if shouldCancel { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // The callback also runs after cancellation. Take the continuation and
+        // release the task together so completion is delivered at most once.
+        let (continuation, data) = state.withLock { state in
+            let result = error == nil ? state.data : nil
+            let continuation = state.continuation
+            state.continuation = nil
+            state.task = nil
+            state.data = nil
+            return (continuation, result)
+        }
+        continuation?.resume(returning: data)
     }
 }
 
@@ -259,7 +357,11 @@ actor BookCoverCache {
     private let rootURL: URL
     private let manualRootURL: URL
     private let imageDecoder = RemoteCoverImageDecoder()
-    private var inFlightDownloads: [URL: Task<Data?, Never>] = [:]
+    private struct Download {
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<Data?, Never>]
+    }
+    private var inFlightDownloads: [URL: Download] = [:]
     /// Cover-image cap. Held below CloudKit's hard 1 MB (1024 * 1024)
     /// per-record limit with extra headroom for the snapshot fields a cover
     /// rides alongside, so a cached cover never blows the shared-snapshot record.
@@ -310,53 +412,42 @@ actor BookCoverCache {
         // the network: if their bytes aren't on disk (e.g. the user uploaded on
         // another device), render the placeholder.
         guard Self.isAllowedRemoteCoverURL(url) else { return nil }
-        if let download = inFlightDownloads[url] { return await download.value }
-
-        // This task owns the download and disk write. Canceling one view
-        // awaiting its result must not interrupt other consumers.
-        let download = Task<Data?, Never> {
-            let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession)
-            // Data Reset cancels old tasks and clears the map. A task completing
-            // afterward must leave disk and any newer entry for this URL alone.
-            guard !Task.isCancelled else { return nil }
-            inFlightDownloads[url] = nil
-            guard let data else { return nil }
-            try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-            try? data.write(to: Self.cacheFileURL(for: url, in: rootURL), options: [.atomic])
-            return data
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { return continuation.resume(returning: nil) }
+                if inFlightDownloads[url] != nil {
+                    inFlightDownloads[url]?.waiters[id] = continuation
+                    return
+                }
+                let task = Task {
+                    let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession)
+                    // A cancelled task must never remove a replacement for the same URL.
+                    guard !Task.isCancelled,
+                          let download = inFlightDownloads.removeValue(forKey: url) else { return }
+                    if let data {
+                        try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
+                        try? data.write(to: Self.cacheFileURL(for: url, in: rootURL), options: [.atomic])
+                    }
+                    for waiter in download.waiters.values { waiter.resume(returning: data) }
+                }
+                inFlightDownloads[url] = Download(task: task, waiters: [id: continuation])
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id, for: url) }
         }
-        inFlightDownloads[url] = download
-        return await download.value
     }
 
-    /// Stream the body so an oversized response is abandoned at `limit` rather
-    /// than buffered whole. Nonisolated to keep the per-byte loop off the actor.
+    private func cancelWaiter(_ id: UUID, for url: URL) {
+        guard let waiter = inFlightDownloads[url]?.waiters.removeValue(forKey: id) else { return }
+        if inFlightDownloads[url]?.waiters.isEmpty == true {
+            inFlightDownloads.removeValue(forKey: url)?.task.cancel()
+        }
+        waiter.resume(returning: nil)
+    }
+
     private nonisolated static func download(_ url: URL, limit: Int, urlSession: URLSession) async -> Data? {
-        guard let (bytes, response) = try? await urlSession.bytes(from: url, delegate: CoverRedirectGuard()) else {
-            return nil
-        }
-        // Stops the transfer on every early return; a no-op once it completed.
-        defer { bytes.task.cancel() }
-
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let finalURL = http.url,
-              isAllowedCoverRedirectURL(finalURL),
-              http.expectedContentLength <= limit else {
-            return nil
-        }
-
-        var data = Data()
-        data.reserveCapacity(max(Int(http.expectedContentLength), 0))
-        do {
-            for try await byte in bytes {
-                guard data.count < limit else { return nil }
-                data.append(byte)
-            }
-        } catch {
-            return nil
-        }
-        return data
+        await CoverDownload(limit: limit).download(url, urlSession: urlSession)
     }
 
     /// Hosts a `coverURL` may name: the CDNs behind Open Library, Google Books
@@ -440,7 +531,10 @@ actor BookCoverCache {
     }
 
     func purgeAll() throws {
-        for download in inFlightDownloads.values { download.cancel() }
+        for download in inFlightDownloads.values {
+            download.task.cancel()
+            for waiter in download.waiters.values { waiter.resume(returning: nil) }
+        }
         inFlightDownloads.removeAll()
         imageDecoder.removeAll()
         var firstError: Error?

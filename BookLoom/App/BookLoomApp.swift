@@ -104,6 +104,7 @@ struct BookLoomApp: App {
     @State private var memberIdentity: MemberIdentity
     @State private var activeClubStore: ActiveClubStore
     @State private var goodreadsInbox: GoodreadsImportInbox
+    @State private var dataResetNotice = DataResetNotice()
     private let shareAcceptance: ShareAcceptanceQueue<CKShare.Metadata>
     @State private var sharingStartupGate = SharingStartupGate()
     private let sharingStartupState: SharingStartupState
@@ -235,6 +236,7 @@ struct BookLoomApp: App {
                 .environment(activeClubStore)
                 .environment(goodreadsInbox)
                 .environment(shareAcceptance)
+                .environment(dataResetNotice)
                 .environment(sharingStartupState)
                 .onAppear { goodreadsInbox.modelContext = sharedModelContainer.mainContext }
                 .preferredColorScheme(AppAppearance.resolved(from: appAppearanceRaw).preferredColorScheme)
@@ -324,6 +326,7 @@ struct BookLoomApp: App {
                     .environment(memberIdentity)
                     .environment(activeClubStore)
                     .environment(goodreadsInbox)
+                    .environment(dataResetNotice)
                     .preferredColorScheme(AppAppearance.resolved(from: appAppearanceRaw).preferredColorScheme)
                     .modelContainer(sharedModelContainer)
             }

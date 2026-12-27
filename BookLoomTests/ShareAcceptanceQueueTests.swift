@@ -705,9 +705,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
     }
 
     private func clearPendingChanges(forZone zone: String) {
-        StatusOverrideStore.clear(forZone: zone)
-        SubmissionDetailsOverrideStore.clear(forZone: zone)
-        SubmissionDeletionStore.clear(forZone: zone)
+        ZoneOverrideStores.clearAll(forZone: zone)
     }
 
     func testNativeSharingStateTracksSaveAndStopCallbacks() throws {
@@ -728,12 +726,9 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         activeClubStore.setActiveClub(club)
         let route = ClubManagementRoute(clubZoneName: zone)
 
-        let overrideKeys = [
-            StatusOverrideStore.prefix, SubmissionDetailsOverrideStore.prefix, SubmissionDeletionStore.prefix,
-            PollOverrideStore.prefix, MeetingOverrideStore.prefix
-        ].map { $0 + zone }
+        let overrideKeys = ZoneOverrideStores.allPrefixes.map { $0 + zone }
         let defaults = UserDefaults.standard
-        defer { overrideKeys.forEach { defaults.removeObject(forKey: $0) } }
+        defer { ZoneOverrideStores.clearAll(forZone: zone) }
         overrideKeys.forEach { defaults.set(Data("entry".utf8), forKey: $0) }
         PendingPublishStore.insert(zone)
         defer { PendingPublishStore.remove(zone) }

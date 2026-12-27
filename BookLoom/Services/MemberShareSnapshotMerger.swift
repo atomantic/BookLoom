@@ -692,15 +692,8 @@ extension MemberShareSnapshotStore {
         var effectivePollOverridesByID = validRemotePollOverridesByID
         for entry in club.pollOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
             guard let poll = pollsByID[entry.pollID] else { continue }
-            let override = MemberShareSnapshot.PollOverride(
-                pollID: entry.pollID,
-                statusRaw: entry.statusRaw,
-                winnerSubmissionID: entry.winnerSubmissionID,
-                updatedAt: entry.updatedAt,
-                actorMemberID: entry.actorMemberID
-            )
-            if override.updatedAt <= maxOverrideRevisionDate && isValidPollOverride(override, for: poll) {
-                effectivePollOverridesByID[entry.pollID, default: []].append(override)
+            if entry.updatedAt <= maxOverrideRevisionDate && isValidPollOverride(entry, for: poll) {
+                effectivePollOverridesByID[entry.pollID, default: []].append(entry)
             }
         }
         for (pollID, poll) in pollsByID {
@@ -806,23 +799,7 @@ extension MemberShareSnapshotStore {
         var reminderChanges: [MeetingReminderChange] = []
         var effectiveMeetingOverridesByID = remoteOverridesByID
         for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
-            effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
-                MemberShareSnapshot.MeetingOverride(
-                    meetingID: entry.meetingID,
-                    title: entry.title,
-                    scheduledAt: entry.scheduledAt,
-                    hostName: entry.hostName,
-                    location: entry.location,
-                    meetingURL: entry.meetingURL,
-                    reminderOffsetsRaw: entry.reminderOffsetsRaw,
-                    agenda: entry.agenda,
-                    completedAt: entry.completedAt,
-                    updatedAt: entry.updatedAt,
-                    actorMemberID: entry.actorMemberID,
-                    detailsUpdatedAt: entry.detailsUpdatedAt,
-                    completionUpdatedAt: entry.completionUpdatedAt
-                )
-            )
+            effectiveMeetingOverridesByID[entry.meetingID, default: []].append(entry)
         }
         for (meetingID, payload) in canonicalMeetings {
             let payloadHasFutureDetails = (payload.detailsUpdatedAt ?? .distantPast) > maxOverrideRevisionDate
