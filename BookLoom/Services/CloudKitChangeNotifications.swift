@@ -68,11 +68,24 @@ enum CloudKitChangeNotifications {
         subscription.notificationInfo = notificationInfo
 
         do {
-            _ = try await database.modifySubscriptions(saving: [subscription], deleting: [])
+            let result = try await database.modifySubscriptions(saving: [subscription], deleting: [])
+            try validateSubscriptionSaveResults(result.saveResults, for: subscriptionID)
             UserDefaults.standard.set(true, forKey: defaultsKey)
             logger.info("Saved \(databaseName, privacy: .public) CloudKit member snapshot subscription")
         } catch {
             logger.error("Failed to save \(databaseName, privacy: .public) CloudKit member snapshot subscription: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
+        }
+    }
+
+    static func validateSubscriptionSaveResults(
+        _ saveResults: [CKSubscription.ID: Result<CKSubscription, Error>],
+        for subscriptionID: CKSubscription.ID
+    ) throws {
+        try saveResults[subscriptionID]?.get()
+        for result in saveResults.values {
+            if case .failure(let error) = result {
+                throw error
+            }
         }
     }
 
