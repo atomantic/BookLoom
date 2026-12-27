@@ -421,22 +421,10 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         "\(ownerName)|\(zoneName)"
     }
 
-    /// Publish (or update) the local member's snapshot record for `club`.
+    /// Publish (or update) the local member's snapshot record for `target`.
     /// `localMemberID` is the unique-per-device identity captured at app
     /// launch (`MemberIdentity.memberID`) — each participant writes a single
     /// record named after this ID.
-    func publishMemberSnapshot(
-        _ snapshot: MemberShareSnapshot,
-        for club: BookClub,
-        localMemberID: String
-    ) async throws {
-        try await publishMemberSnapshot(
-            snapshot,
-            target: MemberSnapshotSyncTarget(club),
-            localMemberID: localMemberID
-        )
-    }
-
     func publishMemberSnapshot(
         _ snapshot: MemberShareSnapshot,
         target: MemberSnapshotSyncTarget,
@@ -524,10 +512,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         return saved
     }
 
-    func fetchAcceptedParticipantCount(for club: BookClub) async throws -> Int {
-        try await fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget(club))
-    }
-
     func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
@@ -547,18 +531,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     }
 
     // MARK: - Deletion
-
-    /// Owner-side cleanup: delete the entire shared zone from `privateDB`.
-    /// CloudKit cascades the delete to the share, the root record, and every
-    /// `MemberShareSnapshot` record participants wrote into the zone, so all
-    /// other devices see a `zoneNotFound` on their next refresh.
-    func deleteSharedZone(for club: BookClub) async throws {
-        guard Features.cloudKitSharing else { return }
-        guard club.isOwner else {
-            throw SharingError.notOwner
-        }
-        try await deleteSharedZone(zoneName: club.cloudZoneName)
-    }
 
     func stoppedZoneHasRemoteShare(zoneName: String) async throws -> Bool {
         guard Features.cloudKitSharing else { throw SharingError.featureDisabled }
@@ -642,6 +614,10 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         try await deleteSharedZone(zoneName: zoneName)
     }
 
+    /// Owner-side cleanup: delete the entire shared zone from `privateDB`.
+    /// CloudKit cascades the delete to the share, the root record, and every
+    /// `MemberShareSnapshot` record participants wrote into the zone, so all
+    /// other devices see a `zoneNotFound` on their next refresh.
     func deleteSharedZone(zoneName: String) async throws {
         guard Features.cloudKitSharing else { return }
         let zoneID = CKRecordZone.ID(zoneName: zoneName)
@@ -860,18 +836,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// `sharedCloudDatabase`. The latter is how CloudKit models a participant
     /// leaving a share — it removes them from the share's participant list
     /// without affecting the owner's data.
-    func leaveShare(for club: BookClub, localMemberID: String) async throws {
-        guard Features.cloudKitSharing else { return }
-        guard !club.isOwner else {
-            throw SharingError.cannotLeaveOwnShare
-        }
-        try await leaveShare(
-            zoneName: club.cloudZoneName,
-            ownerUserRecordName: club.ownerUserRecordName,
-            memberIDs: club.relatedMemberIDs(to: localMemberID)
-        )
-    }
-
     func leaveShare(zoneName: String, ownerUserRecordName: String?, memberIDs: Set<String>) async throws {
         guard Features.cloudKitSharing else { return }
         guard let ownerName = ownerUserRecordName?.trimmedOrNil else {
@@ -1179,16 +1143,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         throw SharingError.missingShare
     }
 
-    private func database(for club: BookClub) throws -> CKDatabase {
-        if club.isOwner {
-            return privateDB
-        }
-        guard club.ownerUserRecordName?.trimmedOrNil != nil else {
-            throw SharingError.missingOwnerUserRecordName
-        }
-        return sharedDB
-    }
-
     private func database(for target: MemberSnapshotSyncTarget) throws -> CKDatabase {
         if target.isOwner { return privateDB }
         guard target.ownerUserRecordName?.trimmedOrNil != nil else {
@@ -1313,7 +1267,6 @@ enum SharingError: LocalizedError {
     case missingLocalMemberID
     case snapshotTooLarge
     case notOwner
-    case cannotLeaveOwnShare
     case missingShare
     case stoppedZoneCleanupPending
     case shareAccessRemoved
@@ -1334,8 +1287,6 @@ enum SharingError: LocalizedError {
             return "The shared club is too large to publish right now."
         case .notOwner:
             return "Only the club owner can delete the shared CloudKit zone."
-        case .cannotLeaveOwnShare:
-            return "You own this club — delete it instead of leaving."
         case .missingShare:
             return "The shared club's CloudKit share record is unavailable."
         case .stoppedZoneCleanupPending:
