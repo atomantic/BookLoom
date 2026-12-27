@@ -266,23 +266,34 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
     }
 
     func test_refreshResult_preservesPerZoneOverridesWhenOrphanDeletionSaveFails() async throws {
-        let (context, club) = try makeStoredSharedClub()
-        club.ownerUserRecordName = "cloud-owner"
-        let zoneName = club.cloudZoneName
-        seedPerZoneOverrides(zoneName: zoneName)
-        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+        for hasPendingEdit in [false, true] {
+            let (context, club) = try makeStoredSharedClub()
+            club.ownerUserRecordName = "cloud-owner"
+            try context.save()
+            let clubID = club.persistentModelID
+            let zoneName = club.cloudZoneName
+            let otherClub = BookClub(name: "Other Club")
+            if hasPendingEdit { context.insert(otherClub) }
+            seedPerZoneOverrides(zoneName: zoneName)
+            defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
 
-        let result = await SharedClubSync.refreshResult(
-            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
-            service: MissingZoneSnapshotService(), isEnabled: true,
-            saveOrphanDeletion: { _ in throw CocoaError(.fileWriteOutOfSpace) }
-        )
+            let result = await SharedClubSync.refreshResult(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: MissingZoneSnapshotService(), isEnabled: true,
+                saveOrphanDeletion: { _ in throw CocoaError(.fileWriteOutOfSpace) }
+            )
 
-        guard case .failed(false) = result else {
-            XCTFail("Expected a failed orphan deletion")
-            return
+            guard case .failed(false) = result else {
+                XCTFail("Expected a failed orphan deletion")
+                return
+            }
+            XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+            XCTAssertEqual(context.hasChanges, hasPendingEdit)
+            try context.save()
+            let surviving = try context.fetch(FetchDescriptor<BookClub>())
+            XCTAssertTrue(surviving.contains { $0.persistentModelID == clubID })
+            if hasPendingEdit { XCTAssertTrue(surviving.contains { $0 === otherClub }) }
         }
-        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
     }
 
     func test_cleanupBeforeDelete_clearsPendingPublishMarker() async throws {

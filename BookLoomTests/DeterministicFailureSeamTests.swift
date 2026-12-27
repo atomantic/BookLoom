@@ -685,7 +685,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         var secondRequested = false
         var secondCompleted = false
         let windowStartup = Task { @MainActor in
-            await state.prepare(for: "member") {
+            await state.prepare(for: "member", isCurrent: { true }) {
                 started = true
                 await gate.wait()
                 state.isReady = true
@@ -694,7 +694,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         try await waitUntil { started }
         let pushStartup = Task { @MainActor in
             secondRequested = true
-            await state.prepare(for: "member") { XCTFail("Startup should run once for this identity") }
+            await state.prepare(for: "member", isCurrent: { true }) { XCTFail("Startup should run once for this identity") }
             secondCompleted = true
         }
         try await waitUntil { secondRequested }
@@ -707,10 +707,38 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(state.isReady)
         XCTAssertTrue(secondCompleted)
 
-        await state.prepare(for: "replacement") {
+        await state.prepare(for: "replacement", isCurrent: { true }) {
             XCTAssertFalse(state.isReady)
             state.isReady = true
         }
+        XCTAssertTrue(state.isReady)
+    }
+
+    func test_sharingStartupIgnoresSupersededIdentityAfterWaiting() async throws {
+        let state = SharingStartupState()
+        let gate = ManualGate()
+        defer { gate.release() }
+        let currentMemberID = "current"
+        var currentStarted = false
+        var staleRequested = false
+        let current = Task { @MainActor in
+            await state.prepare(for: "current", isCurrent: { currentMemberID == "current" }) {
+                currentStarted = true
+                await gate.wait()
+                state.isReady = true
+            }
+        }
+        try await waitUntil { currentStarted }
+        let stale = Task { @MainActor in
+            staleRequested = true
+            await state.prepare(for: "old", isCurrent: { currentMemberID == "old" }) {
+                XCTFail("A superseded identity must not start sharing")
+            }
+        }
+        try await waitUntil { staleRequested }
+        gate.release()
+        await current.value
+        await stale.value
         XCTAssertTrue(state.isReady)
     }
 

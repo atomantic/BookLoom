@@ -557,8 +557,7 @@ enum SharedClubSync {
                 let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(
                     for: club.meetings ?? [], discardingAmbiguousLegacy: true
                 )
-                context.delete(club)
-                if saveOrLog(context, club: club, what: "orphan-club delete", save: saveOrphanDeletion) {
+                if deleteOrphanedClub(club, in: context, save: saveOrphanDeletion) {
                     clearPerZoneOverrideStores(forZone: zoneName)
                     PendingPublishStore.remove(zoneName)
                     MeetingReminderScheduler.removeClubReminders(zoneName: zoneName, matching: reminderMarkers)
@@ -684,6 +683,35 @@ enum SharedClubSync {
             logger.error("Member snapshot merge failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return .failed(isAvailable: true)
         }
+    }
+
+    private static func deleteOrphanedClub(
+        _ club: BookClub,
+        in context: ModelContext,
+        save: @MainActor (ModelContext) throws -> Void
+    ) -> Bool {
+        if context.hasChanges {
+            // Keep unrelated edits out of this transaction. In particular, a
+            // failed delete must not be left for the caller's autosave.
+            let isolated = ModelContext(context.container)
+            isolated.autosaveEnabled = false
+            let clubID = club.persistentModelID
+            let descriptor = FetchDescriptor<BookClub>(predicate: #Predicate { $0.persistentModelID == clubID })
+            do {
+                guard let orphan = try isolated.fetch(descriptor).first else { return true }
+                isolated.delete(orphan)
+                return saveOrLog(isolated, club: club, what: "orphan-club delete", save: save)
+            } catch {
+                recordRefreshFailure(error, for: club)
+                logger.error("Failed to fetch shared club for orphan deletion: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        }
+
+        context.delete(club)
+        let saved = saveOrLog(context, club: club, what: "orphan-club delete", save: save)
+        if !saved { context.rollbackFailedSave() }
+        return saved
     }
 
     /// While a write is still unpublished, its publish failure stays visible.

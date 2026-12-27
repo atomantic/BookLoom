@@ -47,13 +47,17 @@ final class SharingStartupState {
     @ObservationIgnored private var startup: (memberID: String, task: Task<Void, Never>)?
     @ObservationIgnored private var readyMemberID: String?
 
-    func prepare(for memberID: String, operation: @escaping @MainActor () async -> Void) async {
+    func prepare(
+        for memberID: String,
+        isCurrent: @MainActor () -> Bool,
+        operation: @escaping @MainActor () async -> Void
+    ) async {
         // Window startup and a cold background push can arrive together.
         while let active = startup {
             await active.task.value
             if active.memberID == memberID { return }
         }
-        guard !isReady || readyMemberID != memberID else { return }
+        guard isCurrent(), !isReady || readyMemberID != memberID else { return }
         isReady = false
 
         let task = Task { @MainActor in
@@ -162,7 +166,9 @@ struct BookLoomApp: App {
 
         let prepareSharing: @MainActor (String) async -> Void = { memberID in
             await cleanup.value
-            await sharingStartupState.prepare(for: memberID) {
+            await sharingStartupState.prepare(for: memberID, isCurrent: {
+                Self.isCurrentSharingIdentity(memberIdentity, memberID: memberID)
+            }) {
                 await Self.startSharingServices(
                     for: memberID, context: container.mainContext,
                     identity: memberIdentity, queue: shareAcceptance, state: sharingStartupState
