@@ -350,6 +350,18 @@ struct BookMetadataService: Sendable {
             throw BookMetadataError.invalidGoodreadsURL
         }
 
+        guard let cache else {
+            return try await fetchGoodreads(bookID: bookID)
+        }
+        try Task.checkCancellation()
+        let candidate = try await cache.loadGoodreads(bookID: bookID) {
+            try await fetchGoodreads(bookID: bookID)
+        }
+        try Task.checkCancellation()
+        return candidate
+    }
+
+    private func fetchGoodreads(bookID: String) async throws -> BookMetadataCandidate {
         guard let canonicalURL = URL(string: "https://www.goodreads.com/book/show/\(bookID)") else {
             throw BookMetadataError.invalidGoodreadsURL
         }

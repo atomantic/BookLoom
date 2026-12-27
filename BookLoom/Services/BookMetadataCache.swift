@@ -18,6 +18,8 @@ actor BookMetadataCache {
     private let fileManager: FileManager
     private let rootURL: URL
     private let timeToLive: TimeInterval
+    private var goodreadsRequests: [String: Task<BookMetadataCandidate, Error>] = [:]
+    private var goodreadsGeneration = 0
 
     init(
         rootURL: URL? = nil,
@@ -33,7 +35,68 @@ actor BookMetadataCache {
     }
 
     func cachedResults(title: String, author: String, now: Date = .now) -> [BookMetadataCandidate]? {
-        let url = searchURL(title: title, author: author)
+        cachedCandidates(at: searchURL(title: title, author: author), now: now)
+    }
+
+    func store(_ candidates: [BookMetadataCandidate], title: String, author: String, now: Date = .now) {
+        storeCandidates(candidates, at: searchURL(title: title, author: author), now: now)
+    }
+
+    func cachedISBN(_ isbn: String, now: Date = .now) -> BookMetadataCandidate? {
+        cachedCandidates(at: isbnURL(isbn), now: now)?.first
+    }
+
+    func store(_ candidate: BookMetadataCandidate, isbn: String, now: Date = .now) {
+        storeCandidates([candidate], at: isbnURL(isbn), now: now)
+    }
+
+    func cachedGoodreads(bookID: String, now: Date = .now) -> BookMetadataCandidate? {
+        cachedCandidates(at: goodreadsURL(bookID), now: now)?.first
+    }
+
+    func store(_ candidate: BookMetadataCandidate, goodreadsBookID: String, now: Date = .now) {
+        storeCandidates([candidate], at: goodreadsURL(goodreadsBookID), now: now)
+    }
+
+    func loadGoodreads(
+        bookID: String,
+        fetch: @escaping @Sendable () async throws -> BookMetadataCandidate
+    ) async throws -> BookMetadataCandidate {
+        if let request = goodreadsRequests[bookID] {
+            return try await request.value
+        }
+        if let candidate = cachedGoodreads(bookID: bookID) {
+            return candidate
+        }
+
+        let generation = goodreadsGeneration
+        // One cache-owned task serves callers across all service instances. It
+        // writes the result before releasing the in-flight entry.
+        let request = Task {
+            defer {
+                if goodreadsGeneration == generation {
+                    goodreadsRequests.removeValue(forKey: bookID)
+                }
+            }
+            let candidate = try await fetch()
+            try Task.checkCancellation()
+            store(candidate, goodreadsBookID: bookID)
+            return candidate
+        }
+        goodreadsRequests[bookID] = request
+        return try await request.value
+    }
+
+    func purgeAll() {
+        goodreadsGeneration += 1
+        for request in goodreadsRequests.values {
+            request.cancel()
+        }
+        goodreadsRequests.removeAll()
+        try? fileManager.removeItem(at: rootURL)
+    }
+
+    private func cachedCandidates(at url: URL, now: Date) -> [BookMetadataCandidate]? {
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
               now.timeIntervalSince(payload.storedAt) <= timeToLive else {
@@ -42,41 +105,27 @@ actor BookMetadataCache {
         return payload.candidates
     }
 
-    func store(_ candidates: [BookMetadataCandidate], title: String, author: String, now: Date = .now) {
+    private func storeCandidates(_ candidates: [BookMetadataCandidate], at url: URL, now: Date) {
         let payload = SearchPayload(storedAt: now, candidates: candidates)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try? data.write(to: searchURL(title: title, author: author), options: [.atomic])
-    }
-
-    func cachedISBN(_ isbn: String, now: Date = .now) -> BookMetadataCandidate? {
-        let url = isbnURL(isbn)
-        guard let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-              now.timeIntervalSince(payload.storedAt) <= timeToLive else {
-            return nil
-        }
-        return payload.candidates.first
-    }
-
-    func store(_ candidate: BookMetadataCandidate, isbn: String, now: Date = .now) {
-        let payload = SearchPayload(storedAt: now, candidates: [candidate])
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try? data.write(to: isbnURL(isbn), options: [.atomic])
-    }
-
-    func purgeAll() {
-        try? fileManager.removeItem(at: rootURL)
+        try? data.write(to: url, options: [.atomic])
     }
 
     private func searchURL(title: String, author: String) -> URL {
-        let key = ["search", normalized(title), normalized(author)].joined(separator: "|")
-        return rootURL.appendingPathComponent("\(sha256Hex(key)).json", isDirectory: false)
+        cacheURL(for: ["search", normalized(title), normalized(author)])
     }
 
     private func isbnURL(_ isbn: String) -> URL {
-        let key = ["isbn", normalized(isbn)].joined(separator: "|")
+        cacheURL(for: ["isbn", normalized(isbn)])
+    }
+
+    private func goodreadsURL(_ bookID: String) -> URL {
+        cacheURL(for: ["goodreads", bookID])
+    }
+
+    private func cacheURL(for components: [String]) -> URL {
+        let key = components.joined(separator: "|")
         return rootURL.appendingPathComponent("\(sha256Hex(key)).json", isDirectory: false)
     }
 
