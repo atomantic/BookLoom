@@ -677,6 +677,56 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(gate.hasStarted)
     }
 
+    func test_sharingStartupCoalescesWindowAndBackgroundRequests() async throws {
+        let state = SharingStartupState()
+        let gate = ManualGate()
+        defer { gate.release() }
+        var started = false
+        var secondRequested = false
+        var secondCompleted = false
+        let windowStartup = Task { @MainActor in
+            await state.prepare(for: "member") {
+                started = true
+                await gate.wait()
+                state.isReady = true
+            }
+        }
+        try await waitUntil { started }
+        let pushStartup = Task { @MainActor in
+            secondRequested = true
+            await state.prepare(for: "member") { XCTFail("Startup should run once for this identity") }
+            secondCompleted = true
+        }
+        try await waitUntil { secondRequested }
+        XCTAssertFalse(secondCompleted)
+        XCTAssertFalse(state.isReady)
+
+        gate.release()
+        await windowStartup.value
+        await pushStartup.value
+        XCTAssertTrue(state.isReady)
+        XCTAssertTrue(secondCompleted)
+
+        await state.prepare(for: "replacement") {
+            XCTAssertFalse(state.isReady)
+            state.isReady = true
+        }
+        XCTAssertTrue(state.isReady)
+    }
+
+    func test_sharingStartupRestartsAfterResetAndReonboarding() {
+        var gate = SharingStartupGate()
+
+        XCTAssertTrue(gate.applicationDidBecomeReady(identityIsConfigured: true))
+        XCTAssertFalse(gate.identityConfigurationDidChange(isConfigured: false))
+        XCTAssertTrue(gate.isApplicationReady)
+        XCTAssertFalse(gate.hasStarted)
+
+        XCTAssertTrue(gate.identityConfigurationDidChange(isConfigured: true))
+        XCTAssertFalse(gate.identityConfigurationDidChange(isConfigured: true))
+        XCTAssertTrue(gate.hasStarted)
+    }
+
     func test_sharingStartupStartsImmediatelyForConfiguredUpgrade() {
         var gate = SharingStartupGate()
 
