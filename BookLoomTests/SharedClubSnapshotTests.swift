@@ -410,6 +410,54 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(persisted.first?.createdAt, newerRating.createdAt)
     }
 
+    func test_equalTimestampContributionsConvergeAcrossSnapshotOrder() throws {
+        let tiedAt = Date(timeIntervalSince1970: 7_000)
+        let owner = MemberShareSnapshot(
+            authorMemberID: "member-alex", authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "book")],
+            polls: [.init(
+                pollID: "poll", createdByMemberID: "member-alex", title: "Next",
+                createdAt: tiedAt, closesAt: nil, statusRaw: SelectionPollStatus.open.rawValue,
+                isAnonymousResults: false, candidateIDsRaw: "book", winnerSubmissionID: ""
+            )],
+            meetings: [emptyMeetingPayload(meetingID: "meeting")]
+        )
+        let lower = MemberShareSnapshot(
+            authorMemberID: "member-sam", authorName: "Sam",
+            ratings: [.init(submissionSelectionID: "book", memberID: "member-sam", memberName: "Sam", stars: 3, createdAt: tiedAt)],
+            votes: [.init(pollID: "poll", memberID: "member-sam", memberName: "Sam", rankedSubmissionIDsRaw: "book-a", updatedAt: tiedAt)],
+            rsvps: [.init(meetingID: "meeting", memberID: "member-sam", memberName: "Sam", statusRaw: "attending", bringingNote: "Apples", updatedAt: tiedAt)]
+        )
+        let higher = MemberShareSnapshot(
+            authorMemberID: "member-sam", authorName: "Sam",
+            ratings: [.init(submissionSelectionID: "book", memberID: "member-sam", memberName: "Sam", stars: 5, createdAt: tiedAt)],
+            votes: [.init(pollID: "poll", memberID: "member-sam", memberName: "Sam", rankedSubmissionIDsRaw: "book-b", updatedAt: tiedAt)],
+            rsvps: [.init(meetingID: "meeting", memberID: "member-sam", memberName: "Sam", statusRaw: "attending", bringingNote: "Zucchini", updatedAt: tiedAt)]
+        )
+
+        func merge(_ snapshots: [MemberShareSnapshot], zone: String) throws -> (Int, String, String) {
+            let context = try makeContext()
+            let club = try makeJoinedClub(zone: zone, in: context)
+            try MemberShareSnapshotStore.merge(
+                snapshots: snapshots, into: club, context: context, localMemberID: "member-eve",
+                notify: { _ in }, updateMeetingReminders: { _, _ in }
+            )
+            let rating = try XCTUnwrap(context.fetch(FetchDescriptor<Rating>()).first)
+            let vote = try XCTUnwrap(context.fetch(FetchDescriptor<BookVote>()).first)
+            let rsvp = try XCTUnwrap(context.fetch(FetchDescriptor<MeetingRSVP>()).first)
+            return (rating.stars, vote.rankedSubmissionIDsRaw, rsvp.bringingNote)
+        }
+
+        let forward = try merge([owner, lower, higher], zone: "BookClub-TiedForward")
+        let reversed = try merge([owner, higher, lower], zone: "BookClub-TiedReverse")
+        XCTAssertEqual(forward.0, 5)
+        XCTAssertEqual(forward.1, "book-b")
+        XCTAssertEqual(forward.2, "Zucchini")
+        XCTAssertEqual(reversed.0, forward.0)
+        XCTAssertEqual(reversed.1, forward.1)
+        XCTAssertEqual(reversed.2, forward.2)
+    }
+
     func test_statusOverridesFromAnotherMemberWinByOccurredAt() throws {
         let context = try makeContext()
         let joined = BookClub(name: "Sunday Pages")
