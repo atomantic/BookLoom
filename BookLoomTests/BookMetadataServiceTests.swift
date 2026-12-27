@@ -746,6 +746,7 @@ private final class MockURLProtocol: URLProtocol {
     }
 
     override func startLoading() {
+        let request = self.request
         Self.requests.withLock { $0.append(request) }
         guard let url = request.url,
               let data = Self.responses[url.absoluteString] else {
