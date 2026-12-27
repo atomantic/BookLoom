@@ -50,6 +50,27 @@ final class CloudKitChangeInbox {
         }
         return await withCheckedContinuation { pending.append($0) }
     }
+
+    /// Bound how long iOS waits for its result. The refresh can still finish
+    /// for other pushes or foreground callers sharing the same work.
+    func handleRemoteNotification(timeout: Duration) async -> CloudRefreshResult {
+        await withCheckedContinuation { reply in
+            var timedOut = false
+            let deadline = Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled else { return }
+                timedOut = true
+                reply.resume(returning: .failed)
+            }
+            Task { @MainActor in
+                let result = await handleRemoteNotification()
+                deadline.cancel()
+                if !timedOut {
+                    reply.resume(returning: result)
+                }
+            }
+        }
+    }
 }
 
 @MainActor
@@ -131,7 +152,8 @@ enum CloudKitChangeNotifications {
                     club,
                     context: context,
                     localMemberID: localMemberID,
-                    localMemberName: localMemberName
+                    localMemberName: localMemberName,
+                    refreshAfterActive: true
                 )
                 result = result.combined(with: refresh.outcome)
             }

@@ -460,15 +460,23 @@ enum SharedClubSync {
         localMemberName: String,
         service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
         isEnabled: Bool = Features.cloudKitSharing,
-        removeUnavailableClub: Bool = true
+        removeUnavailableClub: Bool = true,
+        refreshAfterActive: Bool = false
     ) async -> SharedClubRefreshResult {
         guard isEnabled, club.shareIsActive else { return .skipped }
         let zoneName = club.cloudZoneName
+        if refreshAfterActive, let activeRefresh = activeRefreshes[zoneName] {
+            // A pre-push refresh may have already fetched its snapshot batch.
+            // After it finishes, start or join a fetch that can see this push.
+            _ = await activeRefresh.value
+            guard club.modelContext != nil, club.shareIsActive else { return .skipped }
+        }
         if let activeRefresh = activeRefreshes[zoneName] {
             return await activeRefresh.value
         }
         let refresh = Task { @MainActor in
-            await refreshBody(
+            defer { activeRefreshes.removeValue(forKey: zoneName) }
+            return await refreshBody(
                 club,
                 context: context,
                 localMemberID: localMemberID,
@@ -479,9 +487,7 @@ enum SharedClubSync {
             )
         }
         activeRefreshes[zoneName] = refresh
-        let result = await refresh.value
-        activeRefreshes.removeValue(forKey: zoneName)
-        return result
+        return await refresh.value
     }
 
     private static func refreshBody(

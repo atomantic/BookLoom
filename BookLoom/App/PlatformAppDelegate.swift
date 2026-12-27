@@ -37,7 +37,7 @@ final class BookLoomAppDelegate: NSObject, UIApplicationDelegate {
             return
         }
         Task { @MainActor in
-            switch await CloudKitChangeInbox.shared.handleRemoteNotification() {
+            switch await CloudKitChangeInbox.shared.handleRemoteNotification(timeout: .seconds(25)) {
             case .newData: completionHandler(.newData)
             case .noData: completionHandler(.noData)
             case .failed: completionHandler(.failed)

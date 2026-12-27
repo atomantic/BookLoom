@@ -106,11 +106,11 @@ final class DeterministicFailureSeamTests: XCTestCase {
         inbox.configure {
             started = true
             await gate.wait()
-            return .failed
+            return .newData
         }
 
         let notification = Task { @MainActor in
-            let result = await inbox.handleRemoteNotification()
+            let result = await inbox.handleRemoteNotification(timeout: .seconds(5))
             completed = true
             return result
         }
@@ -119,8 +119,26 @@ final class DeterministicFailureSeamTests: XCTestCase {
 
         gate.release()
         let result = await notification.value
-        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(result, .newData)
         XCTAssertTrue(completed)
+    }
+
+    func test_cloudKitInboxDeadlineReportsFailureWhileSharedRefreshCanFinish() async throws {
+        let inbox = CloudKitChangeInbox()
+        let gate = ManualGate()
+        var finished = false
+        inbox.configure {
+            await gate.wait()
+            finished = true
+            return .newData
+        }
+
+        let result = await inbox.handleRemoteNotification(timeout: .milliseconds(20))
+        XCTAssertEqual(result, .failed)
+        XCTAssertFalse(finished)
+
+        gate.release()
+        try await waitUntil { finished }
     }
 
     func test_cloudKitInboxBuffersBeforeConfigurationAndDrainsWithOneRefresh() async throws {

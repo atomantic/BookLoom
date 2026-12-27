@@ -126,6 +126,48 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
     }
 
+    func test_pushRefreshFetchesAgainAfterAnOlderRefresh() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        let (captured, capture) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        service.duringFetch = {
+            capture.yield(())
+            var releaseIterator = released.makeAsyncIterator()
+            _ = await releaseIterator.next()
+        }
+        let older = Task { @MainActor in
+            await SharedClubSync.refreshResult(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true
+            )
+        }
+
+        var captureIterator = captured.makeAsyncIterator()
+        _ = await captureIterator.next()
+        service.accept(MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-eve",
+            authorName: "Eve", includeClubMeta: true
+        ))
+        let (starting, start) = AsyncStream<Void>.makeStream()
+        let push = Task { @MainActor in
+            start.yield(())
+            return await SharedClubSync.refreshResult(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true, refreshAfterActive: true
+            )
+        }
+        var startIterator = starting.makeAsyncIterator()
+        _ = await startIterator.next()
+        release.yield(())
+
+        let olderResult = await older.value
+        let pushResult = await push.value
+        XCTAssertEqual(olderResult.outcome, .failed)
+        XCTAssertEqual(pushResult.outcome, .newData)
+        XCTAssertEqual(service.events.filter { $0 == "fetch" }.count, 2)
+    }
+
     func test_refreshIfNeeded_ignoresBatchFetchedBeforeAConcurrentPublishSucceeded() async throws {
         let (context, club) = try makeStoredSharedClub()
         let service = FlakyPublishSnapshotService()
