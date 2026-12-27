@@ -291,12 +291,15 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
         isEnabled: Bool = Features.cloudKitSharing
     ) {
-        guard isEnabled, club.shareIsActive else { return }
+        guard isEnabled, club.modelContext != nil, club.shareIsActive else { return }
         guard !localMemberID.isEmpty else {
             logger.error("Cannot publish snapshot for \(club.name, privacy: .private): localMemberID is empty")
             return
         }
         let zoneName = club.cloudZoneName
+        // A reset has already erased this zone locally. Stale club instances
+        // must not publish while its remote removal is still pending.
+        guard !BookLoomDataReset.hasPendingCloudKitCleanup(for: zoneName) else { return }
         // Keep edits retryable if a publish fails or if cleanup suppresses the
         // write and then fails, leaving the club on this device.
         PendingPublishStore.insert(zoneName)

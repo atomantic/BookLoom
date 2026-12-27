@@ -373,6 +373,12 @@ enum BookLoomDataReset {
         }
     }
 
+    static func hasPendingCloudKitCleanup(for zoneName: String) -> Bool {
+        loadPendingCleanups().contains { batch in
+            batch.isCommitted && batch.targets.contains { $0.zoneName == zoneName }
+        }
+    }
+
     static func loadPendingCleanups(defaults: UserDefaults = .standard) -> [PendingCleanup] {
         guard let data = defaults.data(forKey: pendingCleanupKey) else { return [] }
         if let batches = try? JSONDecoder().decode([PendingCleanup].self, from: data) {

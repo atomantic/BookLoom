@@ -264,6 +264,30 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse(PendingPublishStore.contains(target.zoneName))
     }
 
+    func test_publishIfNeeded_skipsZoneWithCommittedResetCleanup() async throws {
+        let (context, staleClub) = try makeStoredSharedClub()
+        let target = ClubCleanupTarget(staleClub, localMemberID: "member-eve")
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+
+        let defaults = UserDefaults.standard
+        let key = BookLoomDataReset.pendingCleanupKey
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        let batch = BookLoomDataReset.PendingCleanup(targets: [target], memberID: "member-eve", isCommitted: true)
+        defaults.set(try JSONEncoder().encode([batch]), forKey: key)
+
+        await publish(staleClub, context: context, service: service)
+
+        XCTAssertTrue(service.events.isEmpty)
+        XCTAssertFalse(PendingPublishStore.contains(target.zoneName))
+
+        // Once the cleanup marker is removed, a fresh join can publish again.
+        defaults.removeObject(forKey: key)
+        await publish(staleClub, context: context, service: service)
+        XCTAssertEqual(service.events, ["publish"])
+    }
+
     func test_clearOwnedDefaults_removesPendingPublishMarkers() {
         // The hosted app shares this defaults domain: put everything back.
         let defaults = UserDefaults.standard
