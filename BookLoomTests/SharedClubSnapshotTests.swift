@@ -2567,6 +2567,139 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(merged.completedAt, completedDate)
     }
 
+    func test_pollAndMeetingOverridesPruneAfterParentAuthorIsRemoved() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-RemovedOverrideParents-\(UUID().uuidString)", in: context)
+        let (poll, meeting) = addPollAndMeeting(in: club, context: context, authorID: "member-alex")
+        let alex = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-alex", authorName: "Alex", includeClubMeta: false
+        )
+        recordPollAndMeetingOverrides(poll, meeting, in: club, actorID: "member-lena")
+        let lena = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-lena", authorName: "Lena", includeClubMeta: false
+        )
+        XCTAssertEqual(lena.pollOverrides?.map(\.pollID), [poll.pollID])
+        XCTAssertEqual(lena.meetingOverrides?.first?.location, meeting.location)
+        XCTAssertTrue(lena.polls.isEmpty)
+        XCTAssertTrue(lena.meetings.isEmpty)
+
+        // The bound host is temporarily missing. Retain both the parents and their local overrides.
+        try MemberShareSnapshotStore.merge(
+            snapshots: [lena], localSnapshot: lena, into: club, context: context,
+            localMemberID: "member-lena", preservingMemberIDs: ["member-alex"],
+            updateMeetingReminders: { _, _ in }
+        )
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SelectionPoll>()), 1)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<ClubMeeting>()), 1)
+        XCTAssertEqual(club.pollOverrideLog.count, 1)
+        XCTAssertEqual(club.meetingOverrideLog.count, 1)
+
+        // Filtering the sole remote snapshot leaves no active snapshots.
+        // A later remote echo from Lena must not bring the overrides back.
+        club.removedMemberIDs = ["member-alex"]
+        for snapshots in [[alex], [alex, lena]] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: snapshots, localSnapshot: lena, into: club, context: context,
+                localMemberID: "member-lena", updateMeetingReminders: { _, _ in }
+            )
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<SelectionPoll>()), 0)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<ClubMeeting>()), 0)
+            XCTAssertTrue(club.pollOverrideLog.isEmpty)
+            XCTAssertTrue(club.meetingOverrideLog.isEmpty)
+        }
+        let nextExport = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-lena", authorName: "Lena", includeClubMeta: false
+        )
+        XCTAssertTrue((nextExport.pollOverrides ?? []).isEmpty)
+        XCTAssertTrue((nextExport.meetingOverrides ?? []).isEmpty)
+    }
+
+    func test_pollAndMeetingOverridesSurviveWhenParentsExistOnlyInLocalSnapshot() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-LocalOverrideParents-\(UUID().uuidString)", in: context)
+        let (poll, meeting) = addPollAndMeeting(in: club, context: context, authorID: "member-lena")
+        recordPollAndMeetingOverrides(poll, meeting, in: club, actorID: "member-lena")
+        let local = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-lena", authorName: "Lena", includeClubMeta: false
+        )
+        XCTAssertEqual(local.polls.map(\.pollID), [poll.pollID])
+        XCTAssertEqual(local.meetings.map(\.meetingID), [meeting.meetingID])
+        let owner = MemberShareSnapshot(authorMemberID: "member-owner", authorName: "Owner")
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner], localSnapshot: local, into: club, context: context,
+            localMemberID: "member-lena", updateMeetingReminders: { _, _ in }
+        )
+
+        let nextExport = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-lena", authorName: "Lena", includeClubMeta: false
+        )
+        XCTAssertEqual(club.pollOverrideLog.count, 1)
+        XCTAssertEqual(club.meetingOverrideLog.count, 1)
+        XCTAssertEqual(nextExport.pollOverrides?.map(\.pollID), [poll.pollID])
+        XCTAssertEqual(nextExport.meetingOverrides?.map(\.meetingID), [meeting.meetingID])
+
+        // A newer remote override can supersede an edit even while the parent is unpublished.
+        let remoteRevision = Date.now.addingTimeInterval(1)
+        let ownerEdits = MemberShareSnapshot(
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            pollOverrides: [MemberShareSnapshot.PollOverride(
+                pollID: poll.pollID,
+                statusRaw: SelectionPollStatus.closed.rawValue,
+                winnerSubmissionID: "sel-b",
+                updatedAt: remoteRevision,
+                actorMemberID: "member-owner"
+            )],
+            meetingOverrides: [MemberShareSnapshot.MeetingOverride(
+                meetingID: meeting.meetingID,
+                title: "New Meeting Title",
+                scheduledAt: meeting.scheduledAt,
+                hostName: meeting.hostName,
+                location: meeting.location,
+                meetingURL: meeting.meetingURL,
+                reminderOffsetsRaw: meeting.reminderOffsetsRaw,
+                agenda: meeting.agenda,
+                completedAt: nil,
+                updatedAt: remoteRevision,
+                actorMemberID: "member-owner",
+                detailsUpdatedAt: remoteRevision
+            )]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerEdits], localSnapshot: local, into: club, context: context,
+            localMemberID: "member-lena", updateMeetingReminders: { _, _ in }
+        )
+        XCTAssertTrue(club.pollOverrideLog.isEmpty)
+        XCTAssertTrue(club.meetingOverrideLog.isEmpty)
+    }
+
+    private func addPollAndMeeting(
+        in club: BookClub, context: ModelContext, authorID: String
+    ) -> (SelectionPoll, ClubMeeting) {
+        let poll = SelectionPoll(title: "Next Book")
+        poll.createdByMemberID = authorID
+        poll.candidateIDs = ["sel-a", "sel-b"]
+        let meeting = ClubMeeting(
+            title: "Book Discussion", hostName: "Host", hostMemberID: authorID,
+            location: "Private home address", meetingURL: "https://example.com/private", agenda: "Book discussion"
+        )
+        context.insert(poll)
+        context.insert(meeting)
+        club.addSelectionPoll(poll)
+        club.addMeeting(meeting)
+        return (poll, meeting)
+    }
+
+    private func recordPollAndMeetingOverrides(
+        _ poll: SelectionPoll, _ meeting: ClubMeeting, in club: BookClub, actorID: String
+    ) {
+        poll.status = .closed
+        poll.winnerSubmissionID = "sel-a"
+        SelectionPollCoordinator.recordPollOverride(poll, in: club, actorMemberID: actorID)
+        ClubMeetingEditor.recordDetailsOverride(meeting, in: club, actorMemberID: actorID)
+    }
+
     func test_staleOfflineOverrideDoesNotOverwriteNewerCanonicalRevision() throws {
         let context = try makeContext()
         let zone = "BookClub-StaleRevision-\(UUID().uuidString)"
@@ -3614,6 +3747,7 @@ final class SharedClubSnapshotTests: XCTestCase {
     @MainActor
     private final class TestMeetingReminders {
         var pending: [String]
+        var delivered: [String] = []
         var added: [UNNotificationRequest] = []
         var retries: [MeetingReminderChange] = []
         var failNextAdd = false
@@ -3626,6 +3760,8 @@ final class SharedClubSnapshotTests: XCTestCase {
             MeetingReminderNotifications(
                 pendingIdentifiers: { self.pending },
                 removePending: { identifiers in self.pending.removeAll(where: identifiers.contains) },
+                deliveredIdentifiers: { self.delivered },
+                removeDelivered: { identifiers in self.delivered.removeAll(where: identifiers.contains) },
                 canSchedule: { true },
                 add: { request in
                     if self.failNextAdd {
@@ -3638,6 +3774,18 @@ final class SharedClubSnapshotTests: XCTestCase {
                 }
             )
         }
+    }
+
+    @MainActor
+    func test_removeMeetingRemindersRemovesPendingAndDelivered() async {
+        let marker = "bookloom.club-meeting.em9uZQ==.bWVldGluZy0xMjM=."
+        let reminders = TestMeetingReminders(pending: ["\(marker)60.0", "unrelated.pending"])
+        reminders.delivered = ["\(marker)1440.0", "unrelated.delivered"]
+
+        await MeetingReminderScheduler.removeReminders(matching: [marker], using: reminders.client)
+
+        XCTAssertEqual(reminders.pending, ["unrelated.pending"])
+        XCTAssertEqual(reminders.delivered, ["unrelated.delivered"])
     }
 
     func test_mergeKeepsLocallyHostedMeetingAbsentFromCanonical() throws {

@@ -2,7 +2,42 @@ import OSLog
 import SwiftUI
 import SwiftData
 
+struct SubmissionDetailsDraft: Equatable {
+    static var editableFields: [WritableKeyPath<SubmissionDetailsDraft, String>] {
+        [\.title, \.author, \.isbn]
+    }
+
+    var title = ""
+    var author = ""
+    var isbn = ""
+
+    init() {}
+
+    init(submission: BookSubmission) {
+        title = submission.title
+        author = submission.author
+        isbn = submission.isbn
+    }
+
+    var hasValidTitle: Bool { !title.trimmed.isEmpty }
+
+    func apply(to submission: BookSubmission) {
+        submission.title = title.trimmed
+        submission.author = author.trimmed
+        submission.isbn = isbn.trimmed
+    }
+}
+
 struct SubmissionDetailView: View {
+    let submission: BookSubmission
+
+    var body: some View {
+        SubmissionDetailContent(submission: submission)
+            .id(submission.persistentModelID)
+    }
+}
+
+private struct SubmissionDetailContent: View {
     private static let logger = Logger(subsystem: "net.shadowpuppet.BookLoom", category: "SubmissionDetailView")
 
     @Environment(\.modelContext) private var context
@@ -10,9 +45,10 @@ struct SubmissionDetailView: View {
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
 
-    @Bindable var submission: BookSubmission
+    let submission: BookSubmission
     @Query(sort: \LibraryBook.updatedAt, order: .reverse) private var libraryBooks: [LibraryBook]
 
+    @State private var detailsDraft = SyncedDraft(SubmissionDetailsDraft())
     @State private var draftNote: String = ""
     @State private var draftPrompt: String = ""
     @State private var showingDiscussionMode: Bool = false
@@ -67,9 +103,9 @@ struct SubmissionDetailView: View {
 
             Section {
                 SubmissionBookEditCard(
-                    submission: submission,
+                    details: $detailsDraft.value,
                     onFindDetails: { showingMetadataSearch = true },
-                    onSave: { saveBookDetails() }
+                    onSave: saveBookDetails
                 )
             } header: {
                 SectionTitle(title: "Book")
@@ -115,6 +151,9 @@ struct SubmissionDetailView: View {
         .bookLoomScreenBackground()
         .navigationTitle(submission.displayTitle)
         .bookLoomNavigationBar()
+        .onChange(of: SubmissionDetailsDraft(submission: submission), initial: true) { _, stored in
+            detailsDraft.load(stored, preservingEditsIn: SubmissionDetailsDraft.editableFields)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -139,9 +178,12 @@ struct SubmissionDetailView: View {
             DiscussionModeView(submissionTitle: submission.displayTitle, prompts: prompts)
         }
         .sheet(isPresented: $showingMetadataSearch) {
-            BookMetadataSearchView(title: submission.title, author: submission.author, isbn: submission.isbn) { candidate in
-                apply(candidate)
-            }
+            BookMetadataSearchView(
+                title: detailsDraft.value.title,
+                author: detailsDraft.value.author,
+                isbn: detailsDraft.value.isbn,
+                onSelect: apply
+            )
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCoverZoom) {
@@ -316,25 +358,29 @@ struct SubmissionDetailView: View {
         dismiss()
     }
 
-    @discardableResult
-    private func saveBookDetails() -> Bool {
-        guard let club = submission.bookClub else { return false }
-        submission.title = submission.title.trimmed
-        submission.author = submission.author.trimmed
-        submission.isbn = submission.isbn.trimmed
-        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
-        BookSubmissionDetailsEditor.recordDetailsOverride(
-            submission,
-            in: club,
-            actorMemberID: memberIdentity.memberID
+    private func saveBookDetails() {
+        guard let club = submission.bookClub else { return }
+        // Sync may have changed the model since the last view update.
+        var updatedDraft = detailsDraft
+        updatedDraft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
         )
-        return saveSubmissionChanges(orRestore: overrideLogs)
+        guard updatedDraft.value.hasValidTitle else { return }
+
+        updatedDraft.value.apply(to: submission)
+        if saveDetailsOverride(in: club) {
+            detailsDraft.reset(SubmissionDetailsDraft(submission: submission))
+        }
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        guard let club = submission.bookClub, !candidate.title.trimmed.isEmpty else { return }
         let previousCoverURL = submission.coverURL
         submission.applyMetadata(candidate)
-        if saveBookDetails() {
+        SubmissionDetailsDraft(submission: submission).apply(to: submission)
+        if saveDetailsOverride(in: club) {
+            detailsDraft.reset(SubmissionDetailsDraft(submission: submission))
             BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
         }
     }
@@ -343,15 +389,19 @@ struct SubmissionDetailView: View {
         guard let club = submission.bookClub else { return }
         let previousCoverURL = submission.coverURL
         submission.coverURL = newCoverURL
+        if saveDetailsOverride(in: club) {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
+    }
+
+    private func saveDetailsOverride(in club: BookClub) -> Bool {
         let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
         BookSubmissionDetailsEditor.recordDetailsOverride(
             submission,
             in: club,
             actorMemberID: memberIdentity.memberID
         )
-        if saveSubmissionChanges(orRestore: overrideLogs) {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
+        return saveSubmissionChanges(orRestore: overrideLogs)
     }
 
     private func bindingForOwnRating() -> Binding<Int> {
@@ -399,7 +449,7 @@ struct SubmissionDetailView: View {
 }
 
 private struct SubmissionBookEditCard: View {
-    @Bindable var submission: BookSubmission
+    @Binding var details: SubmissionDetailsDraft
     let onFindDetails: () -> Void
     let onSave: () -> Void
 
@@ -409,11 +459,11 @@ private struct SubmissionBookEditCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            BookLoomCompactTextField("Title", text: $submission.title)
+            BookLoomCompactTextField("Title", text: $details.title)
             BookLoomCompactDivider()
-            BookLoomCompactTextField("Author", text: $submission.author)
+            BookLoomCompactTextField("Author", text: $details.author)
             BookLoomCompactDivider()
-            BookLoomCompactTextField("ISBN", text: $submission.isbn, keyboard: .numbersAndPunctuation)
+            BookLoomCompactTextField("ISBN", text: $details.isbn, keyboard: .numbersAndPunctuation)
 
             if stackButtonsVertically {
                 VStack(alignment: .leading, spacing: 8) {
@@ -448,7 +498,7 @@ private struct SubmissionBookEditCard: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
-        .disabled(!BookMetadataSearchControls.canSearch(title: submission.title, isbn: submission.isbn))
+        .disabled(!BookMetadataSearchControls.canSearch(title: details.title, isbn: details.isbn))
     }
 
     private var saveButton: some View {
@@ -457,7 +507,7 @@ private struct SubmissionBookEditCard: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(BookLoomProminentButtonStyle())
-        .disabled(submission.title.trimmed.isEmpty)
+        .disabled(!details.hasValidTitle)
     }
 }
 

@@ -54,13 +54,14 @@ enum AccelerandoBook {
     /// upgrade never creates a duplicate.
     @MainActor
     static func ensureOnShelf(context: ModelContext) throws -> LibraryBook? {
-        let books = try context.fetch(FetchDescriptor<LibraryBook>())
-        let officialBooks = books
-            .filter { $0.externalProvider == provider && $0.externalID == identifier }
-            .sorted {
-                if $0.addedAt != $1.addedAt { return $0.addedAt < $1.addedAt }
-                return $0.libraryID < $1.libraryID
-            }
+        let provider = Self.provider
+        let identifier = Self.identifier
+        let officialBooks = try context.fetch(
+            FetchDescriptor<LibraryBook>(
+                predicate: #Predicate { $0.externalProvider == provider && $0.externalID == identifier },
+                sortBy: [SortDescriptor(\.addedAt), SortDescriptor(\.libraryID)]
+            )
+        )
         if let existing = officialBooks.first {
             let duplicates = officialBooks.dropFirst()
             if !duplicates.isEmpty {
@@ -75,7 +76,17 @@ enum AccelerandoBook {
             UserDefaults.standard.set(true, forKey: installationDefaultsKey)
             return existing
         }
-        if let existing = books.first(where: matches) {
+        let title = Self.title
+        let author = Self.author
+        let manualMatches = try context.fetch(
+            FetchDescriptor<LibraryBook>(
+                predicate: #Predicate {
+                    $0.title.localizedStandardContains(title)
+                        && $0.author.localizedStandardContains(author)
+                }
+            )
+        )
+        if let existing = manualMatches.first(where: matches) {
             UserDefaults.standard.set(true, forKey: installationDefaultsKey)
             return existing
         }

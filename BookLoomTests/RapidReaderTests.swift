@@ -177,6 +177,29 @@ final class RapidReaderTests: XCTestCase {
         XCTAssertEqual(books.count, 1)
         XCTAssertEqual(retained.persistentModelID, first.persistentModelID)
     }
+
+    @MainActor
+    func test_manuallyAddedAccelerandoIsRecognizedAlongsideUnrelatedShelfBooks() throws {
+        UserDefaults.standard.removeObject(forKey: AccelerandoBook.installationDefaultsKey)
+        defer { UserDefaults.standard.removeObject(forKey: AccelerandoBook.installationDefaultsKey) }
+        let container = try ModelContainer(
+            for: LibraryBook.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let manualBook = LibraryBook(title: "Accelerando", author: "Charles Stross")
+        let unrelatedBook = LibraryBook(title: "The Left Hand of Darkness", author: "Ursula K. Le Guin")
+        context.insert(manualBook)
+        context.insert(unrelatedBook)
+        try context.save()
+
+        let recognized = try XCTUnwrap(AccelerandoBook.ensureOnShelf(context: context))
+        let books = try context.fetch(FetchDescriptor<LibraryBook>())
+
+        XCTAssertEqual(recognized.persistentModelID, manualBook.persistentModelID)
+        XCTAssertEqual(books.count, 2)
+        XCTAssertTrue(books.contains { $0.persistentModelID == unrelatedBook.persistentModelID })
+    }
 }
 
 private final class TestURLProtocol: URLProtocol {

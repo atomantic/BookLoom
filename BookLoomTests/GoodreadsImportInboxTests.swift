@@ -40,6 +40,29 @@ final class GoodreadsImportInboxTests: XCTestCase {
         XCTAssertEqual(inbox.pending.map(\.url), [url])
     }
 
+    func test_resetClearsPendingPresentationAndSessionState() {
+        let first = URL(string: "https://www.goodreads.com/book/show/9901")!
+        let second = URL(string: "https://www.goodreads.com/book/show/9902")!
+        SharedImportInbox.enqueue(first, defaults: defaults)
+        SharedImportInbox.enqueue(second, defaults: defaults)
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+        inbox.presentNextIfNeeded()
+        XCTAssertEqual(inbox.presentedItem?.url, first)
+        inbox.dismiss(saved: false)
+        XCTAssertNil(inbox.presentedItem)
+        inbox.presentNextIfNeeded()
+        XCTAssertEqual(inbox.presentedItem?.url, second, "The dismissed first item is skipped for this session")
+
+        inbox.reset()
+
+        XCTAssertTrue(inbox.pending.isEmpty)
+        XCTAssertNil(inbox.presentedItem)
+        inbox.refresh()
+        XCTAssertEqual(inbox.pending.map(\.url), [first, second], "Reset clears in-memory session state; persisted imports are cleared separately by data reset")
+        inbox.presentNextIfNeeded()
+        XCTAssertEqual(inbox.presentedItem?.url, first, "Reset clears the skipped URL set so a still-persisted item can be presented again")
+    }
+
     func test_dismissWithSavedTrueRemovesURLFromQueue() {
         let url = URL(string: "https://www.goodreads.com/book/show/42")!
         SharedImportInbox.enqueue(url, defaults: defaults)

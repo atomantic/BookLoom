@@ -146,7 +146,7 @@ struct SettingsView: View {
                     memberIdentity: memberIdentity,
                     onLocalErasureComplete: {
                         activeClubStore.clearActiveClub()
-                        goodreadsInbox.refresh()
+                        goodreadsInbox.reset()
                         draftName = ""
                         replayWelcome = true
                     }

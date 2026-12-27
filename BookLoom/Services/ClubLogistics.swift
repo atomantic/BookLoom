@@ -678,6 +678,8 @@ enum MeetingReminderChange: Sendable {
 struct MeetingReminderNotifications {
     let pendingIdentifiers: () async -> [String]
     let removePending: ([String]) -> Void
+    let deliveredIdentifiers: () async -> [String]
+    let removeDelivered: ([String]) -> Void
     let canSchedule: () async -> Bool
     let add: (UNNotificationRequest) async throws -> Void
 
@@ -686,6 +688,8 @@ struct MeetingReminderNotifications {
         return Self(
             pendingIdentifiers: { await center.pendingNotificationRequests().map(\.identifier) },
             removePending: center.removePendingNotificationRequests(withIdentifiers:),
+            deliveredIdentifiers: { await center.deliveredNotifications().map(\.request.identifier) },
+            removeDelivered: center.removeDeliveredNotifications(withIdentifiers:),
             canSchedule: BookLoomUserNotifications.notificationsCanBeDelivered,
             add: { try await center.add($0) }
         )
@@ -951,10 +955,12 @@ enum MeetingReminderScheduler {
     }
 
     @MainActor
-    private static func removeReminders(matching markers: [String], using notifications: MeetingReminderNotifications) async {
+    static func removeReminders(matching markers: [String], using notifications: MeetingReminderNotifications) async {
         guard !markers.isEmpty else { return }
         let pending = identifiers(await notifications.pendingIdentifiers(), matching: markers)
         if !pending.isEmpty { notifications.removePending(pending) }
+        let delivered = identifiers(await notifications.deliveredIdentifiers(), matching: markers)
+        if !delivered.isEmpty { notifications.removeDelivered(delivered) }
     }
 
     @discardableResult
