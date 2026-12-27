@@ -59,7 +59,7 @@ struct ClubSwitcherView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if pendingDeleteClub?.isOwner == false {
-                Text("This removes the club from this device and leaves its iCloud share. The creator's copy and other members' copies are unaffected.")
+                Text(ClubLeaveWarning.message())
             } else {
                 Text("This permanently removes the club from this device and from everyone you've shared it with. This can't be undone.")
             }
