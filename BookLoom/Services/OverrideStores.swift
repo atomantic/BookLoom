@@ -927,9 +927,9 @@ extension ZoneScopedOverrideStore {
         }
     }
 
-    static func clear(forZone zone: String) {
+    static func clear(forZone zone: String, defaults: UserDefaults = .standard) {
         guard !zone.isEmpty else { return }
-        UserDefaults.standard.removeObject(forKey: prefix + zone)
+        defaults.removeObject(forKey: prefix + zone)
     }
 }
 
@@ -984,10 +984,17 @@ enum ZoneOverrideStores {
 
     static var allPrefixes: [String] { stores.map { $0.prefix } }
 
-    static func clearAll(forZone zone: String) {
+    static func clearAll(forZone zone: String, defaults: UserDefaults = .standard) {
         for store in stores {
-            store.clear(forZone: zone)
+            store.clear(forZone: zone, defaults: defaults)
         }
+    }
+
+    static func storedZones(defaults: UserDefaults = .standard) -> Set<String> {
+        let prefixes = allPrefixes
+        return Set(defaults.dictionaryRepresentation().keys.compactMap { key in
+            prefixes.first(where: key.hasPrefix).map { String(key.dropFirst($0.count)) }
+        })
     }
 }
 
@@ -1016,18 +1023,20 @@ struct OverrideLogCheckpoint {
 enum PendingPublishStore {
     static let key = "net.shadowpuppet.BookLoom.pendingPublishZones"
 
-    private static var zones: Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    private static func zones(in defaults: UserDefaults) -> Set<String> {
+        Set(defaults.stringArray(forKey: key) ?? [])
     }
 
-    static func contains(_ zone: String) -> Bool { zones.contains(zone) }
+    static func contains(_ zone: String, defaults: UserDefaults = .standard) -> Bool {
+        zones(in: defaults).contains(zone)
+    }
 
-    static func insert(_ zone: String) {
+    static func insert(_ zone: String, defaults: UserDefaults = .standard) {
         guard !zone.isEmpty else { return }
-        UserDefaults.standard.set(Array(zones.union([zone])), forKey: key)
+        defaults.set(Array(zones(in: defaults).union([zone])), forKey: key)
     }
 
-    static func remove(_ zone: String) {
-        UserDefaults.standard.set(Array(zones.subtracting([zone])), forKey: key)
+    static func remove(_ zone: String, defaults: UserDefaults = .standard) {
+        defaults.set(Array(zones(in: defaults).subtracting([zone])), forKey: key)
     }
 }

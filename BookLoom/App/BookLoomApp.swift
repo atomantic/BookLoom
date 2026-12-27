@@ -159,6 +159,16 @@ struct BookLoomApp: App {
                     }
                 )
             }
+            // Hosted tests keep their own zone state in the standard defaults.
+            if !Features.isRunningTests {
+                SharedClubSync.sweepDeletedClubState(
+                    presentation: bootstrap.presentation,
+                    sampleDataEnabled: sampleDataEnabled,
+                    fetchClubZones: {
+                        Set(try container.mainContext.fetch(FetchDescriptor<BookClub>()).map(\.cloudZoneName))
+                    }
+                )
+            }
             if !memberIdentity.isConfigured {
                 await BookLoomDataReset.retryPendingCloudKitCleanup(context: container.mainContext)
             }
