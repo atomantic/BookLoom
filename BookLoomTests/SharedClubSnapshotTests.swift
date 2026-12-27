@@ -6645,6 +6645,50 @@ final class SharedClubSnapshotTests: XCTestCase {
 
         try context.save()
 
+        let overrideDate = Date(timeIntervalSince1970: 2_500)
+        club.recordStatusOverride(StatusOverrideEntry(
+            submissionSelectionID: "sel-eve-phone",
+            statusRaw: BookSubmissionStatus.current.rawValue,
+            pickedAt: overrideDate,
+            completedAt: nil,
+            occurredAt: overrideDate,
+            actorMemberID: "member-eve-mac"
+        ))
+        club.recordSubmissionDetailsOverride(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: "sel-eve-phone",
+            title: "Unpublished Phone Book: Mac Edit",
+            author: "Author",
+            isbn: "",
+            bookDescription: "",
+            publishedYear: nil,
+            coverURL: "",
+            externalProvider: "",
+            externalID: "",
+            updatedAt: overrideDate,
+            actorMemberID: "member-eve-mac"
+        ))
+        club.recordStatusOverride(StatusOverrideEntry(
+            submissionSelectionID: "sel-other-deleted",
+            statusRaw: BookSubmissionStatus.current.rawValue,
+            pickedAt: overrideDate,
+            completedAt: nil,
+            occurredAt: overrideDate,
+            actorMemberID: "member-eve-mac"
+        ))
+        club.recordSubmissionDetailsOverride(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: "sel-other-deleted",
+            title: "Deleted Remote Book: Mac Edit",
+            author: "Author",
+            isbn: "",
+            bookDescription: "",
+            publishedYear: nil,
+            coverURL: "",
+            externalProvider: "",
+            externalID: "",
+            updatedAt: overrideDate,
+            actorMemberID: "member-eve-mac"
+        ))
+
         // Eve's phone has an older remote snapshot that does not yet contain
         // the newly mirrored items. Other member's snapshot keeps only the
         // shared parent objects, omitting `sel-other-deleted`.
@@ -6724,6 +6768,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<BookNote>()).count, 1)
         XCTAssertEqual(try context.fetch(FetchDescriptor<BookVote>()).count, 1)
         XCTAssertEqual(try context.fetch(FetchDescriptor<MeetingRSVP>()).count, 1)
+        XCTAssertEqual(club.statusOverrideLog.map(\.submissionSelectionID), ["sel-eve-phone"])
+        XCTAssertEqual(club.submissionDetailsOverrideLog.map(\.submissionSelectionID), ["sel-eve-phone"])
     }
 
     func test_mergeSuppressesSelfNotificationsAcrossBoundLocalDevices() throws {
