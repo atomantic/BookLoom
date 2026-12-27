@@ -371,7 +371,7 @@ enum ClubMeetingEditor {
                 hostName: meeting.hostName,
                 location: meeting.location,
                 meetingURL: meeting.meetingURL,
-                reminderOffsetsRaw: meeting.reminderOffsetsRaw,
+                reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(meeting.reminderOffsetsRaw),
                 agenda: meeting.agenda,
                 completedAt: preservedCompletedAt,
                 updatedAt: max(existing?.updatedAt ?? .distantPast, updatedAt),
@@ -397,6 +397,9 @@ enum ClubMeetingEditor {
             $0.meetingID == meeting.meetingID && $0.actorMemberID == actorMemberID
         }
         let preservedDetailsAt = existing?.effectiveDetailsUpdatedAt
+        let reminderOffsetsRaw = preservedDetailsAt != nil
+            ? existing?.reminderOffsetsRaw ?? meeting.reminderOffsetsRaw
+            : meeting.reminderOffsetsRaw
         club.recordMeetingOverride(
             MeetingOverrideEntry(
                 meetingID: meeting.meetingID,
@@ -405,7 +408,7 @@ enum ClubMeetingEditor {
                 hostName: preservedDetailsAt != nil ? (existing?.hostName ?? meeting.hostName) : meeting.hostName,
                 location: preservedDetailsAt != nil ? (existing?.location ?? meeting.location) : meeting.location,
                 meetingURL: preservedDetailsAt != nil ? (existing?.meetingURL ?? meeting.meetingURL) : meeting.meetingURL,
-                reminderOffsetsRaw: preservedDetailsAt != nil ? (existing?.reminderOffsetsRaw ?? meeting.reminderOffsetsRaw) : meeting.reminderOffsetsRaw,
+                reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(reminderOffsetsRaw),
                 agenda: preservedDetailsAt != nil ? (existing?.agenda ?? meeting.agenda) : meeting.agenda,
                 completedAt: meeting.completedAt,
                 updatedAt: max(existing?.updatedAt ?? .distantPast, updatedAt),

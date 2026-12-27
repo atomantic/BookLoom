@@ -210,60 +210,12 @@ enum MemberShareSnapshotStore {
             }
         let detailsOverrides = club.submissionDetailsOverrideLog
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
-            .map {
-                MemberShareSnapshot.SubmissionDetailsOverride(
-                    submissionSelectionID: $0.submissionSelectionID,
-                    title: $0.title,
-                    author: $0.author,
-                    isbn: $0.isbn,
-                    bookDescription: $0.bookDescription,
-                    publishedYear: $0.publishedYear,
-                    coverURL: $0.coverURL,
-                    externalProvider: $0.externalProvider,
-                    externalID: $0.externalID,
-                    updatedAt: $0.updatedAt,
-                    actorMemberID: $0.actorMemberID
-                )
-            }
         let deletedSubmissions = club.submissionDeletionLog
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
-            .map {
-                MemberShareSnapshot.SubmissionDeletion(
-                    submissionSelectionID: $0.submissionSelectionID,
-                    deletedAt: $0.deletedAt,
-                    actorMemberID: $0.actorMemberID
-                )
-            }
         let pollOverrides = club.pollOverrideLog
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
-            .map {
-                MemberShareSnapshot.PollOverride(
-                    pollID: $0.pollID,
-                    statusRaw: $0.statusRaw,
-                    winnerSubmissionID: $0.winnerSubmissionID,
-                    updatedAt: $0.updatedAt,
-                    actorMemberID: $0.actorMemberID
-                )
-            }
         let meetingOverrides = club.meetingOverrideLog
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
-            .map {
-                MemberShareSnapshot.MeetingOverride(
-                    meetingID: $0.meetingID,
-                    title: $0.title,
-                    scheduledAt: $0.scheduledAt,
-                    hostName: $0.hostName,
-                    location: $0.location,
-                    meetingURL: $0.meetingURL,
-                    reminderOffsetsRaw: $0.reminderOffsetsRaw,
-                    agenda: $0.agenda,
-                    completedAt: $0.completedAt,
-                    updatedAt: $0.updatedAt,
-                    actorMemberID: $0.actorMemberID,
-                    detailsUpdatedAt: $0.detailsUpdatedAt,
-                    completionUpdatedAt: $0.completionUpdatedAt
-                )
-            }
 
         return MemberShareSnapshot(
             capturedAt: capturedAt,

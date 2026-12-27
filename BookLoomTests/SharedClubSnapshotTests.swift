@@ -7,21 +7,10 @@ import XCTest
 
 @MainActor
 final class SharedClubSnapshotTests: XCTestCase {
-    /// `MemberShareSnapshotStore.merge` prunes acknowledged overrides into the
-    /// per-zone UserDefaults-backed stores (Status/SubmissionDetails/Submission
-    /// Deletion), keyed by `cloudZoneName`. Clearing every key under those store
-    /// prefixes after each test prevents global-state leakage across runs and
-    /// across test targets that share the standard defaults domain. Scanning by
-    /// prefix (rather than a hardcoded zone list) keeps this correct when new
-    /// tests introduce new zones.
+    /// Reset the per-zone override logs so tests sharing a defaults domain
+    /// can use the same zone names independently.
     override func tearDown() {
-        let prefixes = [
-            StatusOverrideStore.prefix,
-            SubmissionDetailsOverrideStore.prefix,
-            SubmissionDeletionStore.prefix,
-            PollOverrideStore.prefix,
-            MeetingOverrideStore.prefix
-        ]
+        let prefixes = ZoneOverrideStores.allPrefixes
         let defaults = UserDefaults.standard
         for key in defaults.dictionaryRepresentation().keys
         where prefixes.contains(where: key.hasPrefix) {

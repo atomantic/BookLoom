@@ -61,12 +61,7 @@ final class StableObjectIDTests: XCTestCase {
         club.cloudZoneName = "Stable-ID-\(UUID().uuidString)"
         context.insert(club)
         try context.save()
-        defer {
-            for prefix in [StatusOverrideStore.prefix, SubmissionDetailsOverrideStore.prefix,
-                           SubmissionDeletionStore.prefix, PollOverrideStore.prefix, MeetingOverrideStore.prefix] {
-                UserDefaults.standard.removeObject(forKey: prefix + club.cloudZoneName)
-            }
-        }
+        defer { ZoneOverrideStores.clearAll(forZone: club.cloudZoneName) }
 
         try MemberShareSnapshotStore.merge(
             snapshots: [readerSnapshot(replacing: Set(IDField.allCases), with: " \t ")],

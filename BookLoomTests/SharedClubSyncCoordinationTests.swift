@@ -783,11 +783,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             "member-bob": "cloud-bob"
         ]
         context.insert(club)
-        defer {
-            StatusOverrideStore.clear(forZone: club.cloudZoneName)
-            SubmissionDetailsOverrideStore.clear(forZone: club.cloudZoneName)
-            SubmissionDeletionStore.clear(forZone: club.cloudZoneName)
-        }
+        defer { ZoneOverrideStores.clearAll(forZone: club.cloudZoneName) }
 
         let completedAt = Date(timeIntervalSince1970: 4_000)
         club.recordStatusOverride(
