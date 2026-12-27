@@ -54,6 +54,7 @@ final class ClubActionCoordinator {
     func assignCurrent(_ submission: BookSubmission, in club: BookClub) -> Bool {
         saveClubChanges(club) {
             SelectionPollCoordinator.promoteWinner(submission, in: club, actorMemberID: localMemberID)
+            SelectionPollCoordinator.closePolls(picking: submission, in: club, actorMemberID: localMemberID)
             DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
         }
     }
