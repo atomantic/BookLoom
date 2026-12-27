@@ -13,6 +13,20 @@ enum ManualCoverProcessing {
     /// any current device.
     static let thumbnailPixelSize: CGFloat = 800
 
+    /// Decode image data into a bounded thumbnail so remote covers cannot
+    /// allocate a full-size bitmap while SwiftUI renders a tile or preview.
+    static func decodeThumbnail(_ data: Data, maxPixelSize: CGFloat = 900) -> CGImage? {
+        guard !data.isEmpty, maxPixelSize.isFinite, maxPixelSize >= 1,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize),
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
     /// Downsample + JPEG-encode the picked image so it fits within
     /// `maxOutputBytes`. Returns nil if the input is too large to decode,
     /// the format is unsupported, or no quality step compresses small enough.

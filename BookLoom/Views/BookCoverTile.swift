@@ -1,9 +1,4 @@
 import SwiftUI
-#if os(iOS)
-import UIKit
-#elseif os(macOS)
-import AppKit
-#endif
 
 struct BookCoverTile: View {
     let title: String
@@ -12,7 +7,7 @@ struct BookCoverTile: View {
     var width: CGFloat = 58
     var height: CGFloat = 78
 
-    @State private var cachedCoverData: Data?
+    @State private var cachedCoverImage: Image?
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -49,10 +44,21 @@ struct BookCoverTile: View {
         .accessibilityLabel(title.isEmpty ? "Untitled book" : title)
         .task(id: coverURL?.absoluteString ?? "") {
             guard let coverURL else {
-                cachedCoverData = nil
+                cachedCoverImage = nil
                 return
             }
-            cachedCoverData = await BookCoverCache.shared.data(for: coverURL)
+            guard let data = await BookCoverCache.shared.data(for: coverURL) else {
+                cachedCoverImage = nil
+                return
+            }
+            let thumbnail = await Task.detached(priority: .utility) {
+                ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: 400)
+            }.value
+            guard !Task.isCancelled, let thumbnail else {
+                cachedCoverImage = nil
+                return
+            }
+            cachedCoverImage = Image(decorative: thumbnail, scale: 1)
         }
     }
 
@@ -65,17 +71,6 @@ struct BookCoverTile: View {
         } else {
             placeholder
         }
-    }
-
-    private var cachedCoverImage: Image? {
-        guard let coverData = cachedCoverData else { return nil }
-        #if os(iOS)
-        return UIImage(data: coverData).map { Image(uiImage: $0) }
-        #elseif os(macOS)
-        return NSImage(data: coverData).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
     }
 
     private var placeholder: some View {
@@ -121,7 +116,7 @@ struct BookCoverZoomView: View {
     var coverURL: URL? = nil
     let onDismiss: () -> Void
 
-    @State private var cachedCoverData: Data?
+    @State private var cachedCoverImage: Image?
 
     var body: some View {
         GeometryReader { proxy in
@@ -176,10 +171,21 @@ struct BookCoverZoomView: View {
         .accessibilityLabel("Enlarged cover for \(title.isEmpty ? "Untitled book" : title)")
         .task(id: coverURL?.absoluteString ?? "") {
             guard let coverURL else {
-                cachedCoverData = nil
+                cachedCoverImage = nil
                 return
             }
-            cachedCoverData = await BookCoverCache.shared.data(for: coverURL)
+            guard let data = await BookCoverCache.shared.data(for: coverURL) else {
+                cachedCoverImage = nil
+                return
+            }
+            let thumbnail = await Task.detached(priority: .utility) {
+                ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: 900)
+            }.value
+            guard !Task.isCancelled, let thumbnail else {
+                cachedCoverImage = nil
+                return
+            }
+            cachedCoverImage = Image(decorative: thumbnail, scale: 1)
         }
     }
 
@@ -225,16 +231,5 @@ struct BookCoverZoomView: View {
         )
         .shadow(color: .black.opacity(0.46), radius: 24, y: 14)
         .accessibilityHidden(true)
-    }
-
-    private var cachedCoverImage: Image? {
-        guard let coverData = cachedCoverData else { return nil }
-        #if os(iOS)
-        return UIImage(data: coverData).map { Image(uiImage: $0) }
-        #elseif os(macOS)
-        return NSImage(data: coverData).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
     }
 }

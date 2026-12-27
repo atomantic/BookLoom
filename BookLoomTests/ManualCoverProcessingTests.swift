@@ -40,6 +40,43 @@ final class ManualCoverProcessingTests: XCTestCase {
         XCTAssertLessThanOrEqual(compressed.count, ManualCoverProcessing.maxOutputBytes)
     }
 
+    func test_decodeThumbnail_boundsLargeImageDimensions() throws {
+        let bytes = try makeSolidPNG(pixelSize: 4000)
+        XCTAssertLessThan(bytes.count, ManualCoverProcessing.maxOutputBytes,
+                          "Synthetic PNG should be under the remote transfer cap")
+
+        let maxPixelSize: CGFloat = 400
+        let image = try XCTUnwrap(ManualCoverProcessing.decodeThumbnail(bytes, maxPixelSize: maxPixelSize))
+        XCTAssertLessThanOrEqual(CGFloat(image.width), maxPixelSize)
+        XCTAssertLessThanOrEqual(CGFloat(image.height), maxPixelSize)
+    }
+
+    func test_decodeThumbnail_returnsNilForInvalidData() {
+        XCTAssertNil(ManualCoverProcessing.decodeThumbnail(Data("not an image".utf8)))
+    }
+
+    private func makeSolidPNG(pixelSize: Int) throws -> Data {
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: pixelSize,
+            height: pixelSize,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.28, green: 0.42, blue: 0.61, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+        let image = try XCTUnwrap(context.makeImage())
+        let mutable = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(mutable as CFMutableData, UTType.png.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return mutable as Data
+    }
+
     private func makeJPEG(pixelSize: Int, quality: Double) throws -> Data {
         let width = pixelSize
         let height = pixelSize
