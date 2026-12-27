@@ -20,6 +20,7 @@ private struct DesktopLibraryShelfView: View {
     @Query(sort: \BookClub.createdAt, order: .reverse) private var clubs: [BookClub]
     @Query private var filteredBooks: [LibraryBook]
     @Query private var selectedBooks: [LibraryBook]
+    private let showsAllBooks: Bool
 
     @Binding var searchText: String
     @Binding var filter: LibraryBookFilter
@@ -33,7 +34,9 @@ private struct DesktopLibraryShelfView: View {
         _filter = filter
         _selectedBookID = selectedBookID
         let query = LibraryShelfQuery(filter: filter.wrappedValue, searchText: searchText.wrappedValue)
-        _filteredBooks = Query(query.fetchDescriptor)
+        let descriptor = query.fetchDescriptor
+        _filteredBooks = Query(descriptor)
+        showsAllBooks = descriptor.predicate == nil
 
         // Keep the selected detail live even when it falls outside the active query.
         if let id = selectedBookID.wrappedValue {
@@ -145,7 +148,13 @@ private struct DesktopLibraryShelfView: View {
 
     private var librarySidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LibrarySummaryHeader(importCount: goodreadsInbox.pending.count)
+            Group {
+                if showsAllBooks {
+                    LibrarySummaryHeader(books: filteredBooks, importCount: goodreadsInbox.pending.count)
+                } else {
+                    LibraryFullShelfSummary(importCount: goodreadsInbox.pending.count)
+                }
+            }
             .padding(.horizontal, 14)
             .padding(.top, 14)
 
@@ -283,8 +292,17 @@ private enum DesktopLibrarySidebar: String, Identifiable {
     var id: String { rawValue }
 }
 
-private struct LibrarySummaryHeader: View {
+private struct LibraryFullShelfSummary: View {
     @Query private var books: [LibraryBook]
+    let importCount: Int
+
+    var body: some View {
+        LibrarySummaryHeader(books: books, importCount: importCount)
+    }
+}
+
+private struct LibrarySummaryHeader: View {
+    let books: [LibraryBook]
     let importCount: Int
 
     var body: some View {
