@@ -36,6 +36,7 @@ final class GoodreadsImportInbox {
     private var prefetching: Set<URL> = []
     private var failedThisSession: Set<URL> = []
     private var pendingPrefetchURLs: [URL] = []
+    private var prefetchServicesByURL: [URL: BookMetadataService] = [:]
     private var prefetchTask: Task<Void, Never>?
     private let defaults: UserDefaults?
     /// Lets removing an entry also remove a manual cover only it referenced.
@@ -210,21 +211,29 @@ final class GoodreadsImportInbox {
         refresh()
         for item in pending where shouldPrefetch(item) {
             pendingPrefetchURLs.append(item.url)
+            prefetchServicesByURL[item.url] = metadataService
             prefetching.insert(item.url)
         }
         guard prefetchTask == nil, !pendingPrefetchURLs.isEmpty else { return }
         prefetchTask = Task { [weak self] in
-            await self?.drainPrefetchQueue(service: metadataService)
+            await self?.drainPrefetchQueue()
         }
     }
 
-    private func drainPrefetchQueue(service: BookMetadataService) async {
+    private func drainPrefetchQueue() async {
         while !Task.isCancelled, !pendingPrefetchURLs.isEmpty {
             let url = pendingPrefetchURLs.removeFirst()
+            guard let service = prefetchServicesByURL.removeValue(forKey: url) else {
+                prefetching.remove(url)
+                continue
+            }
             await runPrefetch(url, service: service)
         }
         if Task.isCancelled {
-            for url in pendingPrefetchURLs { prefetching.remove(url) }
+            for url in pendingPrefetchURLs {
+                prefetching.remove(url)
+                prefetchServicesByURL.removeValue(forKey: url)
+            }
             pendingPrefetchURLs.removeAll()
         }
         prefetchTask = nil
@@ -270,6 +279,7 @@ final class GoodreadsImportInbox {
         skippedThisSession.remove(url)
         prefetching.remove(url)
         pendingPrefetchURLs.removeAll { $0 == url }
+        prefetchServicesByURL.removeValue(forKey: url)
         failedThisSession.remove(url)
     }
 }

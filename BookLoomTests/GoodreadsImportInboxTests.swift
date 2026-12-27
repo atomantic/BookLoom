@@ -190,48 +190,79 @@ final class GoodreadsImportInboxTests: XCTestCase {
         XCTAssertNil(inbox.presentedItem, "A submission moved to the Shelf is not freshly added — it should not auto-prompt")
     }
 
-    func test_prefetchAllSerializesOverlappingCalls() async {
+    func test_prefetchAllSerializesOverlappingCallsAndUsesEachCallService() async {
         let first = URL(string: "https://www.goodreads.com/book/show/501")!
         let second = URL(string: "https://www.goodreads.com/book/show/502")!
         let firstStarted = expectation(description: "first Goodreads request started")
         let secondStarted = expectation(description: "second Goodreads request started")
-        SerialPrefetchURLProtocol.reset {
-            if $0.url == first { firstStarted.fulfill() }
-            if $0.url == second { secondStarted.fulfill() }
+        let secondStartedWhileFirstHeld = expectation(description: "second request waits for the first response")
+        secondStartedWhileFirstHeld.isInverted = true
+        SerialPrefetchURLProtocol.reset(heldURL: first) { request, sessionLabel, firstIsHeld in
+            if request.url == first && sessionLabel == "first" { firstStarted.fulfill() }
+            if request.url == second && sessionLabel == "second" { secondStarted.fulfill() }
+            if request.url == second && firstIsHeld { secondStartedWhileFirstHeld.fulfill() }
         }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SerialPrefetchURLProtocol.self]
-        let service = BookMetadataService(urlSession: URLSession(configuration: configuration), cache: nil)
+        let firstService = makePrefetchService(protocolClass: FirstSerialPrefetchURLProtocol.self)
+        let secondService = makePrefetchService(protocolClass: SecondSerialPrefetchURLProtocol.self)
         SharedImportInbox.enqueue(first, defaults: defaults)
         let inbox = GoodreadsImportInbox(defaults: defaults)
 
-        inbox.prefetchAll(metadataService: service)
+        inbox.prefetchAll(metadataService: firstService)
         await fulfillment(of: [firstStarted], timeout: 2)
 
         SharedImportInbox.enqueue(second, defaults: defaults)
-        inbox.prefetchAll(metadataService: service)
+        inbox.prefetchAll(metadataService: secondService)
+        await fulfillment(of: [secondStartedWhileFirstHeld], timeout: 0.1)
+
+        SerialPrefetchURLProtocol.releaseHeldRequests()
         await fulfillment(of: [secondStarted], timeout: 2)
 
         XCTAssertEqual(SerialPrefetchURLProtocol.maximumConcurrentRequests, 1)
         XCTAssertEqual(SerialPrefetchURLProtocol.requestCount, 2)
+        XCTAssertEqual(SerialPrefetchURLProtocol.requestSessionLabels, ["first", "second"])
     }
 
+    private func makePrefetchService(protocolClass: URLProtocol.Type) -> BookMetadataService {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [protocolClass]
+        return BookMetadataService(urlSession: URLSession(configuration: configuration), cache: nil)
+    }
 }
 
-private final class SerialPrefetchURLProtocol: URLProtocol {
+private class SerialPrefetchURLProtocol: URLProtocol {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var requestStarted: ((URLRequest) -> Void)?
+    nonisolated(unsafe) private static var requestStarted: ((URLRequest, String, Bool) -> Void)?
+    nonisolated(unsafe) private static var heldURL: URL?
+    nonisolated(unsafe) private static var heldRequests: [SerialPrefetchURLProtocol] = []
     nonisolated(unsafe) private static var activeRequests = 0
     nonisolated(unsafe) private(set) static var maximumConcurrentRequests = 0
     nonisolated(unsafe) private(set) static var requestCount = 0
+    nonisolated(unsafe) private(set) static var requestSessionLabels: [String] = []
 
-    static func reset(requestStarted: @escaping (URLRequest) -> Void) {
+    class var sessionLabel: String { "shared" }
+
+    static func reset(
+        heldURL: URL,
+        requestStarted: @escaping (URLRequest, String, Bool) -> Void
+    ) {
         lock.lock()
+        self.heldURL = heldURL
+        heldRequests = []
         self.requestStarted = requestStarted
         activeRequests = 0
         maximumConcurrentRequests = 0
         requestCount = 0
+        requestSessionLabels = []
         lock.unlock()
+    }
+
+    static func releaseHeldRequests() {
+        lock.lock()
+        let held = heldRequests
+        heldRequests = []
+        heldURL = nil
+        lock.unlock()
+        held.forEach { $0.finishRequest() }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -241,12 +272,19 @@ private final class SerialPrefetchURLProtocol: URLProtocol {
         Self.lock.lock()
         Self.activeRequests += 1
         Self.requestCount += 1
+        Self.requestSessionLabels.append(type(of: self).sessionLabel)
         Self.maximumConcurrentRequests = max(Self.maximumConcurrentRequests, Self.activeRequests)
+        let shouldHold = request.url == Self.heldURL
+        if shouldHold { Self.heldRequests.append(self) }
+        let firstIsHeld = !Self.heldRequests.isEmpty
         let requestStarted = Self.requestStarted
         Self.lock.unlock()
 
-        requestStarted?(request)
-        Thread.sleep(forTimeInterval: 0.15)
+        requestStarted?(request, type(of: self).sessionLabel, firstIsHeld)
+        if !shouldHold { finishRequest() }
+    }
+
+    private func finishRequest() {
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 502,
@@ -263,4 +301,12 @@ private final class SerialPrefetchURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+private final class FirstSerialPrefetchURLProtocol: SerialPrefetchURLProtocol {
+    override class var sessionLabel: String { "first" }
+}
+
+private final class SecondSerialPrefetchURLProtocol: SerialPrefetchURLProtocol {
+    override class var sessionLabel: String { "second" }
 }
