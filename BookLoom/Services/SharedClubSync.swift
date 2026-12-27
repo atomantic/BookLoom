@@ -768,7 +768,7 @@ enum SharedClubSync {
         zoneName: String,
         context: ModelContext,
         defaults: UserDefaults = .standard,
-        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone,
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) },
         create: @MainActor () async throws -> T
     ) async throws -> T {
         try await deleteStoppedZoneIfNeeded(
@@ -793,8 +793,8 @@ enum SharedClubSync {
         zoneName: String,
         context: ModelContext,
         defaults: UserDefaults = .standard,
-        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = CloudKitSharingService.shared.stoppedZoneHasRemoteShare,
-        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = { try await CloudKitSharingService.shared.stoppedZoneHasRemoteShare(zoneName: $0) },
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) }
     ) async throws {
         if let deletion = stoppedZoneDeletions[zoneName] {
             return try await deletion.value
@@ -840,8 +840,8 @@ enum SharedClubSync {
     static func retryPendingStoppedZones(
         context: ModelContext,
         defaults: UserDefaults = .standard,
-        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = CloudKitSharingService.shared.stoppedZoneHasRemoteShare,
-        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = { try await CloudKitSharingService.shared.stoppedZoneHasRemoteShare(zoneName: $0) },
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) }
     ) async throws {
         var firstFailure: Error?
         for zoneName in pendingStoppedZones(defaults: defaults).sorted() {
