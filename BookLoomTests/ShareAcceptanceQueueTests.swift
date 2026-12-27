@@ -169,6 +169,24 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         }
     }
 
+    func testMixedPartialFailureOnlyExpiresInviteWhenAllItemsAreTerminal() {
+        let firstID = CKRecord.ID(recordName: "Share-Test-1")
+        let secondID = CKRecord.ID(recordName: "Share-Test-2")
+        let missing = NSError(domain: CKErrorDomain, code: CKError.unknownItem.rawValue)
+
+        for code in [CKError.requestRateLimited, .serviceUnavailable, .zoneBusy, .internalError, .zoneNotFound] {
+            let otherFailure = NSError(domain: CKErrorDomain, code: code.rawValue)
+            let mixed = NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+                CKPartialErrorsByItemIDKey: [firstID: missing, secondID: otherFailure]
+            ])
+
+            XCTAssertEqual(ShareAcceptance.isRetryable(mixed), code != .zoneNotFound)
+            let message = ShareAcceptance.failureMessage(for: mixed)
+            XCTAssertEqual(message.contains("no longer grants access"), code == .zoneNotFound)
+            XCTAssertEqual(message.contains("iCloud is busy"), [.requestRateLimited, .serviceUnavailable, .zoneBusy].contains(code))
+        }
+    }
+
     func testDeletedAndRevokedShareErrorsAreNotRetryable() {
         for code in [CKError.unknownItem, .zoneNotFound, .userDeletedZone] {
             let error = NSError(domain: CKErrorDomain, code: code.rawValue)

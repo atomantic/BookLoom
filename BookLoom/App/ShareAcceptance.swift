@@ -205,6 +205,8 @@ enum ShareAcceptance {
             return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
         case .networkUnavailable:
             return networkFailureMessage
+        case .serviceBusy:
+            return "iCloud is busy right now. Wait a moment, then try joining the book club again."
         case .invitationExpired:
             return expiredInvitationMessage
         case .unknown:
@@ -228,6 +230,7 @@ enum ShareAcceptance {
         case notAuthenticated
         case accountTemporarilyUnavailable
         case networkUnavailable
+        case serviceBusy
         case invitationExpired
         case unknown
     }
@@ -241,18 +244,34 @@ enum ShareAcceptance {
         if candidates.contains(where: isNotAuthenticatedError) { return .notAuthenticated }
         if candidates.contains(where: isAccountTemporarilyUnavailableError) { return .accountTemporarilyUnavailable }
         if candidates.contains(where: isNetworkFailure) { return .networkUnavailable }
-        if candidates.contains(where: isExpiredInvitationError) { return .invitationExpired }
+        if candidates.contains(where: isServiceBusyError) { return .serviceBusy }
+        if confirmsExpiredInvitation(error) { return .invitationExpired }
         return .unknown
     }
 
-    private static func isExpiredInvitationError(_ error: Error) -> Bool {
+    private static func confirmsExpiredInvitation(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        guard nsError.domain == CKErrorDomain else { return false }
+        switch nsError.code {
+        case CKError.permissionFailure.rawValue, CKError.unknownItem.rawValue,
+             CKError.zoneNotFound.rawValue, CKError.userDeletedZone.rawValue:
+            return true
+        default:
+            // A terminal error on one record does not establish that another
+            // record's unexplained failure also expired the invitation.
+            guard let partials = nsError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error],
+                  !partials.isEmpty else { return false }
+            return partials.values.allSatisfy(confirmsExpiredInvitation)
+        }
+    }
+
+    private static func isServiceBusyError(_ error: Error) -> Bool {
         let nsError = error as NSError
         guard nsError.domain == CKErrorDomain else { return false }
         return [
-            CKError.permissionFailure.rawValue,
-            CKError.unknownItem.rawValue,
-            CKError.zoneNotFound.rawValue,
-            CKError.userDeletedZone.rawValue
+            CKError.requestRateLimited.rawValue,
+            CKError.serviceUnavailable.rawValue,
+            CKError.zoneBusy.rawValue
         ].contains(nsError.code)
     }
 
