@@ -279,9 +279,10 @@ extension MemberShareSnapshotStore {
         let previousReminderDetails = meetingsByID.mapValues(MeetingReminderScheduler.reminderDetails)
 
         // 3. Compute canonical sets from snapshots.
+        let maxOverrideRevisionDate = now.addingTimeInterval(300)
         var canonicalSubmissions: [String: MemberShareSnapshot.SubmissionPayload] = [:]
-        var statusOverridesByID: [String: [MemberShareSnapshot.StatusOverride]] = [:]
-        var detailsOverridesByID: [String: [MemberShareSnapshot.SubmissionDetailsOverride]] = [:]
+        var latestStatusOverridesByID: [String: MemberShareSnapshot.StatusOverride] = [:]
+        var latestDetailsOverridesByID: [String: MemberShareSnapshot.SubmissionDetailsOverride] = [:]
         var deletionsByID: [String: [MemberShareSnapshot.SubmissionDeletion]] = [:]
         var canonicalPrompts: [String: MemberShareSnapshot.PromptPayload] = [:]
         var canonicalPolls: [String: MemberShareSnapshot.PollPayload] = [:]
@@ -298,11 +299,17 @@ extension MemberShareSnapshotStore {
             for sub in snap.submissions {
                 canonicalSubmissions[sub.selectionID] = sub
             }
-            for ov in snap.statusOverrides {
-                statusOverridesByID[ov.submissionSelectionID, default: []].append(ov)
+            for override in snap.statusOverrides where override.occurredAt <= maxOverrideRevisionDate {
+                let selectionID = override.submissionSelectionID
+                if let existing = latestStatusOverridesByID[selectionID],
+                   !statusOverridePrecedes(existing, override) { continue }
+                latestStatusOverridesByID[selectionID] = override
             }
-            for override in snap.detailsOverrides ?? [] {
-                detailsOverridesByID[override.submissionSelectionID, default: []].append(override)
+            for override in snap.detailsOverrides ?? [] where override.updatedAt <= maxOverrideRevisionDate {
+                let selectionID = override.submissionSelectionID
+                if let existing = latestDetailsOverridesByID[selectionID],
+                   !detailsOverridePrecedes(existing, override) { continue }
+                latestDetailsOverridesByID[selectionID] = override
             }
             for deletion in snap.deletedSubmissions ?? [] {
                 deletionsByID[deletion.submissionSelectionID, default: []].append(deletion)
@@ -381,7 +388,7 @@ extension MemberShareSnapshotStore {
             submission.externalID = payload.externalID
             submission.coverData = nil
 
-            if let latestDetails = detailsOverridesByID[selectionID]?.max(by: { $0.updatedAt < $1.updatedAt }) {
+            if let latestDetails = latestDetailsOverridesByID[selectionID] {
                 submission.title = latestDetails.title
                 submission.author = latestDetails.author
                 submission.isbn = latestDetails.isbn
@@ -393,8 +400,7 @@ extension MemberShareSnapshotStore {
                 submission.coverData = nil
             }
 
-            let overrides = statusOverridesByID[selectionID] ?? []
-            if let latest = overrides.max(by: { $0.occurredAt < $1.occurredAt }) {
+            if let latest = latestStatusOverridesByID[selectionID] {
                 submission.statusRaw = latest.statusRaw
                 submission.pickedAt = latest.pickedAt
                 submission.completedAt = latest.completedAt
@@ -445,7 +451,6 @@ extension MemberShareSnapshotStore {
         }
 
         // 7. Upsert polls.
-        let maxOverrideRevisionDate = now.addingTimeInterval(300)
         for (pollID, payload) in canonicalPolls {
             let poll: SelectionPoll
             let isNewPoll: Bool
@@ -852,7 +857,7 @@ extension MemberShareSnapshotStore {
                 previousPollIDs: preMergePollIDs,
                 previousMeetingIDs: preMergeMeetingIDs,
                 canonicalSubmissions: Array(canonicalSubmissions.values),
-                canonicalStatusOverrides: statusOverridesByID.values.flatMap { $0 },
+                canonicalStatusOverrides: Array(latestStatusOverridesByID.values),
                 canonicalRatings: Array(ratingsByKey.values),
                 canonicalNotes: Array(notesByKey.values),
                 canonicalPrompts: Array(canonicalPrompts.values),
@@ -860,7 +865,7 @@ extension MemberShareSnapshotStore {
                 canonicalMeetings: Array(canonicalMeetings.values),
                 localMemberID: localMemberID,
                 localMemberIDs: club.relatedMemberIDs(to: localMemberID),
-                sinceCapturedAt: baseline
+                sinceCapturedAt: min(baseline, now)
             )
         } else {
             notificationEvents = []
@@ -878,8 +883,9 @@ extension MemberShareSnapshotStore {
             }
         }
 
-        let latestCaptureAt = activeSnapshots.map(\.capturedAt).max() ?? .now
-        club.lastSharedSnapshotAt = latestCaptureAt
+        // The notification cursor follows the latest trustworthy capture even
+        // when a different snapshot's clock is ahead.
+        club.lastSharedSnapshotAt = activeSnapshots.lazy.map(\.capturedAt).filter { $0 <= now }.max() ?? now
 
         let activePersonKeys = Set(activeSnapshots.map { memberKey($0.authorMemberID) })
             .union(preservedPersonKeys)
@@ -917,7 +923,8 @@ extension MemberShareSnapshotStore {
                 remoteSnapshots: activeRemoteSnapshots,
                 localSnapshot: localSnapshot,
                 localMemberID: localMemberID,
-                allowPruning: preservingMemberIDs.isEmpty
+                allowPruning: preservingMemberIDs.isEmpty,
+                maxRevisionDate: maxOverrideRevisionDate
             )
             club.adoptUnconvergedLocalRemotePollAndMeetingOverrides(
                 from: activeRemoteSnapshots,
@@ -947,6 +954,38 @@ extension MemberShareSnapshotStore {
     }
 
     // MARK: - Merge helpers
+
+    private static func statusOverridePrecedes(
+        _ lhs: MemberShareSnapshot.StatusOverride,
+        _ rhs: MemberShareSnapshot.StatusOverride
+    ) -> Bool {
+        if lhs.occurredAt != rhs.occurredAt { return lhs.occurredAt < rhs.occurredAt }
+        if lhs.statusRaw != rhs.statusRaw { return lhs.statusRaw < rhs.statusRaw }
+        if lhs.pickedAt != rhs.pickedAt { return optionalValuePrecedes(lhs.pickedAt, rhs.pickedAt) }
+        return optionalValuePrecedes(lhs.completedAt, rhs.completedAt)
+    }
+
+    private static func detailsOverridePrecedes(
+        _ lhs: MemberShareSnapshot.SubmissionDetailsOverride,
+        _ rhs: MemberShareSnapshot.SubmissionDetailsOverride
+    ) -> Bool {
+        let lhsRevision = OverrideRevision(updatedAt: lhs.updatedAt, actorMemberID: lhs.actorMemberID)
+        let rhsRevision = OverrideRevision(updatedAt: rhs.updatedAt, actorMemberID: rhs.actorMemberID)
+        if lhsRevision != rhsRevision { return lhsRevision < rhsRevision }
+        let lhsFields = [
+            lhs.title, lhs.author, lhs.isbn, lhs.bookDescription, lhs.coverURL, lhs.externalProvider, lhs.externalID
+        ]
+        let rhsFields = [
+            rhs.title, rhs.author, rhs.isbn, rhs.bookDescription, rhs.coverURL, rhs.externalProvider, rhs.externalID
+        ]
+        if lhsFields != rhsFields { return lhsFields.lexicographicallyPrecedes(rhsFields) }
+        return optionalValuePrecedes(lhs.publishedYear, rhs.publishedYear)
+    }
+
+    private static func optionalValuePrecedes<T: Comparable>(_ lhs: T?, _ rhs: T?) -> Bool {
+        guard let rhs else { return false }
+        return lhs.map { $0 < rhs } ?? true
+    }
 
     private static func clubMetaVersion(_ snapshot: MemberShareSnapshot) -> Date {
         guard let meta = snapshot.clubMeta else { return .distantPast }

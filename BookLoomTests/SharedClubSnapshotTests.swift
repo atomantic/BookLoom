@@ -4647,6 +4647,213 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(club.statusOverrideLog.isEmpty)
     }
 
+    func test_futureSubmissionOverridesAreIgnoredAndValidOverridesStillApply() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-FutureOverrides", in: context)
+        let now = Date(timeIntervalSince1970: 2_000)
+        let owner = MemberShareSnapshot(
+            capturedAt: now,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        let future = submissionOverrideSnapshot(
+            memberID: "member-bob", revisionDate: now.addingTimeInterval(301),
+            status: .current, title: "Future title"
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner], into: club, context: context, localMemberID: "member-eve", now: now,
+            notify: { _ in }
+        )
+        let selectionKey = BookLoomNotificationPreferences.selectionKey
+        let defaults = UserDefaults.standard
+        let previousPreference = defaults.object(forKey: selectionKey)
+        defaults.set(true, forKey: selectionKey)
+        defer { defaults.set(previousPreference, forKey: selectionKey) }
+        var events: [BookLoomNotificationEvent] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner, future], into: club, context: context, localMemberID: "member-eve", now: now,
+            notify: { events.append(contentsOf: $0) }
+        )
+        let submission = try XCTUnwrap(club.submissions?.first)
+        XCTAssertEqual(submission.status, .proposed)
+        XCTAssertEqual(submission.title, "Piranesi")
+        XCTAssertEqual(submission.coverURL, "")
+        XCTAssertFalse(events.contains { $0.kind == .selection })
+
+        let valid = submissionOverrideSnapshot(
+            memberID: "member-eve", revisionDate: now.addingTimeInterval(300),
+            status: .current, title: "Revised title"
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner, future, valid], into: club, context: context, localMemberID: "member-eve", now: now,
+            notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertEqual(submission.status, .current)
+        XCTAssertEqual(submission.title, "Revised title")
+        XCTAssertEqual(submission.coverURL, "https://example.com/member-eve.jpg")
+        XCTAssertTrue(events.contains { $0.kind == .selection })
+    }
+
+    func test_futureSubmissionOverridesCannotReplaceOrPrunePendingLocalOverrides() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-FutureOverrideConvergence", in: context)
+        let now = Date(timeIntervalSince1970: 2_000)
+        let owner = MemberShareSnapshot(
+            capturedAt: now,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        let local = submissionOverrideSnapshot(
+            memberID: "member-eve", revisionDate: now,
+            status: .current, title: "Pending title"
+        )
+        let localStatus = try XCTUnwrap(local.statusOverrides.first)
+        let localDetails = try XCTUnwrap(local.detailsOverrides?.first)
+        club.recordStatusOverride(StatusOverrideEntry(
+            submissionSelectionID: localStatus.submissionSelectionID,
+            statusRaw: localStatus.statusRaw,
+            pickedAt: localStatus.pickedAt,
+            completedAt: localStatus.completedAt,
+            occurredAt: localStatus.occurredAt,
+            actorMemberID: local.authorMemberID
+        ))
+        club.recordSubmissionDetailsOverride(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: localDetails.submissionSelectionID,
+            title: localDetails.title,
+            author: localDetails.author,
+            isbn: localDetails.isbn,
+            bookDescription: localDetails.bookDescription,
+            publishedYear: localDetails.publishedYear,
+            coverURL: localDetails.coverURL,
+            externalProvider: localDetails.externalProvider,
+            externalID: localDetails.externalID,
+            updatedAt: localDetails.updatedAt,
+            actorMemberID: localDetails.actorMemberID
+        ))
+        let expectedStatusLog = club.statusOverrideLog
+        let expectedDetailsLog = club.submissionDetailsOverrideLog
+        let sameAuthor = submissionOverrideSnapshot(
+            memberID: "member-eve", revisionDate: .distantFuture,
+            status: .completed, title: "Future title from another device"
+        )
+        let anotherAuthor = submissionOverrideSnapshot(
+            memberID: "member-bob", revisionDate: .distantFuture,
+            status: .completed, title: "Future title from another member"
+        )
+
+        for preservingMemberIDs: Set<String> in [["member-missing"], []] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: [owner, sameAuthor, anotherAuthor], localSnapshot: local,
+                into: club, context: context, localMemberID: local.authorMemberID, now: now,
+                preservingMemberIDs: preservingMemberIDs, notify: { _ in }
+            )
+            let submission = try XCTUnwrap(club.submissions?.first)
+            XCTAssertEqual(submission.status, .current)
+            XCTAssertEqual(submission.title, "Pending title")
+            XCTAssertEqual(club.statusOverrideLog, expectedStatusLog)
+            XCTAssertEqual(club.submissionDetailsOverrideLog, expectedDetailsLog)
+        }
+    }
+
+    func test_equalSubmissionOverrideRevisionsResolveIndependentlyOfSnapshotOrder() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-EqualSubmissionRevisions", in: context)
+        let now = Date(timeIntervalSince1970: 2_000)
+        let owner = MemberShareSnapshot(
+            capturedAt: now,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "sel-piranesi", title: "Piranesi")]
+        )
+        let bob = submissionOverrideSnapshot(
+            memberID: "member-bob", revisionDate: now, status: .completed, title: "Bob's title"
+        )
+        let eve = submissionOverrideSnapshot(
+            memberID: "member-eve", revisionDate: now, status: .current, title: "Eve's title"
+        )
+
+        for snapshots in [[owner, bob, eve], [owner, eve, bob]] {
+            try MemberShareSnapshotStore.merge(
+                snapshots: snapshots, into: club, context: context, localMemberID: "member-alex", now: now,
+                notify: { _ in }
+            )
+            let submission = try XCTUnwrap(club.submissions?.first)
+            XCTAssertEqual(submission.status, .current)
+            XCTAssertEqual(submission.title, "Eve's title")
+        }
+    }
+
+    func test_futureSnapshotCaptureDoesNotSilenceSubsequentRatingsAndNotes() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-FutureCapture", in: context)
+        let now = Date(timeIntervalSince1970: 2_000)
+        let future = MemberShareSnapshot(
+            capturedAt: .distantFuture, authorMemberID: "member-bob", authorName: "Bob"
+        )
+        let discussionKey = BookLoomNotificationPreferences.discussionKey
+        let defaults = UserDefaults.standard
+        let previousPreference = defaults.object(forKey: discussionKey)
+        defaults.set(true, forKey: discussionKey)
+        defer { defaults.set(previousPreference, forKey: discussionKey) }
+
+        try MemberShareSnapshotStore.merge(
+            snapshots: [future], into: club, context: context, localMemberID: "member-eve", now: now,
+            notify: { _ in }
+        )
+        XCTAssertEqual(club.lastSharedSnapshotAt, now)
+
+        let activityAt = now.addingTimeInterval(25)
+        let activity = MemberShareSnapshot(
+            capturedAt: activityAt,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [
+                ownerSubmissionPayload(selectionID: "book-rated", title: "Rated Book"),
+                ownerSubmissionPayload(selectionID: "book-noted", title: "Noted Book")
+            ],
+            ratings: [MemberShareSnapshot.RatingPayload(
+                submissionSelectionID: "book-rated", memberID: "member-alex", memberName: "Alex",
+                stars: 5, createdAt: activityAt
+            )],
+            notes: [MemberShareSnapshot.NotePayload(
+                submissionSelectionID: "book-noted", memberID: "member-alex", memberName: "Alex",
+                text: "Good read", createdAt: activityAt
+            )]
+        )
+        var events: [BookLoomNotificationEvent] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [future, activity], into: club, context: context, localMemberID: "member-eve",
+            now: now.addingTimeInterval(50), notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertEqual(club.lastSharedSnapshotAt, activityAt)
+        XCTAssertEqual(Set(events.filter { $0.kind == .discussion }.map(\.body)), [
+            "Rated Book has new ratings or notes.",
+            "Noted Book has new ratings or notes."
+        ])
+    }
+
+    private func submissionOverrideSnapshot(
+        memberID: String, revisionDate: Date, status: BookSubmissionStatus, title: String
+    ) -> MemberShareSnapshot {
+        MemberShareSnapshot(
+            capturedAt: revisionDate,
+            authorMemberID: memberID,
+            authorName: memberID,
+            statusOverrides: [MemberShareSnapshot.StatusOverride(
+                submissionSelectionID: "sel-piranesi", statusRaw: status.rawValue,
+                pickedAt: revisionDate, completedAt: status == .completed ? revisionDate : nil,
+                occurredAt: revisionDate
+            )],
+            detailsOverrides: [MemberShareSnapshot.SubmissionDetailsOverride(
+                submissionSelectionID: "sel-piranesi", title: title, author: "Author", isbn: "",
+                bookDescription: "", publishedYear: nil, coverURL: "https://example.com/\(memberID).jpg",
+                externalProvider: "", externalID: "", updatedAt: revisionDate, actorMemberID: memberID
+            )]
+        )
+    }
+
     func test_statusOverridePrunedWhenSupersededByStrictlyNewerRemoteOverride() throws {
         let context = try makeContext()
         let club = try makeJoinedClub(zone: "BookClub-StatusSuperseded", in: context)
