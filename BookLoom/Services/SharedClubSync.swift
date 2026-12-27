@@ -477,6 +477,7 @@ enum SharedClubSync {
         isEnabled: Bool = Features.cloudKitSharing,
         removeUnavailableClub: Bool = true,
         refreshAfterActive: Bool = false,
+        publishInitialOwnerSnapshot: Bool = false,
         saveMergedSnapshot: (@MainActor () throws -> Void)? = nil,
         saveOrphanDeletion: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }
     ) async -> SharedClubRefreshResult {
@@ -493,6 +494,7 @@ enum SharedClubSync {
                 return await refreshResult(
                     club, context: context, localMemberID: localMemberID, localMemberName: localMemberName,
                     service: service, isEnabled: isEnabled, removeUnavailableClub: removeUnavailableClub,
+                    publishInitialOwnerSnapshot: publishInitialOwnerSnapshot,
                     saveMergedSnapshot: saveMergedSnapshot,
                     saveOrphanDeletion: saveOrphanDeletion
                 )
@@ -516,6 +518,7 @@ enum SharedClubSync {
                 service: service,
                 isEnabled: isEnabled,
                 removeUnavailableClub: removeUnavailableClub,
+                publishInitialOwnerSnapshot: publishInitialOwnerSnapshot,
                 saveOrphanDeletion: saveOrphanDeletion,
                 saveMergedSnapshot: saveMergedSnapshot
             )
@@ -532,6 +535,7 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing,
         isEnabled: Bool,
         removeUnavailableClub: Bool,
+        publishInitialOwnerSnapshot: Bool,
         saveOrphanDeletion: @MainActor (ModelContext) throws -> Void,
         saveMergedSnapshot: (@MainActor () throws -> Void)?
     ) async -> SharedClubRefreshResult {
@@ -541,8 +545,11 @@ enum SharedClubSync {
         // Refreshes can arrive from the scene timer, a CloudKit push, or the
         // page task independently of `synchronizeIfNeeded`. Never let one of
         // those readers query while this zone's queued local snapshot is still
-        // being written. A publish that failed earlier is retried here first.
-        if activePublishes[target.zoneName] == nil, PendingPublishStore.contains(target.zoneName) {
+        // being written. Retry pending edits before fetching, and let the
+        // first owner synchronization seed the zone's baseline snapshot.
+        let needsOwnerBaseline = publishInitialOwnerSnapshot && club.isShareOwner && club.lastSharedSnapshotAt == nil
+        if activePublishes[target.zoneName] == nil,
+           PendingPublishStore.contains(target.zoneName) || needsOwnerBaseline {
             publishIfNeeded(
                 club,
                 context: context,
@@ -787,36 +794,34 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
         isEnabled: Bool = Features.cloudKitSharing
     ) async {
-        guard isEnabled, club.shareIsActive else { return }
-        // A page-level synchronize must not enqueue its write behind a refresh
-        // that already started. Wait for that reader first, then publish and
-        // fetch as one ordered sequence.
-        if let activeRefresh = activeRefreshes[club.cloudZoneName] {
+        guard isEnabled, club.isAttachedToContext, club.shareIsActive else { return }
+        let zoneName = club.cloudZoneName
+        if let activeRefresh = activeRefreshes[zoneName] {
             _ = await activeRefresh.value
         }
-        // Publish is queued on a per-zone task. Wait for that task before
-        // fetching the zone: the first page appearance used to query while the
-        // owner/member snapshot was still being written, which made a healthy
-        // club intermittently surface a generic "Couldn't fetch" banner.
-        publishIfNeeded(
+        let result = await refreshResult(
             club,
             context: context,
             localMemberID: localMemberID,
             localMemberName: localMemberName,
             service: service,
-            isEnabled: isEnabled
+            isEnabled: isEnabled,
+            publishInitialOwnerSnapshot: true
         )
-        guard await waitForPendingPublishes(zoneName: club.cloudZoneName) else {
-            return
+        // A club can remain available after an unsuccessful read. Require a
+        // completed merge before publishing metadata and adopted overrides.
+        guard case .refreshed = result, club.isAttachedToContext, club.shareIsActive else { return }
+        if !PendingPublishStore.contains(zoneName) {
+            publishIfNeeded(
+                club,
+                context: context,
+                localMemberID: localMemberID,
+                localMemberName: localMemberName,
+                service: service,
+                isEnabled: isEnabled
+            )
         }
-        await refreshIfNeeded(
-            club,
-            context: context,
-            localMemberID: localMemberID,
-            localMemberName: localMemberName,
-            service: service,
-            isEnabled: isEnabled
-        )
+        await waitForPendingPublishes(zoneName: zoneName)
     }
 
     static func synchronizeIfNeeded(
