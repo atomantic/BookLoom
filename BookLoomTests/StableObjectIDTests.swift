@@ -174,7 +174,9 @@ final class StableObjectIDTests: XCTestCase {
                 memberIdentityBindings: [
                     .init(memberID: "owner", cloudKitUserRecordName: "cloud-owner"),
                     .init(memberID: "reader", cloudKitUserRecordName: "cloud-reader")
-                ]
+                ],
+                inviteURLString: nil,
+                nameUpdatedAt: nil
             )
         )
         func envelope(_ snapshot: MemberShareSnapshot, creator: String) -> ProvenancedMemberSnapshot {
