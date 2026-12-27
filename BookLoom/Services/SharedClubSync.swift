@@ -649,7 +649,7 @@ enum SharedClubSync {
                 authorName: localMemberName,
                 includeClubMeta: club.isShareOwner
             )
-            let bindingsChanged = club.memberIdentityBindings != authorization.bindings
+            let bindingsChanged = authorization.bindingsChanged
             if bindingsChanged {
                 // The merger uses this authenticated map to collapse multiple
                 // per-device IDs belonging to one CloudKit participant.
