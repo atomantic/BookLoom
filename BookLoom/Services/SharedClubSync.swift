@@ -902,11 +902,41 @@ enum SharedClubSync {
         clearLocalZoneSyncState(zoneName: zoneName)
     }
 
-    static func clearLocalZoneSyncState(zoneName: String) {
+    static func clearLocalZoneSyncState(zoneName: String, defaults: UserDefaults = .standard) {
         queuedPublishes.removeValue(forKey: zoneName)
         SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
-        ZoneOverrideStores.clearAll(forZone: zoneName)
-        PendingPublishStore.remove(zoneName)
+        ZoneOverrideStores.clearAll(forZone: zoneName, defaults: defaults)
+        PendingPublishStore.remove(zoneName, defaults: defaults)
+    }
+
+    /// A club deleted or left on another device only loses its mirrored
+    /// SwiftData rows here. Drop what this device keeps for it outside the store.
+    /// Returns the queued reminder removal, or nil when nothing may be removed.
+    @discardableResult
+    static func sweepDeletedClubState(
+        presentation: ModelBootstrap.Presentation,
+        sampleDataEnabled: Bool,
+        fetchClubZones: () throws -> Set<String>,
+        defaults: UserDefaults = .standard,
+        notifications: MeetingReminderNotifications = .system
+    ) -> Task<Void, Never>? {
+        // Neither store holds the person's clubs, so everything would look deleted.
+        guard presentation != .recovery, !sampleDataEnabled else { return nil }
+        let localZones: Set<String>
+        do {
+            localZones = try fetchClubZones()
+        } catch {
+            logger.error("Skipped deleted-club cleanup: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+        // Signing out of iCloud also empties the rows; keep edits not yet sent.
+        for zoneName in ZoneOverrideStores.storedZones(defaults: defaults).subtracting(localZones)
+        where !PendingPublishStore.contains(zoneName, defaults: defaults) {
+            clearLocalZoneSyncState(zoneName: zoneName, defaults: defaults)
+        }
+        return MeetingReminderScheduler.removeOrphanedReminders(
+            keepingZones: localZones, using: notifications, defaults: defaults
+        )
     }
 
     static func pendingStoppedZones(defaults: UserDefaults = .standard) -> Set<String> {

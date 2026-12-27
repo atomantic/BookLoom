@@ -938,6 +938,32 @@ enum MeetingReminderScheduler {
         }
     }
 
+    /// Removes reminders and completion records of zones outside `localZones`.
+    /// Legacy identifiers name no zone, so they are left alone.
+    @MainActor
+    static func removeOrphanedReminders(
+        keepingZones localZones: Set<String>,
+        using notifications: MeetingReminderNotifications,
+        defaults: UserDefaults = .standard
+    ) -> Task<Void, Never> {
+        enqueue {
+            func isOrphaned(_ identifier: String) -> Bool {
+                guard identifier.hasPrefix(identifierPrefix),
+                      let component = identifier.dropFirst(identifierPrefix.count).split(separator: ".").first,
+                      let data = Data(base64Encoded: String(component)),
+                      let zoneName = String(data: data, encoding: .utf8) else { return false }
+                return !localZones.contains(zoneName)
+            }
+            let pending = await notifications.pendingIdentifiers().filter(isOrphaned)
+            if !pending.isEmpty { notifications.removePending(pending) }
+            let delivered = await notifications.deliveredIdentifiers().filter(isOrphaned)
+            if !delivered.isEmpty { notifications.removeDelivered(delivered) }
+            let records = completionRecords(defaults: defaults)
+            let kept = records.filter { localZones.contains($0.key) }
+            if kept.count != records.count { saveCompletionRecords(kept, defaults: defaults) }
+        }
+    }
+
     @MainActor
     static func removeReminders(matching markers: [String], using notifications: MeetingReminderNotifications) async {
         guard !markers.isEmpty else { return }
