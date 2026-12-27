@@ -64,3 +64,14 @@ enum ManualCoverProcessing {
         return nil
     }
 }
+
+/// Serialize remote cover decoding and discard queued view work after its task
+/// is canceled, keeping the number of active ImageIO decodes bounded to one.
+actor RemoteCoverImageDecoder {
+    static let shared = RemoteCoverImageDecoder()
+
+    func decode(_ data: Data, maxPixelSize: CGFloat) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        return ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: maxPixelSize)
+    }
+}

@@ -8,12 +8,13 @@ struct BookCoverTile: View {
     var height: CGFloat = 78
 
     @State private var cachedCoverImage: Image?
+    @State private var cachedCoverURL: String?
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             coverArt
 
-            if cachedCoverImage == nil {
+            if currentCachedCoverImage == nil {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(initials)
                         .font(.system(size: width > 80 ? 26 : 18, weight: .bold, design: .serif))
@@ -45,35 +46,42 @@ struct BookCoverTile: View {
         .task(id: coverURL?.absoluteString ?? "") {
             guard let coverURL else {
                 cachedCoverImage = nil
+                cachedCoverURL = nil
                 return
             }
             let data = await BookCoverCache.shared.data(for: coverURL)
             guard !Task.isCancelled else { return }
             guard let data else {
                 cachedCoverImage = nil
+                cachedCoverURL = nil
                 return
             }
-            let thumbnail = await Task.detached(priority: .utility) {
-                ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: 400)
-            }.value
+            let thumbnail = await RemoteCoverImageDecoder.shared.decode(data, maxPixelSize: 400)
             guard !Task.isCancelled else { return }
             guard let thumbnail else {
                 cachedCoverImage = nil
+                cachedCoverURL = nil
                 return
             }
+            cachedCoverURL = coverURL.absoluteString
             cachedCoverImage = Image(decorative: thumbnail, scale: 1)
         }
     }
 
     @ViewBuilder
     private var coverArt: some View {
-        if let cachedCoverImage {
-            cachedCoverImage
+        if let currentCachedCoverImage {
+            currentCachedCoverImage
                 .resizable()
                 .scaledToFill()
         } else {
             placeholder
         }
+    }
+
+    private var currentCachedCoverImage: Image? {
+        guard let coverURL, cachedCoverURL == coverURL.absoluteString else { return nil }
+        return cachedCoverImage
     }
 
     private var placeholder: some View {
@@ -120,6 +128,7 @@ struct BookCoverZoomView: View {
     let onDismiss: () -> Void
 
     @State private var cachedCoverImage: Image?
+    @State private var cachedCoverURL: String?
 
     var body: some View {
         GeometryReader { proxy in
@@ -175,22 +184,24 @@ struct BookCoverZoomView: View {
         .task(id: coverURL?.absoluteString ?? "") {
             guard let coverURL else {
                 cachedCoverImage = nil
+                cachedCoverURL = nil
                 return
             }
             let data = await BookCoverCache.shared.data(for: coverURL)
             guard !Task.isCancelled else { return }
             guard let data else {
                 cachedCoverImage = nil
+                cachedCoverURL = nil
                 return
             }
-            let thumbnail = await Task.detached(priority: .utility) {
-                ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: 900)
-            }.value
+            let thumbnail = await RemoteCoverImageDecoder.shared.decode(data, maxPixelSize: 900)
             guard !Task.isCancelled else { return }
             guard let thumbnail else {
                 cachedCoverImage = nil
+                cachedCoverURL = nil
                 return
             }
+            cachedCoverURL = coverURL.absoluteString
             cachedCoverImage = Image(decorative: thumbnail, scale: 1)
         }
     }
@@ -202,9 +213,9 @@ struct BookCoverZoomView: View {
         let coverWidth = min(availableWidth, availableHeight * 0.68, 440)
         let coverHeight = min(availableHeight, coverWidth * 1.48)
 
-        if let cachedCoverImage {
+        if let currentCachedCoverImage {
             coverFrame(
-                cachedCoverImage
+                currentCachedCoverImage
                     .resizable()
                     .scaledToFit(),
                 width: coverWidth,
@@ -213,6 +224,11 @@ struct BookCoverZoomView: View {
         } else {
             placeholderCover(width: coverWidth, height: coverHeight)
         }
+    }
+
+    private var currentCachedCoverImage: Image? {
+        guard let coverURL, cachedCoverURL == coverURL.absoluteString else { return nil }
+        return cachedCoverImage
     }
 
     private func coverFrame<Content: View>(_ content: Content, width: CGFloat, height: CGFloat) -> some View {
