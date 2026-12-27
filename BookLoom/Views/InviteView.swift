@@ -105,7 +105,7 @@ struct InviteView: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Anyone currently joined through the public link will be disconnected and must be invited again by name, email address, or phone number. Their contributions will be hidden from the club until they accept a new private invitation; their published iCloud records are retained for re-import when they rejoin.")
+                    Text("Anyone currently joined through the public link will be disconnected and must be invited again by name, email address, or phone number. Their contributions will be hidden from the club until they accept a new private invitation. Their published iCloud records are retained for re-import when they rejoin.")
                 }
                 .alert(
                     "Couldn't Update Sharing",
