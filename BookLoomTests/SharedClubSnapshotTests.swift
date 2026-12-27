@@ -3747,6 +3747,7 @@ final class SharedClubSnapshotTests: XCTestCase {
     @MainActor
     private final class TestMeetingReminders {
         var pending: [String]
+        var delivered: [String] = []
         var added: [UNNotificationRequest] = []
         var retries: [MeetingReminderChange] = []
         var failNextAdd = false
@@ -3759,6 +3760,8 @@ final class SharedClubSnapshotTests: XCTestCase {
             MeetingReminderNotifications(
                 pendingIdentifiers: { self.pending },
                 removePending: { identifiers in self.pending.removeAll(where: identifiers.contains) },
+                deliveredIdentifiers: { self.delivered },
+                removeDelivered: { identifiers in self.delivered.removeAll(where: identifiers.contains) },
                 canSchedule: { true },
                 add: { request in
                     if self.failNextAdd {
@@ -3771,6 +3774,18 @@ final class SharedClubSnapshotTests: XCTestCase {
                 }
             )
         }
+    }
+
+    @MainActor
+    func test_removeMeetingRemindersRemovesPendingAndDelivered() async {
+        let marker = "bookloom.club-meeting.em9uZQ==.bWVldGluZy0xMjM=."
+        let reminders = TestMeetingReminders(pending: ["\(marker)60.0", "unrelated.pending"])
+        reminders.delivered = ["\(marker)1440.0", "unrelated.delivered"]
+
+        await MeetingReminderScheduler.removeReminders(matching: [marker], using: reminders.client)
+
+        XCTAssertEqual(reminders.pending, ["unrelated.pending"])
+        XCTAssertEqual(reminders.delivered, ["unrelated.delivered"])
     }
 
     func test_mergeKeepsLocallyHostedMeetingAbsentFromCanonical() throws {

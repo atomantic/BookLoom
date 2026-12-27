@@ -231,14 +231,32 @@ final class BookCoverCacheManualTests: XCTestCase {
         XCTAssertEqual(result, bytes)
     }
 
-    func test_purgeAll_clearsManualAndRemoteRoots() async {
+    func test_purgeAll_clearsManualAndRemoteRoots() async throws {
         let manualURL = await cache.storeManual(data: Data(repeating: 1, count: 64), identifier: "submission-6")
         XCTAssertNotNil(manualURL)
 
-        await cache.purgeAll()
+        try await cache.purgeAll()
 
         let result = await cache.cachedData(for: manualURL!)
         XCTAssertNil(result)
+    }
+
+    func test_purgeAllPropagatesFirstFailureAfterAttemptingEveryRoot() async throws {
+        let remoteRoot = tempRoot.appendingPathComponent("BookCoverCache", isDirectory: true)
+        let manager = FailingRemovalFileManager(failingPath: remoteRoot.path)
+        let manual = tempManualRoot!
+        try FileManager.default.createDirectory(at: remoteRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: manual, withIntermediateDirectories: true)
+        let failingCache = BookCoverCache(rootURL: tempRoot, manualRootURL: manual, fileManager: manager)
+
+        do {
+            try await failingCache.purgeAll()
+            XCTFail("Expected the remote root removal failure")
+        } catch {
+            XCTAssertEqual((error as NSError).code, CocoaError.fileWriteUnknown.rawValue)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manual.path), "The second root must still be attempted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: remoteRoot.path))
     }
 
     // MARK: - Orphan cleanup
@@ -430,6 +448,20 @@ final class BookCoverCacheManualTests: XCTestCase {
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
         )
         return ModelContext(container)
+    }
+}
+
+private final class FailingRemovalFileManager: FileManager {
+    private let failingPath: String
+
+    init(failingPath: String) {
+        self.failingPath = failingPath
+        super.init()
+    }
+
+    override func removeItem(at URL: URL) throws {
+        if URL.path == failingPath { throw CocoaError(.fileWriteUnknown) }
+        try super.removeItem(at: URL)
     }
 }
 

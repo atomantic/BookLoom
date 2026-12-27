@@ -70,15 +70,17 @@ struct DataResetSideEffects {
                 }
             },
             purgeCaches: {
-                await BookCoverCache.shared.purgeAll()
-                await BookMetadataCache.shared.purgeAll()
+                var firstError: Error?
+                do { try await BookCoverCache.shared.purgeAll() } catch { firstError = error }
+                do { try await BookMetadataCache.shared.purgeAll() } catch { if firstError == nil { firstError = error } }
                 URLCache.shared.removeAllCachedResponses()
                 if let cookies = HTTPCookieStorage.shared.cookies {
                     for cookie in cookies {
                         HTTPCookieStorage.shared.deleteCookie(cookie)
                     }
                 }
-                try AccelerandoBookService.purgeCache()
+                do { try AccelerandoBookService.purgeCache() } catch { if firstError == nil { firstError = error } }
+                if let firstError { throw firstError }
             },
             clearImportInbox: {
                 SharedImportInbox.clear(defaults: SharedImportInbox.defaults)

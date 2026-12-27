@@ -29,6 +29,35 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertEqual(accelerandoService.urlSession.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
     }
 
+    func test_metadataCacheRemovesExpiredFilesFromDisk() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BookLoomExpiredMetadata-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let now = Date.now
+        let expiredCache = BookMetadataCache(rootURL: base, timeToLive: 60)
+        let candidate = BookMetadataCandidate(
+            provider: .openLibrary,
+            externalID: "OL-expired",
+            title: "Expired",
+            authors: [],
+            publishedYear: nil,
+            isbn: nil,
+            coverURL: nil,
+            description: nil,
+            sourceURL: nil
+        )
+        await expiredCache.store(candidate, isbn: "9780000000000", now: now.addingTimeInterval(-120))
+        let file = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: base.appendingPathComponent("BookMetadataCache"), includingPropertiesForKeys: nil).first)
+
+        let unrelatedLookup = await expiredCache.cachedResults(
+            title: "Different title",
+            author: "Different author",
+            now: now.addingTimeInterval(60 * 60 * 24 + 1)
+        )
+        XCTAssertNil(unrelatedLookup)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func test_searchReturnsRankedOpenLibraryMetadataWithDescriptionAndCover() async throws {
         MockURLProtocol.responses = [
             "https://openlibrary.org/search.json?title=Hyperion&author=Dan%20Simmons&fields=key,title,author_name,first_publish_year,cover_i,isbn&limit=8": """
