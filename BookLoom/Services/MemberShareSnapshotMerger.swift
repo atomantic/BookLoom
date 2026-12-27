@@ -146,6 +146,8 @@ extension MemberShareSnapshotStore {
     private struct CanonicalPayloads {
         var canonicalSubmissions: [String: MemberShareSnapshot.SubmissionPayload] = [:]
         var latestStatusOverridesByID: [String: MemberShareSnapshot.StatusOverride] = [:]
+        /// Author of each entry in `latestStatusOverridesByID`, so notifications can skip the local person's own devices.
+        var latestStatusOverrideAuthorsByID: [String: String] = [:]
         var latestDetailsOverridesByID: [String: MemberShareSnapshot.SubmissionDetailsOverride] = [:]
         var deletionsByID: [String: [MemberShareSnapshot.SubmissionDeletion]] = [:]
         var canonicalPrompts: [String: MemberShareSnapshot.PromptPayload] = [:]
@@ -477,6 +479,7 @@ extension MemberShareSnapshotStore {
                 if let existing = canonical.latestStatusOverridesByID[selectionID],
                    !statusOverridePrecedes(existing, override) { continue }
                 canonical.latestStatusOverridesByID[selectionID] = override
+                canonical.latestStatusOverrideAuthorsByID[selectionID] = snap.authorMemberID
             }
             for override in snap.detailsOverrides ?? [] where override.updatedAt <= maxOverrideRevisionDate {
                 let selectionID = override.submissionSelectionID
@@ -1052,6 +1055,7 @@ extension MemberShareSnapshotStore {
         //     never on first import or we'd flood the user).
         var notificationEvents: [BookLoomNotificationEvent]
         if activity.hasPreviousCapture {
+            let relatedLocalMemberIDs = club.relatedMemberIDs(to: localMemberID)
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
                 previousSubmissionIDs: index.previousSubmissionIDs,
@@ -1060,7 +1064,13 @@ extension MemberShareSnapshotStore {
                 previousPollIDs: index.preMergePollIDs,
                 previousMeetingIDs: index.preMergeMeetingIDs,
                 canonicalSubmissions: Array(canonical.canonicalSubmissions.values),
-                canonicalStatusOverrides: canonical.latestStatusOverridesByID.values.filter { override in
+                // Drop picks recorded by the local person's other devices. Only the notification input
+                // is filtered; the merged submission status still comes from the full canonical set.
+                canonicalStatusOverrides: canonical.latestStatusOverridesByID.compactMap { selectionID, override -> MemberShareSnapshot.StatusOverride? in
+                    if let author = canonical.latestStatusOverrideAuthorsByID[selectionID],
+                       relatedLocalMemberIDs.contains(author) { return nil }
+                    return override
+                }.filter { override in
                     let submission = index.submissionsByID[override.submissionSelectionID]
                     return submission?.isAttachedToContext == true && submission?.status == .current
                 },
@@ -1070,7 +1080,7 @@ extension MemberShareSnapshotStore {
                 canonicalPolls: Array(canonical.canonicalPolls.values),
                 canonicalMeetings: Array(canonical.canonicalMeetings.values),
                 localMemberID: localMemberID,
-                localMemberIDs: club.relatedMemberIDs(to: localMemberID),
+                localMemberIDs: relatedLocalMemberIDs,
                 sinceCapturedAt: activity.previousValidCaptureAt
             )
         } else {
