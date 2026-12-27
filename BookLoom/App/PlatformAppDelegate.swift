@@ -80,7 +80,7 @@ final class BookLoomAppDelegate: NSObject, NSApplicationDelegate {
                      userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
         AcceptedShareInbox.shared.enqueue(metadata)
         ReopenMainWindowInbox.shared.requestReopenIfNoMainWindow()
-        application.activate(ignoringOtherApps: true)
+        application.activate()
     }
 
     /// Keep the app alive in the Dock when the last window is closed, matching
@@ -118,7 +118,7 @@ final class ReopenMainWindowInbox {
     private(set) var reopenRequestCount = 0
     private(set) var activeMainWindowCount = 0
 
-    private init() {}
+    init() {}
 
     func requestReopen() {
         reopenRequestCount += 1

@@ -11,17 +11,13 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
     #if os(macOS)
     func testReopenRequestOnlyOpensWindowWhenNoMainWindowIsActive() {
-        let inbox = ReopenMainWindowInbox.shared
-        while inbox.activeMainWindowCount > 0 {
-            inbox.mainWindowDidDisappear()
-        }
+        let inbox = ReopenMainWindowInbox()
 
         let initialRequestCount = inbox.reopenRequestCount
         inbox.requestReopenIfNoMainWindow()
         XCTAssertEqual(inbox.reopenRequestCount, initialRequestCount + 1)
 
         inbox.mainWindowDidAppear()
-        defer { inbox.mainWindowDidDisappear() }
         inbox.requestReopenIfNoMainWindow()
         XCTAssertEqual(inbox.reopenRequestCount, initialRequestCount + 1)
     }
