@@ -98,37 +98,119 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertEqual(decodedCount, 2)
     }
 
-    func test_refreshRequestsCoalesceAndNeverOverlap() async throws {
-        let coordinator = CloudRefreshCoordinator()
+    func test_cloudKitInboxAwaitsConfiguredHandlerAndReturnsItsResult() async throws {
+        let inbox = CloudKitChangeInbox()
         let gate = ManualGate()
-        var events: [String] = []
-        var activeCount = 0
-        var maximumActiveCount = 0
+        var started = false
+        var completed = false
+        inbox.configure {
+            started = true
+            await gate.wait()
+            return .newData
+        }
 
-        let first = Task { @MainActor in
-            await coordinator.request {
-                activeCount += 1
-                maximumActiveCount = max(maximumActiveCount, activeCount)
-                events.append("first-start")
-                await gate.wait()
-                events.append("first-end")
-                activeCount -= 1
+        let notification = Task { @MainActor in
+            let result = await inbox.handleRemoteNotification(timeout: .seconds(5))
+            completed = true
+            return result
+        }
+        try await waitUntil { started }
+        XCTAssertFalse(completed)
+
+        gate.release()
+        let result = await notification.value
+        XCTAssertEqual(result, .newData)
+        XCTAssertTrue(completed)
+    }
+
+    func test_cloudKitInboxDeadlineReportsFailureWhileSharedRefreshCanFinish() async throws {
+        let inbox = CloudKitChangeInbox()
+        let gate = ManualGate()
+        var finished = false
+        inbox.configure {
+            await gate.wait()
+            finished = true
+            return .newData
+        }
+
+        let result = await inbox.handleRemoteNotification(timeout: .milliseconds(20))
+        XCTAssertEqual(result, .failed)
+        XCTAssertFalse(finished)
+
+        gate.release()
+        try await waitUntil { finished }
+    }
+
+    func test_cloudKitInboxBuffersBeforeConfigurationAndDrainsWithOneRefresh() async throws {
+        let inbox = CloudKitChangeInbox()
+        var started = 0
+        var completed = 0
+        var refreshes = 0
+        let pushes = (0..<2).map { _ in
+            Task { @MainActor in
+                started += 1
+                let result = await inbox.handleRemoteNotification()
+                completed += 1
+                return result
             }
         }
-        try await waitUntil { events == ["first-start"] }
+        try await waitUntil { started == pushes.count }
+        XCTAssertEqual(completed, 0)
 
-        await coordinator.request {
-            activeCount += 1
-            maximumActiveCount = max(maximumActiveCount, activeCount)
-            events.append("second-start")
-            events.append("second-end")
-            activeCount -= 1
+        inbox.configure {
+            refreshes += 1
+            return .newData
         }
-        gate.release()
-        await first.value
+        for push in pushes {
+            let result = await push.value
+            XCTAssertEqual(result, .newData)
+        }
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(completed, 2)
+    }
 
-        XCTAssertEqual(events, ["first-start", "first-end", "second-start", "second-end"])
-        XCTAssertEqual(maximumActiveCount, 1)
+    func test_refreshRequestsCoalesceAndNeverOverlap() async throws {
+        let inbox = CloudKitChangeInbox()
+        let coordinator = CloudRefreshCoordinator()
+        let gate = ManualGate()
+        var requests = 0
+        var passes = 0
+        var completed = 0
+        inbox.configure {
+            requests += 1
+            return await coordinator.request {
+                passes += 1
+                if passes == 1 {
+                    await gate.wait()
+                    return .newData
+                }
+                return .noData
+            }
+        }
+
+        let first = Task { @MainActor in await inbox.handleRemoteNotification() }
+        try await waitUntil { passes == 1 }
+
+        let followUps = (0..<2).map { _ in
+            Task { @MainActor in
+                let result = await inbox.handleRemoteNotification()
+                completed += 1
+                return result
+            }
+        }
+        try await waitUntil { requests == 3 }
+        XCTAssertEqual(passes, 1)
+        XCTAssertEqual(completed, 0)
+
+        gate.release()
+        let firstResult = await first.value
+        XCTAssertEqual(firstResult, .newData)
+        for push in followUps {
+            let result = await push.value
+            XCTAssertEqual(result, .noData)
+        }
+        XCTAssertEqual(passes, 2)
+        XCTAssertEqual(completed, 2)
     }
 
     /// A write queued behind an in-flight publish keeps the zone pending when

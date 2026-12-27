@@ -54,30 +54,65 @@ enum SyncOperation {
     case refresh
 }
 
-/// Coalesces refresh triggers while guaranteeing that only one refresh body
-/// mutates local state at a time. A trigger received during an active refresh
-/// schedules one follow-up pass with the newest operation.
+/// A trigger received during a refresh joins the next pass. Each caller
+/// receives the result of the pass that covered its trigger.
 @MainActor
 final class CloudRefreshCoordinator {
+    private struct Request {
+        var operation: CloudKitChangeInbox.Handler
+        var waiters: [CheckedContinuation<CloudRefreshResult, Never>]
+    }
+
+    private var pending: Request?
     private var isRunning = false
-    private var pending = false
-    private var latestOperation: (@MainActor () async -> Void)?
 
-    func request(_ operation: @escaping @MainActor () async -> Void) async {
-        latestOperation = operation
-        pending = true
-        guard !isRunning else { return }
+    func request(_ operation: @escaping CloudKitChangeInbox.Handler) async -> CloudRefreshResult {
+        await withCheckedContinuation { waiter in
+            if pending == nil {
+                pending = Request(operation: operation, waiters: [waiter])
+            } else {
+                pending?.operation = operation
+                pending?.waiters.append(waiter)
+            }
+            guard !isRunning else { return }
 
-        isRunning = true
-        defer {
-            isRunning = false
-            latestOperation = nil
+            isRunning = true
+            Task { @MainActor in
+                while let request = pending {
+                    pending = nil
+                    let result = await request.operation()
+                    for waiter in request.waiters {
+                        waiter.resume(returning: result)
+                    }
+                }
+                isRunning = false
+            }
         }
-        repeat {
-            pending = false
-            guard let latestOperation else { return }
-            await latestOperation()
-        } while pending
+    }
+}
+
+/// Snapshot consumers can distinguish a failed refresh from a successful
+/// removal without changing the availability signal used by club screens.
+enum SharedClubRefreshResult {
+    case skipped
+    case refreshed
+    case removed
+    case failed(isAvailable: Bool)
+
+    var outcome: CloudRefreshResult {
+        switch self {
+        case .skipped: .noData
+        case .refreshed, .removed: .newData
+        case .failed: .failed
+        }
+    }
+
+    var isAvailable: Bool {
+        switch self {
+        case .skipped, .refreshed: true
+        case .removed: false
+        case let .failed(isAvailable): isAvailable
+        }
     }
 }
 
@@ -248,7 +283,7 @@ enum SharedClubSync {
     private static let pendingStoppedZonesKey = "net.shadowpuppet.BookLoom.pendingStoppedSharingZones"
     private static var stoppedZoneDeletions: [String: Task<Void, Error>] = [:]
     private static var shareCreations: [String: Int] = [:]
-    private static var activeRefreshes: [String: Task<Bool, Never>] = [:]
+    private static var activeRefreshes: [String: Task<SharedClubRefreshResult, Never>] = [:]
     /// Successful publishes per zone, so a refresh can tell that its batch was
     /// overtaken by one.
     private static var completedPublishes: [String: Int] = [:]
@@ -406,13 +441,42 @@ enum SharedClubSync {
         isEnabled: Bool = Features.cloudKitSharing,
         removeUnavailableClub: Bool = true
     ) async -> Bool {
-        guard isEnabled, club.shareIsActive else { return true }
+        let result = await refreshResult(
+            club,
+            context: context,
+            localMemberID: localMemberID,
+            localMemberName: localMemberName,
+            service: service,
+            isEnabled: isEnabled,
+            removeUnavailableClub: removeUnavailableClub
+        )
+        return result.isAvailable
+    }
+
+    static func refreshResult(
+        _ club: BookClub,
+        context: ModelContext,
+        localMemberID: String,
+        localMemberName: String,
+        service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
+        isEnabled: Bool = Features.cloudKitSharing,
+        removeUnavailableClub: Bool = true,
+        refreshAfterActive: Bool = false
+    ) async -> SharedClubRefreshResult {
+        guard isEnabled, club.shareIsActive else { return .skipped }
         let zoneName = club.cloudZoneName
+        if refreshAfterActive, let activeRefresh = activeRefreshes[zoneName] {
+            // A pre-push refresh may have already fetched its snapshot batch.
+            // After it finishes, start or join a fetch that can see this push.
+            _ = await activeRefresh.value
+            guard club.modelContext != nil, club.shareIsActive else { return .skipped }
+        }
         if let activeRefresh = activeRefreshes[zoneName] {
             return await activeRefresh.value
         }
         let refresh = Task { @MainActor in
-            await refreshBody(
+            defer { activeRefreshes.removeValue(forKey: zoneName) }
+            return await refreshBody(
                 club,
                 context: context,
                 localMemberID: localMemberID,
@@ -423,9 +487,7 @@ enum SharedClubSync {
             )
         }
         activeRefreshes[zoneName] = refresh
-        let result = await refresh.value
-        activeRefreshes.removeValue(forKey: zoneName)
-        return result
+        return await refresh.value
     }
 
     private static func refreshBody(
@@ -436,8 +498,8 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing,
         isEnabled: Bool,
         removeUnavailableClub: Bool
-    ) async -> Bool {
-        guard isEnabled, club.shareIsActive else { return true }
+    ) async -> SharedClubRefreshResult {
+        guard isEnabled, club.shareIsActive else { return .skipped }
         let target = MemberSnapshotSyncTarget(club)
 
         // Refreshes can arrive from the scene timer, a CloudKit push, or the
@@ -455,7 +517,7 @@ enum SharedClubSync {
             )
         }
         await waitForPendingPublishes(zoneName: target.zoneName)
-        guard club.modelContext != nil, club.shareIsActive else { return true }
+        guard club.modelContext != nil, club.shareIsActive else { return .skipped }
         // A response that overlapped a publish may predate that write, so it is
         // neither merged nor trusted to say the zone is gone. The next refresh
         // decides.
@@ -468,12 +530,12 @@ enum SharedClubSync {
         do {
             remoteBatch = try await service.fetchMemberSnapshotBatch(target: target)
         } catch {
-            guard club.modelContext != nil, club.shareIsActive else { return true }
+            guard club.modelContext != nil, club.shareIsActive else { return .skipped }
             if CKZoneAvailability.classify(error) == .zoneRemoved {
-                guard !overlappedPublish() else { return true }
+                guard !overlappedPublish() else { return .skipped }
                 guard removeUnavailableClub, !club.shareAwaitingInitialSync else {
                     logger.info("Newly accepted shared zone for \(club.name, privacy: .private) is still materializing")
-                    return true
+                    return .skipped
                 }
                 // The owner has deleted the club, or we've been removed from
                 // the share. Drop the orphan local row so the UI clears.
@@ -492,14 +554,15 @@ enum SharedClubSync {
                     PendingPublishStore.remove(zoneName)
                     MeetingReminderScheduler.removeClubReminders(zoneName: zoneName, matching: reminderMarkers)
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
+                    return .removed
                 }
-                return false
+                return .failed(isAvailable: false)
             }
             recordRefreshFailure(error, for: club)
             logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
-            return true
+            return .failed(isAvailable: true)
         }
-        guard club.modelContext != nil, club.shareIsActive, !overlappedPublish() else { return true }
+        guard club.modelContext != nil, club.shareIsActive, !overlappedPublish() else { return .skipped }
         // Other members' changes still merge while a write is unpublished (the
         // merge keeps this device's logs), but its failure must stay visible.
         if !PendingPublishStore.contains(target.zoneName) {
@@ -507,7 +570,7 @@ enum SharedClubSync {
         }
         if club.shareAwaitingInitialSync {
             club.shareAwaitingInitialSync = false
-            guard saveOrLog(context, club: club, what: "share materialization") else { return false }
+            guard saveOrLog(context, club: club, what: "share materialization") else { return .failed(isAvailable: false) }
         }
 
         do {
@@ -523,7 +586,7 @@ enum SharedClubSync {
                 )
                 recordRefreshFailure(error, for: club)
                 logger.error("Snapshot authorization failed for \(club.name, privacy: .private): \(error.localizedDescription, privacy: .public)")
-                return false
+                return .failed(isAvailable: false)
             }
             // Always include the local member's freshly-built snapshot in the
             // merge so locally-authored items survive the additive reconcile
@@ -550,6 +613,8 @@ enum SharedClubSync {
             // so local content wins upserts while a newer remote owner metadata
             // clock still reconciles canonical admin/removal/name state first,
             // and evaluates override convergence strictly against remote state.
+            var events: [BookLoomNotificationEvent] = []
+            var reminderUpdate: Task<Void, Never>?
             try MemberShareSnapshotStore.merge(
                 snapshots: authorization.snapshots,
                 localSnapshot: localSnapshot,
@@ -558,8 +623,15 @@ enum SharedClubSync {
                 localMemberID: localMemberID,
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
                 retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
-                preservingMemberIDs: authorization.missingMemberIDs
+                preservingMemberIDs: authorization.missingMemberIDs,
+                notify: { events = $0 },
+                updateMeetingReminders: { changes, zoneName in
+                    reminderUpdate = MeetingReminderScheduler.enqueueMergeUpdate(changes, zoneName: zoneName)
+                }
             )
+            let activityNotifications = Task { @MainActor [events] in
+                await BookLoomUserNotifications.schedule(events)
+            }
             let membershipMetadataChanged = bindingsChanged
                 || !authorization.reactivatedMemberIDs.isEmpty
                 || !authorization.retiredAdminMemberIDs.isEmpty
@@ -568,15 +640,15 @@ enum SharedClubSync {
                     club.advanceClubMetaUpdatedAt()
                 }
             }
+            var saved = true
             if let acceptedCount = try? await service.fetchAcceptedParticipantCount(target: target),
                club.modelContext != nil, club.shareIsActive,
                acceptedCount != club.shareParticipantCount {
                 club.shareParticipantCount = acceptedCount
-                saveOrLog(context, club: club, what: "participant-count update")
+                saved = saveOrLog(context, club: club, what: "participant-count update")
             }
-            guard club.modelContext != nil, club.shareIsActive else { return true }
-            if membershipMetadataChanged {
-                saveOrLog(context, club: club, what: "member identity membership")
+            if club.modelContext != nil, club.shareIsActive, membershipMetadataChanged {
+                let savedMembership = saveOrLog(context, club: club, what: "member identity membership")
                 if club.isShareOwner {
                     publishIfNeeded(
                         club,
@@ -587,8 +659,13 @@ enum SharedClubSync {
                         isEnabled: isEnabled
                     )
                 }
+                saved = savedMembership && saved
             }
-            logger.info("Merged \(authorization.snapshots.count) authenticated member snapshot(s) for \(club.name, privacy: .private)")
+            logger.info("Merged \(authorization.snapshots.count) authenticated member snapshot(s) for \(target.zoneName, privacy: .private)")
+            // Finish scheduling before a completed background fetch permits suspension.
+            await activityNotifications.value
+            await reminderUpdate?.value
+            return saved ? .refreshed : .failed(isAvailable: true)
         } catch {
             // A merge failure now includes a failed local fetch/save (see
             // MemberShareSnapshotStore.merge). Surface it instead of silently
@@ -596,8 +673,8 @@ enum SharedClubSync {
             // remote-authored rows were dropped on a corrupted local read.
             recordRefreshFailure(error, for: club)
             logger.error("Member snapshot merge failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
+            return .failed(isAvailable: true)
         }
-        return true
     }
 
     /// While a write is still unpublished, its publish failure stays visible.

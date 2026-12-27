@@ -1,6 +1,5 @@
 import CloudKit
 import Foundation
-import Observation
 import os
 import SwiftData
 
@@ -10,17 +9,67 @@ import UIKit
 import AppKit
 #endif
 
+enum CloudRefreshResult: Equatable {
+    case noData
+    case newData
+    case failed
+
+    func combined(with other: Self) -> Self {
+        if self == .failed || other == .failed { return .failed }
+        if self == .newData || other == .newData { return .newData }
+        return .noData
+    }
+}
+
 @MainActor
-@Observable
 final class CloudKitChangeInbox {
     static let shared = CloudKitChangeInbox()
 
-    private(set) var pendingChangeCount = 0
+    typealias Handler = @MainActor () async -> CloudRefreshResult
 
-    private init() {}
+    private var handler: Handler?
+    private var pending: [CheckedContinuation<CloudRefreshResult, Never>] = []
 
-    func enqueueChangeNotification() {
-        pendingChangeCount += 1
+    func configure(handler: @escaping Handler) {
+        self.handler = handler
+        guard !pending.isEmpty else { return }
+
+        let buffered = pending
+        pending.removeAll()
+        Task { @MainActor in
+            let result = await handler()
+            for notification in buffered {
+                notification.resume(returning: result)
+            }
+        }
+    }
+
+    func handleRemoteNotification() async -> CloudRefreshResult {
+        if let handler {
+            return await handler()
+        }
+        return await withCheckedContinuation { pending.append($0) }
+    }
+
+    /// Bound how long iOS waits for its result. The refresh can still finish
+    /// for other pushes or foreground callers sharing the same work.
+    func handleRemoteNotification(timeout: Duration) async -> CloudRefreshResult {
+        await withCheckedContinuation { reply in
+            var timedOut = false
+            let deadline = Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled else { return }
+                timedOut = true
+                reply.resume(returning: .failed)
+            }
+            Task { @MainActor in
+                let result = await handleRemoteNotification()
+                deadline.cancel()
+                if !timedOut {
+                    reply.resume(returning: result)
+                }
+            }
+        }
     }
 }
 
@@ -89,12 +138,29 @@ enum CloudKitChangeNotifications {
         }
     }
 
-    static func refreshSharedClubs(in context: ModelContext, localMemberID: String, localMemberName: String) async {
+    static func refreshSharedClubs(
+        in context: ModelContext,
+        localMemberID: String,
+        localMemberName: String
+    ) async -> CloudRefreshResult {
+        guard Features.cloudKitSharing, localMemberName.trimmedOrNil != nil else { return .noData }
         do {
             let clubs = try context.fetch(FetchDescriptor<BookClub>())
-            await SharedClubSync.refreshIfNeeded(clubs, context: context, localMemberID: localMemberID, localMemberName: localMemberName)
+            var result: CloudRefreshResult = .noData
+            for club in clubs where club.shareIsActive {
+                let refresh = await SharedClubSync.refreshResult(
+                    club,
+                    context: context,
+                    localMemberID: localMemberID,
+                    localMemberName: localMemberName,
+                    refreshAfterActive: true
+                )
+                result = result.combined(with: refresh.outcome)
+            }
+            return result
         } catch {
             logger.error("Failed to fetch clubs for CloudKit change refresh: \(error.localizedDescription, privacy: .public)")
+            return .failed
         }
     }
 

@@ -871,8 +871,13 @@ enum MeetingReminderScheduler {
 
     @MainActor
     static func updateAfterMerge(_ changes: [MeetingReminderChange], zoneName: String) {
-        guard !Features.isRunningTests else { return }
-        enqueue {
+        _ = enqueueMergeUpdate(changes, zoneName: zoneName)
+    }
+
+    @MainActor
+    static func enqueueMergeUpdate(_ changes: [MeetingReminderChange], zoneName: String) -> Task<Void, Never>? {
+        guard !Features.isRunningTests else { return nil }
+        return enqueue {
             let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
             guard !changes.isEmpty || !retries.isEmpty else { return }
             let failed = await apply(changes, retrying: retries, zoneName: zoneName, using: .system)
