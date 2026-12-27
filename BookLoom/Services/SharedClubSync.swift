@@ -788,6 +788,7 @@ enum SharedClubSync {
         zoneName: String,
         context: ModelContext,
         defaults: UserDefaults = .standard,
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = CloudKitSharingService.shared.stoppedZoneHasRemoteShare,
         deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone
     ) async throws {
         if let deletion = stoppedZoneDeletions[zoneName] {
@@ -804,13 +805,26 @@ enum SharedClubSync {
             let activeClub = FetchDescriptor<BookClub>(predicate: #Predicate {
                 $0.cloudZoneName == zoneName && $0.shareIsActive
             })
-            if try context.fetchCount(activeClub) == 0 {
-                clearLocalZoneSyncState(zoneName: zoneName)
-                do {
-                    try await deleteZone(zoneName)
-                } catch {
-                    guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+            if try context.fetchCount(activeClub) != 0 {
+                // Stop Sharing can reach iCloud before the local save. A live
+                // share cancels cleanup. Only confirmed absence repairs that
+                // interrupted local stop, and only for owner rows.
+                if try await hasRemoteShare(zoneName) {
+                    cancelStoppedZoneCleanup(zoneName, defaults: defaults)
+                    return
                 }
+                guard pendingStoppedZones(defaults: defaults).contains(zoneName) else { return }
+                let clubs = try context.fetch(activeClub)
+                guard clubs.allSatisfy(\.isOwner) else { return }
+                for club in clubs {
+                    try ClubSharingState.recordStoppedSharing(for: club, context: context, defaults: defaults)
+                }
+            }
+            clearLocalZoneSyncState(zoneName: zoneName)
+            do {
+                try await deleteZone(zoneName)
+            } catch {
+                guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
             }
             cancelStoppedZoneCleanup(zoneName, defaults: defaults)
         }
@@ -821,12 +835,16 @@ enum SharedClubSync {
     static func retryPendingStoppedZones(
         context: ModelContext,
         defaults: UserDefaults = .standard,
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = CloudKitSharingService.shared.stoppedZoneHasRemoteShare,
         deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone
     ) async throws {
         var firstFailure: Error?
         for zoneName in pendingStoppedZones(defaults: defaults).sorted() {
             do {
-                try await deleteStoppedZoneIfNeeded(zoneName: zoneName, context: context, defaults: defaults, deleteZone: deleteZone)
+                try await deleteStoppedZoneIfNeeded(
+                    zoneName: zoneName, context: context, defaults: defaults,
+                    hasRemoteShare: hasRemoteShare, deleteZone: deleteZone
+                )
             } catch {
                 if firstFailure == nil { firstFailure = error }
             }

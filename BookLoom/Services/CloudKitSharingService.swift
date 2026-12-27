@@ -508,32 +508,25 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         try await deleteSharedZone(zoneName: club.cloudZoneName)
     }
 
-    func deleteStoppedSharedZone(zoneName: String) async throws {
+    func stoppedZoneHasRemoteShare(zoneName: String) async throws -> Bool {
         guard Features.cloudKitSharing else { throw SharingError.featureDisabled }
         let zoneID = CKRecordZone.ID(zoneName: zoneName)
-        try await Self.deleteStoppedZoneIfUnshared(
-            hasRemoteShare: {
-                let root = try await self.rootRecord(zoneID: zoneID, in: self.privateDB)
-                guard let reference = root.share else { return false }
-                _ = try await self.privateDB.record(for: reference.recordID)
-                return true
-            },
-            deleteZone: { try await self.deleteSharedZone(zoneName: zoneName) }
-        )
-    }
-
-    /// Check immediately before deleting in case another device already
-    /// created a share. CloudKit cannot condition a zone delete on this read.
-    static func deleteStoppedZoneIfUnshared(
-        hasRemoteShare: @MainActor () async throws -> Bool,
-        deleteZone: @MainActor () async throws -> Void
-    ) async throws {
         do {
-            if try await hasRemoteShare() { return }
+            let root = try await rootRecord(zoneID: zoneID, in: privateDB)
+            guard let reference = root.share else { return false }
+            _ = try await privateDB.record(for: reference.recordID)
+            return true
         } catch {
             guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+            return false
         }
-        try await deleteZone()
+    }
+
+    func deleteStoppedSharedZone(zoneName: String) async throws {
+        // Check immediately before deleting in case another device already
+        // created a share. CloudKit cannot condition a zone delete on this read.
+        if try await stoppedZoneHasRemoteShare(zoneName: zoneName) { return }
+        try await deleteSharedZone(zoneName: zoneName)
     }
 
     func deleteSharedZone(zoneName: String) async throws {

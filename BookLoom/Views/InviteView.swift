@@ -8,6 +8,7 @@ import CloudKit
 protocol ClubSharingProviding {
     func createOrFetchShare(for club: BookClub, context: ModelContext, ownerMemberID: String, ownerName: String) async throws -> CKShare
     func migrateShareToPrivate(_ share: CKShare, for club: BookClub) async throws -> CKShare
+    func stoppedZoneHasRemoteShare(zoneName: String) async throws -> Bool
     func deleteStoppedSharedZone(zoneName: String) async throws
     func cloudKitContainer() -> CKContainer
 }
@@ -35,8 +36,8 @@ enum ClubSharingState {
         defaults: UserDefaults = .standard
     ) throws {
         guard club.isOwner else { throw SharingError.notOwner }
-        // Write the retry marker before committing. If the app exits before
-        // the save, recovery sees the still-active club and skips deletion.
+        // Write the retry marker before committing so startup can verify
+        // iCloud's sharing state if the app exits before the local save.
         SharedClubSync.recordStoppedZone(club.cloudZoneName, defaults: defaults)
         club.shareIsActive = false
         club.shareAwaitingInitialSync = false
@@ -243,6 +244,7 @@ struct InviteView: View {
                     try await SharedClubSync.deleteStoppedZoneIfNeeded(
                         zoneName: zoneName,
                         context: context,
+                        hasRemoteShare: sharingService.stoppedZoneHasRemoteShare,
                         deleteZone: sharingService.deleteStoppedSharedZone
                     )
                 } catch {

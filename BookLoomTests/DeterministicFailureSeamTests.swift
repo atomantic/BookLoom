@@ -187,9 +187,11 @@ final class DeterministicFailureSeamTests: XCTestCase {
         var deletedZones: [String] = []
         let removal = Task { @MainActor in
             cleanupStarted = true
-            try await SharedClubSync.deleteStoppedZoneIfNeeded(zoneName: zone, context: context) {
-                deletedZones.append($0)
-            }
+            try await SharedClubSync.deleteStoppedZoneIfNeeded(
+                zoneName: zone,
+                context: context,
+                deleteZone: { deletedZones.append($0) }
+            )
         }
         try await waitUntil { cleanupStarted }
         XCTAssertTrue(deletedZones.isEmpty)
@@ -219,10 +221,15 @@ final class DeterministicFailureSeamTests: XCTestCase {
         let deletedClubZone = "BookClub-\(UUID().uuidString)"
         try ClubSharingState.recordStoppedSharing(for: stopped, context: context, defaults: defaults)
         do {
-            try await SharedClubSync.deleteStoppedZoneIfNeeded(zoneName: zone, context: context, defaults: defaults) {
-                XCTAssertEqual($0, zone)
-                throw CKError(.networkUnavailable)
-            }
+            try await SharedClubSync.deleteStoppedZoneIfNeeded(
+                zoneName: zone,
+                context: context,
+                defaults: defaults,
+                deleteZone: {
+                    XCTAssertEqual($0, zone)
+                    throw CKError(.networkUnavailable)
+                }
+            )
             XCTFail("Expected the network error so the zone remains pending")
         } catch let error as CKError {
             XCTAssertEqual(error.code, .networkUnavailable)
@@ -234,39 +241,62 @@ final class DeterministicFailureSeamTests: XCTestCase {
         SharedClubSync.recordStoppedZone(deletedClubZone, defaults: defaults)
 
         var deletedZones: Set<String> = []
-        try await SharedClubSync.retryPendingStoppedZones(context: context, defaults: defaults) {
-            deletedZones.insert($0)
-            if $0 == deletedClubZone { throw CKError(.zoneNotFound) }
-        }
+        try await SharedClubSync.retryPendingStoppedZones(
+            context: context,
+            defaults: defaults,
+            hasRemoteShare: {
+                XCTAssertEqual($0, reshared.cloudZoneName)
+                return true
+            },
+            deleteZone: {
+                deletedZones.insert($0)
+                if $0 == deletedClubZone { throw CKError(.zoneNotFound) }
+            }
+        )
         XCTAssertEqual(deletedZones, [zone, deletedClubZone])
         XCTAssertTrue(SharedClubSync.pendingStoppedZones(defaults: defaults).isEmpty)
         XCTAssertTrue(reshared.shareIsActive)
     }
 
-    func test_stoppedZoneDeletionRequiresRemoteShareAbsence() async throws {
-        var deletions = 0
-        try await CloudKitSharingService.deleteStoppedZoneIfUnshared(
-            hasRemoteShare: { true },
-            deleteZone: { deletions += 1 }
-        )
-        XCTAssertEqual(deletions, 0)
+    func test_interruptedStopWaitsForCloudKitConfirmationBeforeRepairingLocalState() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try makeContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Interrupted stop")
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+        let zone = club.cloudZoneName
+        SharedClubSync.recordStoppedZone(zone, defaults: defaults)
 
         do {
-            try await CloudKitSharingService.deleteStoppedZoneIfUnshared(
-                hasRemoteShare: { throw CKError(.networkUnavailable) },
-                deleteZone: { deletions += 1 }
+            try await SharedClubSync.retryPendingStoppedZones(
+                context: context,
+                defaults: defaults,
+                hasRemoteShare: { _ in throw CKError(.networkUnavailable) },
+                deleteZone: { _ in XCTFail("Unconfirmed lookup must not delete the zone") }
             )
-            XCTFail("Expected an unconfirmed lookup to leave cleanup pending")
+            XCTFail("Expected the uncertainty to leave cleanup pending")
         } catch let error as CKError {
             XCTAssertEqual(error.code, .networkUnavailable)
         }
-        XCTAssertEqual(deletions, 0)
+        XCTAssertTrue(club.shareIsActive)
+        XCTAssertEqual(SharedClubSync.pendingStoppedZones(defaults: defaults), [zone])
 
-        try await CloudKitSharingService.deleteStoppedZoneIfUnshared(
-            hasRemoteShare: { throw CKError(.unknownItem) },
-            deleteZone: { deletions += 1 }
+        var deletedZones: [String] = []
+        try await SharedClubSync.retryPendingStoppedZones(
+            context: context,
+            defaults: defaults,
+            hasRemoteShare: { _ in false },
+            deleteZone: {
+                XCTAssertFalse(club.shareIsActive)
+                deletedZones.append($0)
+            }
         )
-        XCTAssertEqual(deletions, 1)
+        XCTAssertEqual(deletedZones, [zone])
+        XCTAssertTrue(SharedClubSync.pendingStoppedZones(defaults: defaults).isEmpty)
     }
 
     func test_reshareWaitsForAnInFlightStoppedZoneDeletion() async throws {
@@ -282,11 +312,15 @@ final class DeterministicFailureSeamTests: XCTestCase {
         defer { gate.release() }
         var events: [String] = []
         let removal = Task { @MainActor in
-            try await SharedClubSync.deleteStoppedZoneIfNeeded(zoneName: zone, context: context) { _ in
-                events.append("delete started")
-                await gate.wait()
-                events.append("delete completed")
-            }
+            try await SharedClubSync.deleteStoppedZoneIfNeeded(
+                zoneName: zone,
+                context: context,
+                deleteZone: { _ in
+                    events.append("delete started")
+                    await gate.wait()
+                    events.append("delete completed")
+                }
+            )
         }
         try await waitUntil { events == ["delete started"] }
 
