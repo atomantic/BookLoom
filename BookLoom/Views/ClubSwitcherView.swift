@@ -60,8 +60,10 @@ struct ClubSwitcherView: View {
         } message: {
             if pendingDeleteClub?.isOwner == false {
                 Text(ClubLeaveWarning.message())
+            } else if pendingDeleteClub?.shareIsActive == true {
+                Text("This permanently removes the club from your devices via iCloud, and from everyone you've shared it with. This can't be undone.")
             } else {
-                Text("This permanently removes the club from this device and from everyone you've shared it with. This can't be undone.")
+                Text("This permanently removes the club from this device and your other iCloud devices. This can't be undone.")
             }
         }
         .alert(

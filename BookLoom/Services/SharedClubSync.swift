@@ -857,7 +857,13 @@ enum SharedClubSync {
     static func cleanupBeforeDeleteThrowing(
         _ target: ClubCleanupTarget,
         localMemberID: String,
-        cleanupCloudKit: @MainActor (ClubCleanupTarget, String) async throws -> Void = removeCloudKitShare
+        isEnabled: Bool = Features.cloudKitSharing,
+        deleteSharedZone: @MainActor (String) async throws -> Void = {
+            try await CloudKitSharingService.shared.deleteSharedZone(zoneName: $0)
+        },
+        leaveShare: @MainActor (String, String?, Set<String>) async throws -> Void = {
+            try await CloudKitSharingService.shared.leaveShare(zoneName: $0, ownerUserRecordName: $1, memberIDs: $2)
+        }
     ) async throws {
         let zoneName = target.zoneName
         // Block new publishes across both awaits, including retries from a
@@ -872,9 +878,13 @@ enum SharedClubSync {
         queuedPublishes.removeValue(forKey: zoneName)
         await waitForPendingPublishes(zoneName: zoneName)
 
-        if target.shareIsActive {
+        if isEnabled, target.shareIsActive {
             do {
-                try await cleanupCloudKit(target, localMemberID)
+                if target.isOwner {
+                    try await deleteSharedZone(zoneName)
+                } else {
+                    try await leaveShare(zoneName, target.ownerUserRecordName, target.memberIDs.union([localMemberID]))
+                }
             } catch {
                 guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
                 logger.info("CloudKit already confirms \(target.clubName, privacy: .private) is unavailable")
@@ -1008,19 +1018,6 @@ enum SharedClubSync {
             }
         }
         if let firstFailure { throw firstFailure }
-    }
-
-    private static func removeCloudKitShare(_ target: ClubCleanupTarget, localMemberID: String) async throws {
-        guard Features.cloudKitSharing else { return }
-        if target.isOwner {
-            try await CloudKitSharingService.shared.deleteSharedZone(zoneName: target.zoneName)
-        } else {
-            try await CloudKitSharingService.shared.leaveShare(
-                zoneName: target.zoneName,
-                ownerUserRecordName: target.ownerUserRecordName,
-                memberIDs: target.memberIDs.union([localMemberID])
-            )
-        }
     }
 }
 

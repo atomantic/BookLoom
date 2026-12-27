@@ -90,6 +90,9 @@ extension MemberShareSnapshotStore {
             reconcileOverrideLogs(
                 for: club, remoteSnapshots: members.remoteSnapshots, localSnapshot: localSnapshot,
                 localMemberID: localMemberID, canonical: canonical, validRemotePollOverrides: validRemotePollOverrides,
+                preservedLocalSubmissionIDs: Set(index.submissionsByID.values.compactMap { submission in
+                    members.isPreservedAuthor(submission.submittedByMemberID) ? submission.selectionID : nil
+                }),
                 allowPruning: preservingMemberIDs.isEmpty, maxOverrideRevisionDate: maxOverrideRevisionDate
             )
         }
@@ -1101,6 +1104,7 @@ extension MemberShareSnapshotStore {
     private static func reconcileOverrideLogs(
         for club: BookClub, remoteSnapshots: [MemberShareSnapshot], localSnapshot: MemberShareSnapshot?,
         localMemberID: String, canonical: CanonicalPayloads, validRemotePollOverrides: [String: [MemberShareSnapshot.PollOverride]],
+        preservedLocalSubmissionIDs: Set<String>,
         allowPruning: Bool, maxOverrideRevisionDate: Date
     ) {
         // Carry forward newer same-author remote overrides on every remote
@@ -1110,6 +1114,7 @@ extension MemberShareSnapshotStore {
         club.reconcileConvergedOverrides(
             remoteSnapshots: remoteSnapshots,
             localSnapshot: localSnapshot,
+            preservedLocalSubmissionIDs: preservedLocalSubmissionIDs,
             localMemberID: localMemberID,
             allowPruning: allowPruning,
             maxRevisionDate: maxOverrideRevisionDate
