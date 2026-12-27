@@ -326,7 +326,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
 
         let reshare = Task { @MainActor in
             events.append("reshare requested")
-            await SharedClubSync.withShareCreation(zoneName: zone) {
+            try await SharedClubSync.withShareCreation(zoneName: zone, context: context) {
                 events.append("reshare started")
             }
         }
@@ -334,8 +334,47 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertEqual(events, ["delete started", "reshare requested"])
         gate.release()
         try await removal.value
-        await reshare.value
+        try await reshare.value
         XCTAssertEqual(events, ["delete started", "reshare requested", "delete completed", "reshare started"])
+    }
+
+    func test_reshareRetainsPendingCleanupOnFailureAndRetriesBeforeCreatingShare() async throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Stopped")
+        context.insert(club)
+        try context.save()
+        let zone = club.cloudZoneName
+        let suite = "stopped-zone-reshare-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try ClubSharingState.recordStoppedSharing(for: club, context: context, defaults: defaults)
+
+        do {
+            try await SharedClubSync.withShareCreation(
+                zoneName: zone,
+                context: context,
+                defaults: defaults,
+                deleteZone: { _ in throw CKError(.networkUnavailable) }
+            ) {
+                XCTFail("The old zone must be cleaned up before creating a share.")
+            }
+            XCTFail("Expected the deletion failure to propagate.")
+        } catch {
+            XCTAssertEqual((error as? CKError)?.code, .networkUnavailable)
+        }
+        XCTAssertEqual(SharedClubSync.pendingStoppedZones(defaults: defaults), [zone])
+
+        var deletedZones: [String] = []
+        try await SharedClubSync.withShareCreation(
+            zoneName: zone,
+            context: context,
+            defaults: defaults,
+            deleteZone: { deletedZones.append($0) }
+        ) {
+            XCTAssertEqual(deletedZones, [zone])
+            XCTAssertTrue(SharedClubSync.pendingStoppedZones(defaults: defaults).isEmpty)
+        }
     }
 
     func test_overlappingPublishesSerializeAndNewestSnapshotWins() async throws {

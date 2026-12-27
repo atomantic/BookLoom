@@ -766,20 +766,29 @@ enum SharedClubSync {
         }
     }
 
-    /// A new share waits for a deletion already underway. A cleanup started
-    /// during share creation leaves the marker for creation to clear on success.
-    static func withShareCreation<T>(zoneName: String, create: @MainActor () async throws -> T) async rethrows -> T {
+    /// Complete pending cleanup before reusing the stable zone. A transient
+    /// deletion failure must not expose the stopped share's records again.
+    static func withShareCreation<T>(
+        zoneName: String,
+        context: ModelContext,
+        defaults: UserDefaults = .standard,
+        deleteZone: @escaping @MainActor (String) async throws -> Void = CloudKitSharingService.shared.deleteStoppedSharedZone,
+        create: @MainActor () async throws -> T
+    ) async throws -> T {
+        try await deleteStoppedZoneIfNeeded(
+            zoneName: zoneName,
+            context: context,
+            defaults: defaults,
+            deleteZone: deleteZone
+        )
+        guard !pendingStoppedZones(defaults: defaults).contains(zoneName) else {
+            throw SharingError.stoppedZoneCleanupPending
+        }
+
         shareCreations[zoneName, default: 0] += 1
         defer {
             shareCreations[zoneName, default: 0] -= 1
             if shareCreations[zoneName] == 0 { shareCreations.removeValue(forKey: zoneName) }
-        }
-        if let deletion = stoppedZoneDeletions[zoneName] {
-            _ = await deletion.result
-        }
-        if pendingStoppedZones().contains(zoneName) {
-            await waitForPendingPublishes(zoneName: zoneName)
-            _ = await activeRefreshes[zoneName]?.value
         }
         return try await create()
     }

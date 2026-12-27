@@ -150,7 +150,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             club.cloudZoneName = "BookClub-\(UUID().uuidString)"
         }
 
-        return try await SharedClubSync.withShareCreation(zoneName: club.cloudZoneName) {
+        return try await SharedClubSync.withShareCreation(zoneName: club.cloudZoneName, context: context) {
             try await createOrFetchShareInZone(for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName)
         }
     }
@@ -1186,6 +1186,7 @@ enum SharingError: LocalizedError {
     case notOwner
     case cannotLeaveOwnShare
     case missingShare
+    case stoppedZoneCleanupPending
     case shareAccessRemoved
     case acceptanceResultMissing
     case conflictingLocalClub
@@ -1208,6 +1209,8 @@ enum SharingError: LocalizedError {
             return "You own this club — delete it instead of leaving."
         case .missingShare:
             return "The shared club's CloudKit share record is unavailable."
+        case .stoppedZoneCleanupPending:
+            return "BookLoom is still removing the previous share’s iCloud data. Try again when cleanup finishes."
         case .shareAccessRemoved:
             return "This invitation no longer grants access to the book club. Ask its owner for a new invitation."
         case .acceptanceResultMissing:
