@@ -3517,10 +3517,16 @@ final class SharedClubSnapshotTests: XCTestCase {
             into: club, context: context, reminders: reminders
         )
         XCTAssertTrue(reminders.added.isEmpty)
-        try await mergeMeetings(
-            [payload(tracked, at: nextDate, offsets: "15,15,\(Int.max)"), payload(untracked, at: nextDate, offsets: "15")],
-            into: club, context: context, reminders: reminders
-        )
+        let updated = [
+            payload(tracked, at: nextDate, offsets: "15,15,\(Int.max)"),
+            payload(untracked, at: nextDate, offsets: "15"),
+        ]
+        reminders.failNextAdd = true
+        try await mergeMeetings(updated, into: club, context: context, reminders: reminders)
+        XCTAssertEqual(reminders.pending, ["bookloom.meeting.\(tracked).60.0"])
+        XCTAssertEqual(reminders.retries.count, 1)
+        try await mergeMeetings(updated, into: club, context: context, reminders: reminders)
+        XCTAssertTrue(reminders.retries.isEmpty)
 
         let meeting = try XCTUnwrap(club.meetings?.first { $0.meetingID == tracked })
         XCTAssertEqual(reminders.pending, MeetingReminderScheduler.identifiers(for: meeting))
@@ -3563,9 +3569,13 @@ final class SharedClubSnapshotTests: XCTestCase {
             [club.cloudZoneName: [tracked]]
         )
 
-        try await mergeMeetings(
-            payloads(completedAt: nil, revision: 7_000), into: club, context: context, reminders: reminders, defaults: defaults
-        )
+        let reopened = payloads(completedAt: nil, revision: 7_000)
+        reminders.failNextAdd = true
+        try await mergeMeetings(reopened, into: club, context: context, reminders: reminders, defaults: defaults)
+        XCTAssertEqual(reminders.retries.count, 1)
+        XCTAssertNotNil(defaults.object(forKey: MeetingReminderScheduler.remotelyCompletedKey))
+        try await mergeMeetings(reopened, into: club, context: context, reminders: reminders, defaults: defaults)
+        XCTAssertTrue(reminders.retries.isEmpty)
 
         let meeting = try XCTUnwrap(club.meetings?.first { $0.meetingID == tracked })
         XCTAssertEqual(reminders.pending, MeetingReminderScheduler.identifiers(for: meeting))
@@ -3588,13 +3598,17 @@ final class SharedClubSnapshotTests: XCTestCase {
             localMemberID: "member-eve",
             updateMeetingReminders: { updates, _ in changes = updates }
         )
-        await MeetingReminderScheduler.apply(changes, zoneName: club.cloudZoneName, using: reminders.client, defaults: defaults)
+        reminders.retries = await MeetingReminderScheduler.apply(
+            changes, retrying: reminders.retries, zoneName: club.cloudZoneName, using: reminders.client, defaults: defaults
+        )
     }
 
     @MainActor
     private final class TestMeetingReminders {
         var pending: [String]
         var added: [UNNotificationRequest] = []
+        var retries: [MeetingReminderChange] = []
+        var failNextAdd = false
 
         init(pending: [String]) {
             self.pending = pending
@@ -3606,7 +3620,12 @@ final class SharedClubSnapshotTests: XCTestCase {
                 removePending: { identifiers in self.pending.removeAll(where: identifiers.contains) },
                 canSchedule: { true },
                 add: { request in
+                    if self.failNextAdd {
+                        self.failNextAdd = false
+                        throw CocoaError(.fileWriteUnknown)
+                    }
                     self.added.append(request)
+                    self.pending.removeAll { $0 == request.identifier }
                     self.pending.append(request.identifier)
                 }
             )

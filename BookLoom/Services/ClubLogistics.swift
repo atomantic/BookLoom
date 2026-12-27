@@ -664,7 +664,14 @@ struct MeetingReminderSchedule: Sendable {
 enum MeetingReminderChange: Sendable {
     case deleted(meetingID: String, markers: [String])
     case completed(meetingID: String, markers: [String])
-    case updated(MeetingReminderSchedule, reopened: Bool)
+    case updated(MeetingReminderSchedule)
+
+    var meetingID: String {
+        switch self {
+        case let .deleted(id, _), let .completed(id, _): id
+        case let .updated(schedule): schedule.meetingID
+        }
+    }
 }
 
 @MainActor
@@ -712,6 +719,7 @@ enum MeetingReminderScheduler {
 
     /// Tail of the reminder operations, which run strictly in the order requested.
     @MainActor private static var lastOperation: Task<Void, Never>?
+    @MainActor private static var pendingUpdates: [String: [MeetingReminderChange]] = [:]
 
     /// Keeps a schedule that is still awaiting permission from adding requests
     /// after a later cancellation has already run.
@@ -731,21 +739,25 @@ enum MeetingReminderScheduler {
     static func scheduleReminders(for meeting: ClubMeeting, zoneName: String) {
         let schedule = schedule(for: meeting)
         enqueue {
-            if !schedule.details.isCompleted {
-                updateCompletionRecord(zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false)
-            }
+            pendingUpdates[zoneName]?.removeAll { $0.meetingID == schedule.meetingID }
+            updateCompletionRecord(zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false)
             let notifications = MeetingReminderNotifications.system
             await removeReminders(matching: schedule.cancellationMarkers, using: notifications)
             // A completed meeting, or one without reminders, must not prompt for permission.
             guard !schedule.identifiers.isEmpty else { return }
             let center = UNUserNotificationCenter.current()
             guard (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true else { return }
-            await addReminders(for: schedule, using: notifications)
+            _ = await addReminders(for: schedule, using: notifications)
         }
     }
 
     @MainActor
-    private static func addReminders(for schedule: MeetingReminderSchedule, using notifications: MeetingReminderNotifications) async {
+    private static func addReminders(
+        for schedule: MeetingReminderSchedule,
+        using notifications: MeetingReminderNotifications,
+        preserving pending: [String]? = nil
+    ) async -> [String]? {
+        var added: [String] = []
         do {
             let reminderDates = MeetingReminderPlanner.reminderDates(
                 scheduledAt: schedule.details.scheduledAt,
@@ -768,9 +780,15 @@ enum MeetingReminderScheduler {
                     trigger: trigger
                 )
                 try await notifications.add(request)
+                added.append(identifier)
             }
+            return added
         } catch {
-            // Notification permissions are user-controlled; scheduling failure should not block saving a meeting.
+            if let pending {
+                let newRequests = added.filter { !pending.contains($0) }
+                if !newRequests.isEmpty { notifications.removePending(newRequests) }
+            }
+            return nil
         }
     }
 
@@ -849,18 +867,27 @@ enum MeetingReminderScheduler {
 
     @MainActor
     static func updateAfterMerge(_ changes: [MeetingReminderChange], zoneName: String) {
-        guard !changes.isEmpty, !Features.isRunningTests else { return }
-        enqueue { await apply(changes, zoneName: zoneName, using: .system) }
+        guard !Features.isRunningTests else { return }
+        enqueue {
+            let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
+            guard !changes.isEmpty || !retries.isEmpty else { return }
+            let failed = await apply(changes, retrying: retries, zoneName: zoneName, using: .system)
+            if !failed.isEmpty { pendingUpdates[zoneName] = failed }
+        }
     }
 
     @MainActor
+    @discardableResult
     static func apply(
         _ changes: [MeetingReminderChange],
+        retrying retries: [MeetingReminderChange] = [],
         zoneName: String,
         using notifications: MeetingReminderNotifications,
         defaults: UserDefaults = .standard
-    ) async {
-        for change in changes {
+    ) async -> [MeetingReminderChange] {
+        let changedIDs = Set(changes.map(\.meetingID))
+        var failed: [MeetingReminderChange] = []
+        for change in changes + retries.filter({ !changedIDs.contains($0.meetingID) }) {
             switch change {
             case let .deleted(meetingID, markers):
                 updateCompletionRecord(zoneName: zoneName, meetingID: meetingID, restoreOnReopen: false, defaults: defaults)
@@ -871,23 +898,39 @@ enum MeetingReminderScheduler {
                     updateCompletionRecord(zoneName: zoneName, meetingID: meetingID, restoreOnReopen: true, defaults: defaults)
                     notifications.removePending(pending)
                 }
-            case let .updated(schedule, reopened):
+            case let .updated(schedule):
                 let pending = identifiers(await notifications.pendingIdentifiers(), matching: schedule.cancellationMarkers)
-                let restore = reopened && updateCompletionRecord(
-                    zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false, defaults: defaults
-                )
+                let restore = completionRecords(defaults: defaults)[zoneName]?.contains(schedule.meetingID) == true
                 guard !pending.isEmpty || restore else { continue }
-                if !pending.isEmpty { notifications.removePending(pending) }
-                guard !schedule.identifiers.isEmpty, await notifications.canSchedule() else { continue }
-                await addReminders(for: schedule, using: notifications)
+                // Keep old requests or the reopen record until the replacement is scheduled.
+                var added: [String] = []
+                if !schedule.identifiers.isEmpty {
+                    guard await notifications.canSchedule(),
+                          let replacement = await addReminders(
+                              for: schedule, using: notifications, preserving: pending
+                          ) else {
+                        failed.append(change)
+                        continue
+                    }
+                    added = replacement
+                }
+                let obsolete = pending.filter { !added.contains($0) }
+                if !obsolete.isEmpty { notifications.removePending(obsolete) }
+                if restore {
+                    updateCompletionRecord(
+                        zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false, defaults: defaults
+                    )
+                }
             }
         }
+        return failed
     }
 
     @MainActor
     static func removeClubReminders(zoneName: String, matching markers: [String]) {
         guard !Features.isRunningTests else { return }
         enqueue {
+            pendingUpdates.removeValue(forKey: zoneName)
             var records = completionRecords(defaults: .standard)
             if records.removeValue(forKey: zoneName) != nil {
                 saveCompletionRecords(records, defaults: .standard)
@@ -902,6 +945,7 @@ enum MeetingReminderScheduler {
         enqueue {
             // A previously queued completion may run after clearOwnedDefaults().
             UserDefaults.standard.removeObject(forKey: remotelyCompletedKey)
+            pendingUpdates.removeAll()
             await removeReminders(matching: [identifierPrefix, legacyIdentifierPrefix], using: .system)
         }
     }

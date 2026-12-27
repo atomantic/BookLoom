@@ -904,12 +904,10 @@ extension MemberShareSnapshotStore {
                     meetingID: meetingID, markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting])
                 ))
             } else if !current.isCompleted, let previous, previous != current {
-                reminderChanges.append(.updated(MeetingReminderScheduler.schedule(for: meeting), reopened: previous.isCompleted))
+                reminderChanges.append(.updated(MeetingReminderScheduler.schedule(for: meeting)))
             }
         }
-        if !reminderChanges.isEmpty {
-            updateMeetingReminders(reminderChanges, club.cloudZoneName)
-        }
+        updateMeetingReminders(reminderChanges, club.cloudZoneName)
         // Carry forward newer same-author remote overrides on every remote
         // merge, and prune local override caches only when every bound
         // participant's remote snapshot is accounted for and remote state has
