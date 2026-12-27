@@ -143,7 +143,7 @@ struct ClubManagementView: View {
             if canDelete {
                 Text("This removes the club and its proposals, meetings, votes, ratings, and notes from this device, and from anyone you've shared it with.")
             } else {
-                Text("This removes the club from this device and leaves its iCloud share. The creator's copy and other members' copies are unaffected.")
+                Text(ClubLeaveWarning.message())
             }
         }
         .confirmationDialog(
@@ -400,7 +400,14 @@ private struct ClubDeleteCard: View {
     private var message: String {
         canDelete
             ? "Permanently removes “\(clubName)” from this device and from anyone you've shared it with. This can't be undone."
-            : "Leaves the iCloud share and removes “\(clubName)” from this device. The creator's copy and other members' copies are unaffected."
+            : ClubLeaveWarning.message(for: clubName)
+    }
+}
+
+enum ClubLeaveWarning {
+    static func message(for clubName: String? = nil) -> String {
+        let clubDescription = clubName.map { "“\($0)”" } ?? "the club"
+        return "Leaving removes \(clubDescription) from this device and leaves its iCloud share. The club stays open for remaining members. When it syncs, everything you added—including books, meetings, polls, prompts, ratings, notes, votes, and RSVPs—will be removed for everyone, along with activity attached to items you added."
     }
 }
 
