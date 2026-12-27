@@ -15,7 +15,7 @@ struct SubmissionDetailView: View {
 
     @State private var draftNote: String = ""
     @State private var draftPrompt: String = ""
-    @State private var showingDiscussionMode: Bool = false
+    @State private var discussion: DiscussionSession?
     @State private var showingSetCurrentConfirmation: Bool = false
     @State private var showingMarkReadConfirmation: Bool = false
     @State private var showingMoveToProposalsConfirmation: Bool = false
@@ -29,11 +29,7 @@ struct SubmissionDetailView: View {
     @State private var isRemoved: Bool = false
 
     var body: some View {
-        // A deleted SwiftData model can't be read, and this view still renders
-        // while it is being dismissed.
-        if isRemoved {
-            Color.clear.bookLoomScreenBackground()
-        } else {
+        ClubModelDetail(submission, isRemoved: isRemoved) {
             detail
         }
     }
@@ -103,7 +99,7 @@ struct SubmissionDetailView: View {
                 DiscussionPromptCard(
                     submission: submission,
                     draftPrompt: $draftPrompt,
-                    onStartDiscussion: { showingDiscussionMode = true }
+                    onStartDiscussion: { discussion = DiscussionSession(submission: submission) }
                 )
             } header: {
                 SectionTitle(title: "Discussion", detail: "\(prompts.count)")
@@ -135,21 +131,21 @@ struct SubmissionDetailView: View {
             Text(message)
         }
         .keepOnShelfDialog(isPresented: $showingKeepInLibraryConfirmation, onSave: saveToPersonalLibrary)
-        .sheet(isPresented: $showingDiscussionMode) {
-            DiscussionModeView(submissionTitle: submission.displayTitle, prompts: prompts)
+        .sheet(item: $discussion) { session in
+            DiscussionModeView(submissionTitle: session.title, questions: session.questions)
         }
         .sheet(isPresented: $showingMetadataSearch) {
-            BookMetadataSearchView(title: submission.title, author: submission.author, isbn: submission.isbn) { candidate in
-                apply(candidate)
+            if submission.isAttachedToContext {
+                BookMetadataSearchView(title: submission.title, author: submission.author, isbn: submission.isbn, onSelect: apply)
             }
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCoverZoom) {
-            coverZoomView
+            if submission.isAttachedToContext { coverZoomView }
         }
         #else
         .sheet(isPresented: $showingCoverZoom) {
-            coverZoomView
+            if submission.isAttachedToContext { coverZoomView }
         }
         #endif
         .confirmationDialog(
@@ -256,11 +252,13 @@ struct SubmissionDetailView: View {
     }
 
     private func setAsCurrent() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         perform { $0.assignCurrent(submission, in: club) }
     }
 
     private func markComplete() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         var offersShelfCopy = false
         perform { coordinator in
@@ -274,11 +272,13 @@ struct SubmissionDetailView: View {
     }
 
     private func moveToProposals() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         perform { $0.moveCurrentToProposals(submission, in: club) }
     }
 
     private func moveToShelf() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         if perform({ $0.moveSubmissionToImports(submission, inbox: goodreadsInbox, in: club) }) {
             dismissRemovedSubmission()
@@ -286,6 +286,7 @@ struct SubmissionDetailView: View {
     }
 
     private func deleteSubmission() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         if perform({ $0.delete(submission, in: club) }) {
             dismissRemovedSubmission()
@@ -293,6 +294,7 @@ struct SubmissionDetailView: View {
     }
 
     private func saveToPersonalLibrary() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         perform(failureTitle: "Shelf Change Failed") { $0.saveToPersonalLibrary(submission) }
     }
 
@@ -318,6 +320,7 @@ struct SubmissionDetailView: View {
 
     @discardableResult
     private func saveBookDetails() -> Bool {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return false }
         guard let club = submission.bookClub else { return false }
         submission.title = submission.title.trimmed
         submission.author = submission.author.trimmed
@@ -332,6 +335,7 @@ struct SubmissionDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         let previousCoverURL = submission.coverURL
         submission.applyMetadata(candidate)
         if saveBookDetails() {
@@ -340,6 +344,7 @@ struct SubmissionDetailView: View {
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let club = submission.bookClub else { return }
         let previousCoverURL = submission.coverURL
         submission.coverURL = newCoverURL
@@ -357,10 +362,11 @@ struct SubmissionDetailView: View {
     private func bindingForOwnRating() -> Binding<Int> {
         Binding(
             get: {
-                guard let stars = ownRating()?.stars, Rating.validStars.contains(stars) else { return 0 }
+                guard submission.isAttachedToContext, let stars = ownRating()?.stars, Rating.validStars.contains(stars) else { return 0 }
                 return stars
             },
             set: { newValue in
+                guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
                 let coordinator = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
                 guard coordinator.setRating(newValue, for: submission) else { return }
                 saveSubmissionChanges()
@@ -373,6 +379,7 @@ struct SubmissionDetailView: View {
     }
 
     private func saveNote() {
+        guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard let trimmed = draftNote.trimmedOrNil else { return }
         let note = BookNote(memberID: memberIdentity.memberID, memberName: memberIdentity.name, text: trimmed)
         note.submission = submission
@@ -399,6 +406,7 @@ struct SubmissionDetailView: View {
 }
 
 private struct SubmissionBookEditCard: View {
+    @Environment(\.dismiss) private var dismiss
     @Bindable var submission: BookSubmission
     let onFindDetails: () -> Void
     let onSave: () -> Void
@@ -409,11 +417,11 @@ private struct SubmissionBookEditCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            BookLoomCompactTextField("Title", text: $submission.title)
+            BookLoomCompactTextField("Title", text: editableField(\.title))
             BookLoomCompactDivider()
-            BookLoomCompactTextField("Author", text: $submission.author)
+            BookLoomCompactTextField("Author", text: editableField(\.author))
             BookLoomCompactDivider()
-            BookLoomCompactTextField("ISBN", text: $submission.isbn, keyboard: .numbersAndPunctuation)
+            BookLoomCompactTextField("ISBN", text: editableField(\.isbn), keyboard: .numbersAndPunctuation)
 
             if stackButtonsVertically {
                 VStack(alignment: .leading, spacing: 8) {
@@ -428,6 +436,16 @@ private struct SubmissionBookEditCard: View {
             }
         }
         .bookLoomCard(padding: 12)
+    }
+
+    private func editableField(_ keyPath: ReferenceWritableKeyPath<BookSubmission, String>) -> Binding<String> {
+        Binding(
+            get: { submission.isAttachedToContext ? submission[keyPath: keyPath] : "" },
+            set: { value in
+                guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
+                submission[keyPath: keyPath] = value
+            }
+        )
     }
 
     private var stackButtonsVertically: Bool {

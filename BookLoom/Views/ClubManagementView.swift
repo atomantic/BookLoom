@@ -17,11 +17,18 @@ struct ClubManagementView: View {
     @State private var showingInvite = false
     @State private var showingDeleteConfirmation = false
     @State private var isDeleting = false
+    @State private var isRemoved = false
     @State private var isRemovingMember = false
     @State private var memberPendingRemoval: ClubMemberDigest? = nil
     @State private var adminErrorMessage: String? = nil
 
     var body: some View {
+        ClubModelDetail(club, isRemoved: isRemoved) {
+            detail
+        }
+    }
+
+    private var detail: some View {
         let members = club.memberDigests
         let unnamedCount = max(0, club.displayedMemberCount - members.count)
         let localID = memberIdentity.memberID
@@ -30,7 +37,7 @@ struct ClubManagementView: View {
         let canManageAdmins = club.isOwner
         let canInvite = club.isOwner
 
-        List {
+        return List {
             Section {
                 ClubInfoCard(
                     club: club,
@@ -119,7 +126,9 @@ struct ClubManagementView: View {
         .navigationTitle("Manage Club")
         .bookLoomNavigationBar()
         .sheet(isPresented: $showingInvite) {
-            InviteView(club: club)
+            if club.isAttachedToContext {
+                InviteView(club: club)
+            }
         }
         .confirmationDialog(
             canDelete ? "Delete \(club.name)?" : "Leave \(club.name)?",
@@ -168,6 +177,7 @@ struct ClubManagementView: View {
             draftName.load(name)
         }
         .task {
+            guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
             ClubAdminService.backfillCreatorIfNeeded(club, context: context, localMemberID: memberIdentity.memberID)
         }
     }
@@ -195,10 +205,12 @@ struct ClubManagementView: View {
     }
 
     private func removeMember(_ member: ClubMemberDigest) {
+        guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard !isRemovingMember else { return }
         isRemovingMember = true
         Task { @MainActor in
             defer { isRemovingMember = false }
+            guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
             do {
                 try await ClubAdminService.removeMember(
                     member.id,
@@ -214,6 +226,7 @@ struct ClubManagementView: View {
     }
 
     private func toggleAdmin(member: ClubMemberDigest, isAdmin: Bool) {
+        guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         do {
             try ClubAdminService.setAdmin(
                 isAdmin,
@@ -229,6 +242,7 @@ struct ClubManagementView: View {
     }
 
     private func saveName() {
+        guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         do {
             guard try ClubAdminService.rename(
                 club,
@@ -249,10 +263,12 @@ struct ClubManagementView: View {
     }
 
     private func deleteClub() {
+        guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         guard !isDeleting else { return }
         isDeleting = true
         let deletingOwnedClub = club.isOwner
         Task { @MainActor in
+            guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
             do {
                 try await ClubAdminService.deleteClub(
                     club,
@@ -260,7 +276,7 @@ struct ClubManagementView: View {
                     localMemberID: memberIdentity.memberID,
                     activeClubStore: activeClubStore
                 )
-                isDeleting = false
+                isRemoved = true
                 dismiss()
             } catch {
                 isDeleting = false

@@ -943,9 +943,11 @@ enum ClubAdminService {
         activeClubStore: ActiveClubStore,
         sideEffects: ClubAdminSideEffects = .production
     ) async throws {
+        guard club.isAttachedToContext else { return }
         let zoneName = club.cloudZoneName
         let isActive = zoneName == activeClubStore.activeClubZoneName
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
+        guard club.isAttachedToContext else { return }
         let coverURLs = club.submissions?.map(\.coverURL) ?? []
         let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(
             for: club.meetings ?? [], discardingAmbiguousLegacy: true
@@ -969,6 +971,7 @@ enum ClubAdminService {
         localMemberName: String,
         sideEffects: ClubAdminSideEffects = .production
     ) async throws {
+        guard club.isAttachedToContext else { return }
         let relatedMemberIDs = club.relatedMemberIDs(to: memberID)
         guard club.isOwner,
               !memberID.isEmpty,
@@ -976,6 +979,7 @@ enum ClubAdminService {
         if club.shareIsActive {
             try await sideEffects.revokeMember(club, relatedMemberIDs)
         }
+        guard club.isAttachedToContext else { return }
         club.removeMembers(memberIDs: relatedMemberIDs)
         club.advanceClubMetaUpdatedAt()
         try SharedClubSync.saveAndPublish(
