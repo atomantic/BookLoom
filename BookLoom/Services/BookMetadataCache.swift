@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 private func sha256Hex(_ value: String) -> String {
     SHA256.hash(data: Data(value.utf8))
@@ -89,8 +90,50 @@ actor BookMetadataCache {
     }
 }
 
-/// Cancels any cover redirect that leaves the allowed HTTPS hosts.
-private final class CoverRedirectGuard: NSObject, URLSessionTaskDelegate {
+/// Streams and validates one cover response on the caller's session.
+private final class CoverDownload: NSObject, URLSessionDataDelegate {
+    private struct State {
+        var task: URLSessionDataTask?
+        var continuation: CheckedContinuation<Data?, Never>?
+        var data: Data?
+        var isCancelled = false
+    }
+
+    private let limit: Int
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func download(_ url: URL, urlSession: URLSession) async -> Data? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let task = urlSession.dataTask(with: url)
+                task.delegate = self
+                let shouldStart = state.withLock { state in
+                    guard !state.isCancelled else { return false }
+                    state.task = task
+                    state.continuation = continuation
+                    return true
+                }
+                if shouldStart {
+                    task.resume()
+                } else {
+                    task.cancel()
+                    continuation.resume(returning: nil)
+                }
+            }
+        } onCancel: {
+            let task = self.state.withLock { state in
+                state.isCancelled = true
+                state.data = nil
+                return state.task
+            }
+            task?.cancel()
+        }
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -104,6 +147,61 @@ private final class CoverRedirectGuard: NSObject, URLSessionTaskDelegate {
             return
         }
         completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let finalURL = http.url,
+              BookCoverCache.isAllowedCoverRedirectURL(finalURL),
+              http.expectedContentLength <= limit else {
+            state.withLock { $0.data = nil }
+            completionHandler(.cancel)
+            return
+        }
+
+        let accepted = state.withLock { state in
+            guard !state.isCancelled else { return false }
+            if state.data == nil {
+                state.data = Data()
+                if http.expectedContentLength > 0 {
+                    state.data?.reserveCapacity(Int(http.expectedContentLength))
+                }
+            }
+            return true
+        }
+        completionHandler(accepted ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let shouldCancel = state.withLock { state in
+            guard let byteCount = state.data?.count, data.count <= limit - byteCount else {
+                state.data = nil
+                return true
+            }
+            state.data?.append(data)
+            return false
+        }
+        if shouldCancel { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // The callback also runs after cancellation. Take the continuation and
+        // release the task together so completion is delivered at most once.
+        let (continuation, data) = state.withLock { state in
+            let result = error == nil ? state.data : nil
+            let continuation = state.continuation
+            state.continuation = nil
+            state.task = nil
+            state.data = nil
+            return (continuation, result)
+        }
+        continuation?.resume(returning: data)
     }
 }
 
@@ -157,7 +255,8 @@ actor BookCoverCache {
         // the network: if their bytes aren't on disk (e.g. the user uploaded on
         // another device), render the placeholder.
         guard Self.isAllowedRemoteCoverURL(url),
-              let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession) else {
+              let data = await Self.download(url, limit: maxCoverBytes, urlSession: urlSession),
+              !Task.isCancelled else {
             return nil
         }
 
@@ -166,34 +265,8 @@ actor BookCoverCache {
         return data
     }
 
-    /// Stream the body so an oversized response is abandoned at `limit` rather
-    /// than buffered whole. Nonisolated to keep the per-byte loop off the actor.
     private nonisolated static func download(_ url: URL, limit: Int, urlSession: URLSession) async -> Data? {
-        guard let (bytes, response) = try? await urlSession.bytes(from: url, delegate: CoverRedirectGuard()) else {
-            return nil
-        }
-        // Stops the transfer on every early return; a no-op once it completed.
-        defer { bytes.task.cancel() }
-
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let finalURL = http.url,
-              isAllowedCoverRedirectURL(finalURL),
-              http.expectedContentLength <= limit else {
-            return nil
-        }
-
-        var data = Data()
-        data.reserveCapacity(max(Int(http.expectedContentLength), 0))
-        do {
-            for try await byte in bytes {
-                guard data.count < limit else { return nil }
-                data.append(byte)
-            }
-        } catch {
-            return nil
-        }
-        return data
+        await CoverDownload(limit: limit).download(url, urlSession: urlSession)
     }
 
     /// Hosts a `coverURL` may name: the CDNs behind Open Library, Google Books
