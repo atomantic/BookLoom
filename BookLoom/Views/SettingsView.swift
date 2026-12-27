@@ -91,7 +91,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes every club, proposal, rating, note, meeting, and poll on this device. Owned clubs are deleted from iCloud; clubs you joined are left. This can't be undone.")
+            Text("Deletes clubs and their proposals, ratings, notes, discussion prompts, meetings, and polls; your Personal Shelf books; pending Imports; and preferences across this device and iCloud. Owned shared clubs are deleted for everyone. Clubs you joined are left, but your shared contributions are removed. This can't be undone.")
         }
         .alert(resetAlertTitle, isPresented: Binding(
             get: { resetErrorMessage != nil },
@@ -154,14 +154,14 @@ struct SettingsView: View {
             } catch DataResetError.cloudKitDeferred(let underlying, let localCleanupError) {
                 if let localCleanupError {
                     resetAlertTitle = "Cleanup incomplete"
-                    resetErrorMessage = "Your clubs and settings were deleted, but some local cache files could not be removed. iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(localCleanupError.localizedDescription)\n\(underlying.localizedDescription)"
+                    resetErrorMessage = "Your clubs, Shelf, and settings were deleted, but some local cache files could not be removed. iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(localCleanupError.localizedDescription)\n\(underlying.localizedDescription)"
                 } else {
                     resetAlertTitle = "Local data deleted"
                     resetErrorMessage = "Local data was deleted; iCloud cleanup will retry the next time you open BookLoom with an internet connection.\n\n\(underlying.localizedDescription)"
                 }
             } catch DataResetError.localCleanupIncomplete(let underlying) {
                 resetAlertTitle = "Local cleanup incomplete"
-                resetErrorMessage = "Your clubs and settings were deleted, but some local cache files could not be removed.\n\n\(underlying.localizedDescription)"
+                resetErrorMessage = "Your clubs, Shelf, and settings were deleted, but some local cache files could not be removed.\n\n\(underlying.localizedDescription)"
             } catch {
                 resetAlertTitle = "Couldn't delete all data"
                 resetErrorMessage = "BookLoom couldn't finish deleting your saved data. Nothing else will be cleared until the local database can be saved. Try again, then restart the app if the problem continues.\n\n\(error.localizedDescription)"
@@ -377,7 +377,7 @@ private struct DataResetCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Delete all of your local clubs and remove the matching iCloud data. The app returns to first-launch state.")
+            Text("Reset deletes all clubs, your Personal Shelf, pending Imports, and settings from this device and iCloud. BookLoom returns to first-launch state.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
