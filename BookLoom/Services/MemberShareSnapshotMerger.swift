@@ -22,7 +22,7 @@ extension MemberShareSnapshotStore {
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
         },
-        cancelMeetingReminders: @MainActor ([String]) -> Void = MeetingReminderScheduler.cancelReminders
+        updateMeetingReminders: @MainActor ([MeetingReminderChange], String) -> Void = MeetingReminderScheduler.updateAfterMerge
     ) throws {
         let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
 
@@ -275,6 +275,8 @@ extension MemberShareSnapshotStore {
             meetingsByID[meeting.meetingID] = meeting
         }
         let preMergeMeetingIDs = Set(meetingsByID.keys)
+        // Capture the old values before submission updates can change a meeting's book title.
+        let previousReminderDetails = meetingsByID.mapValues(MeetingReminderScheduler.reminderDetails)
 
         // 3. Compute canonical sets from snapshots.
         var canonicalSubmissions: [String: MemberShareSnapshot.SubmissionPayload] = [:]
@@ -585,10 +587,8 @@ extension MemberShareSnapshotStore {
             }
         }
 
-        // 8. Upsert meetings. Remember the ones deleted or completed here, so
-        // their reminders can be cancelled once the merge is saved.
-        let completedMeetingIDs = Set(meetingsByID.filter { $0.value.isCompleted }.keys)
-        var endedReminderMarkers: [String] = []
+        // 8. Upsert meetings and capture cancellation markers before deleting rows.
+        var reminderChanges: [MeetingReminderChange] = []
         var effectiveMeetingOverridesByID = meetingOverridesByID
         for entry in club.meetingOverrideLog where isAuthor(localMemberID, of: entry.actorMemberID) {
             effectiveMeetingOverridesByID[entry.meetingID, default: []].append(
@@ -720,7 +720,9 @@ extension MemberShareSnapshotStore {
         }
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
             if isPreservedAuthor(meeting.hostMemberID) { continue }
-            endedReminderMarkers += MeetingReminderScheduler.cancellationMarkers(for: [meeting])
+            reminderChanges.append(.deleted(
+                meetingID: meetingID, markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting])
+            ))
             meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
         }
@@ -797,11 +799,6 @@ extension MemberShareSnapshotStore {
             }
             meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL)
         }
-        // Overrides can complete or reopen a meeting, so compare once they are applied.
-        let endedMeetings = meetingsByID
-            .filter { $0.value.isCompleted && !completedMeetingIDs.contains($0.key) }
-            .map(\.value)
-
         // 9. Reconcile per-submission ratings/notes (own ratings/notes are
         //    preserved verbatim; remote authors' are upserted/pruned to match
         //    canonical).
@@ -897,8 +894,21 @@ extension MemberShareSnapshotStore {
         club.knownMemberRoster = roster
 
         try context.save()
-        // Completed rows are read after the save, which gives new ones a permanent ID.
-        cancelMeetingReminders(endedReminderMarkers + MeetingReminderScheduler.cancellationMarkers(for: endedMeetings))
+        // Compare the saved result after all overrides, including completion changes.
+        for (meetingID, meeting) in meetingsByID {
+            let previous = previousReminderDetails[meetingID]
+            let current = MeetingReminderScheduler.reminderDetails(for: meeting)
+            if current.isCompleted, previous?.isCompleted != true {
+                reminderChanges.append(.completed(
+                    meetingID: meetingID, markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting])
+                ))
+            } else if !current.isCompleted, let previous, previous != current {
+                reminderChanges.append(.updated(MeetingReminderScheduler.schedule(for: meeting), reopened: previous.isCompleted))
+            }
+        }
+        if !reminderChanges.isEmpty {
+            updateMeetingReminders(reminderChanges, club.cloudZoneName)
+        }
         // Carry forward newer same-author remote overrides on every remote
         // merge, and prune local override caches only when every bound
         // participant's remote snapshot is accounted for and remote state has
