@@ -233,13 +233,15 @@ enum ShareAcceptance {
     }
 
     /// Explicit precedence keeps a mixed batch failure's message consistent
-    /// with its retryability, regardless of dictionary iteration order.
+    /// with its retryability, regardless of dictionary iteration order. A
+    /// transient item error takes priority over a terminal error from another
+    /// item, so retrying the invitation is not blocked by an unrelated record.
     private static func classify(_ error: Error) -> FailureKind {
         let candidates = expandedErrors(error)
-        if candidates.contains(where: isExpiredInvitationError) { return .invitationExpired }
         if candidates.contains(where: isNotAuthenticatedError) { return .notAuthenticated }
         if candidates.contains(where: isAccountTemporarilyUnavailableError) { return .accountTemporarilyUnavailable }
         if candidates.contains(where: isNetworkFailure) { return .networkUnavailable }
+        if candidates.contains(where: isExpiredInvitationError) { return .invitationExpired }
         return .unknown
     }
 

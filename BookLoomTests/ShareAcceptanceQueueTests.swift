@@ -149,23 +149,23 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertFalse(ShareAcceptance.failureMessage(for: cancelledRequest).contains("internet connection"))
     }
 
-    func testExpiredInvitationTakesPrecedenceInMixedPartialFailure() {
+    func testNetworkFailureRemainsRetryableWhenAnotherPartialItemIsTerminal() {
         let firstID = CKRecord.ID(recordName: "Share-Test-1")
         let secondID = CKRecord.ID(recordName: "Share-Test-2")
-        let permissionFailure = NSError(domain: CKErrorDomain, code: CKError.permissionFailure.rawValue)
+        let terminalFailure = NSError(domain: CKErrorDomain, code: CKError.unknownItem.rawValue)
         let networkFailure = NSError(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)
         let errors = [
             NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
-                CKPartialErrorsByItemIDKey: [firstID: permissionFailure, secondID: networkFailure]
+                CKPartialErrorsByItemIDKey: [firstID: terminalFailure, secondID: networkFailure]
             ]),
             NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
-                CKPartialErrorsByItemIDKey: [firstID: networkFailure, secondID: permissionFailure]
+                CKPartialErrorsByItemIDKey: [firstID: networkFailure, secondID: terminalFailure]
             ])
         ]
 
         for error in errors {
-            XCTAssertTrue(ShareAcceptance.failureMessage(for: error).contains("new invitation"))
-            XCTAssertFalse(ShareAcceptance.isRetryable(error))
+            XCTAssertTrue(ShareAcceptance.failureMessage(for: error).contains("internet connection"))
+            XCTAssertTrue(ShareAcceptance.isRetryable(error))
         }
     }
 
