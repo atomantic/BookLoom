@@ -1,5 +1,6 @@
 /// An editable copy of a stored value that sync can change underneath the editor.
-/// An untouched draft follows the stored value; an edited one is left alone.
+/// An untouched draft follows the stored value. Load records field by field
+/// when their fields can be edited independently.
 struct SyncedDraft<Value: Equatable> {
     var value: Value
     private var baseline: Value
@@ -14,6 +15,19 @@ struct SyncedDraft<Value: Equatable> {
         if value == baseline {
             value = stored
         }
+        baseline = stored
+    }
+
+    /// Load a record whose fields can be edited and synced independently.
+    mutating func load<Field: Equatable>(
+        _ stored: Value,
+        preservingEditsIn fields: [WritableKeyPath<Value, Field>]
+    ) {
+        var updated = stored
+        for field in fields where value[keyPath: field] != baseline[keyPath: field] {
+            updated[keyPath: field] = value[keyPath: field]
+        }
+        value = updated
         baseline = stored
     }
 
