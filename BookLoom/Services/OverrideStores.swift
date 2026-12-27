@@ -162,7 +162,8 @@ extension BookClub {
         remoteSnapshots: [MemberShareSnapshot],
         localSnapshot: MemberShareSnapshot?,
         localMemberID: String,
-        allowPruning: Bool
+        allowPruning: Bool,
+        maxRevisionDate: Date
     ) {
         guard !cloudZoneName.isEmpty, !remoteSnapshots.isEmpty else { return }
         let localRemoteSnapshots = localMemberID.isEmpty
@@ -182,14 +183,16 @@ extension BookClub {
         let convergence = allowPruning
             ? RemoteOverrideConvergence(
                 remoteSnapshots: remoteSnapshots,
-                localSubmissionIDs: localSubmissionIDs
+                localSubmissionIDs: localSubmissionIDs,
+                maxRevisionDate: maxRevisionDate
             )
             : nil
         if !localRemoteSnapshots.isEmpty {
             adoptUnconvergedLocalRemoteOverrides(
                 from: localRemoteSnapshots,
                 localMemberID: localMemberID,
-                convergence: convergence
+                convergence: convergence,
+                maxRevisionDate: maxRevisionDate
             )
         }
         guard let convergence else { return }
@@ -201,11 +204,12 @@ extension BookClub {
     private func adoptUnconvergedLocalRemoteOverrides(
         from localRemoteSnapshots: [MemberShareSnapshot],
         localMemberID: String,
-        convergence: RemoteOverrideConvergence?
+        convergence: RemoteOverrideConvergence?,
+        maxRevisionDate: Date
     ) {
         adoptLatestRemoteOverrides(
             localEntries: statusOverrideLog,
-            remoteItems: localRemoteSnapshots.flatMap(\.statusOverrides),
+            remoteItems: localRemoteSnapshots.flatMap(\.statusOverrides).filter { $0.occurredAt <= maxRevisionDate },
             localSelectionID: \.submissionSelectionID,
             localActorMemberID: \.actorMemberID,
             localTimestamp: \.occurredAt,
@@ -228,7 +232,8 @@ extension BookClub {
 
         adoptLatestRemoteOverrides(
             localEntries: submissionDetailsOverrideLog,
-            remoteItems: localRemoteSnapshots.flatMap { $0.detailsOverrides ?? [] },
+            remoteItems: localRemoteSnapshots.flatMap { $0.detailsOverrides ?? [] }
+                .filter { $0.updatedAt <= maxRevisionDate },
             localSelectionID: \.submissionSelectionID,
             localActorMemberID: \.actorMemberID,
             localTimestamp: \.updatedAt,
@@ -804,7 +809,8 @@ private struct RemoteOverrideConvergence {
 
     init(
         remoteSnapshots: [MemberShareSnapshot],
-        localSubmissionIDs: Set<String> = []
+        localSubmissionIDs: Set<String>,
+        maxRevisionDate: Date
     ) {
         var submissionsByID: [String: [RemoteSubmission]] = [:]
         var statusOverridesByID: [String: [MemberShareSnapshot.StatusOverride]] = [:]
@@ -816,10 +822,10 @@ private struct RemoteOverrideConvergence {
                     RemoteSubmission(authorMemberID: snapshot.authorMemberID, payload: submission)
                 )
             }
-            for override in snapshot.statusOverrides {
+            for override in snapshot.statusOverrides where override.occurredAt <= maxRevisionDate {
                 statusOverridesByID[override.submissionSelectionID, default: []].append(override)
             }
-            for override in snapshot.detailsOverrides ?? [] {
+            for override in snapshot.detailsOverrides ?? [] where override.updatedAt <= maxRevisionDate {
                 detailsOverridesByID[override.submissionSelectionID, default: []].append(override)
             }
         }
