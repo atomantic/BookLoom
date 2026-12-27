@@ -87,7 +87,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             && prompts.allSatisfy(\.hasValidStableObjectIDs)
             && polls.allSatisfy(\.hasValidStableObjectIDs)
             && (pollOverrides ?? []).allSatisfy(\.hasValidStableObjectIDs)
-            && votes.allSatisfy { $0.pollID.trimmedOrNil != nil }
+            && votes.allSatisfy(\.hasValidStableObjectIDs)
             && meetings.allSatisfy(\.hasValidStableObjectIDs)
             && (meetingOverrides ?? []).allSatisfy { $0.meetingID.trimmedOrNil != nil }
             && rsvps.allSatisfy { $0.meetingID.trimmedOrNil != nil }
@@ -113,7 +113,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             prompts: prompts.filter(\.hasValidStableObjectIDs),
             polls: polls.filter(\.hasValidStableObjectIDs),
             pollOverrides: (pollOverrides ?? []).filter(\.hasValidStableObjectIDs),
-            votes: votes.filter { $0.pollID.trimmedOrNil != nil },
+            votes: votes.filter(\.hasValidStableObjectIDs),
             meetings: meetings.filter(\.hasValidStableObjectIDs),
             meetingOverrides: (meetingOverrides ?? []).filter { $0.meetingID.trimmedOrNil != nil },
             rsvps: rsvps.filter { $0.meetingID.trimmedOrNil != nil }
@@ -302,6 +302,13 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         pollID.trimmedOrNil != nil && (winnerSubmissionID.isEmpty || winnerSubmissionID.trimmedOrNil != nil)
     }
 
+    // A missing list is encoded as an empty string. Validate entries before the
+    // display decoder trims whitespace and drops empty elements.
+    private static func hasValidSubmissionIDList(_ encodedIDs: String) -> Bool {
+        encodedIDs.isEmpty || encodedIDs.split(separator: ",", omittingEmptySubsequences: false)
+            .allSatisfy { String($0).trimmedOrNil != nil }
+    }
+
     struct PollPayload: Codable, Equatable, Sendable {
         let pollID: String
         let createdByMemberID: String
@@ -317,6 +324,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
 
         fileprivate var hasValidStableObjectIDs: Bool {
             MemberShareSnapshot.hasValidPollIDs(pollID: pollID, winnerSubmissionID: winnerSubmissionID)
+                && MemberShareSnapshot.hasValidSubmissionIDList(candidateIDsRaw)
         }
 
         init(
@@ -364,6 +372,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let memberName: String
         let rankedSubmissionIDsRaw: String
         let updatedAt: Date
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            pollID.trimmedOrNil != nil && MemberShareSnapshot.hasValidSubmissionIDList(rankedSubmissionIDsRaw)
+        }
     }
 
     struct MeetingPayload: Codable, Equatable, Sendable {
