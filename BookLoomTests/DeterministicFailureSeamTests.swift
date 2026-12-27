@@ -595,6 +595,19 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertTrue(gate.hasStarted)
     }
 
+    func test_sharingStartupRestartsAfterResetAndReonboarding() {
+        var gate = SharingStartupGate()
+
+        XCTAssertTrue(gate.applicationDidBecomeReady(identityIsConfigured: true))
+        XCTAssertFalse(gate.identityConfigurationDidChange(isConfigured: false))
+        XCTAssertTrue(gate.isApplicationReady)
+        XCTAssertFalse(gate.hasStarted)
+
+        XCTAssertTrue(gate.identityConfigurationDidChange(isConfigured: true))
+        XCTAssertFalse(gate.identityConfigurationDidChange(isConfigured: true))
+        XCTAssertTrue(gate.hasStarted)
+    }
+
     func test_sharingStartupStartsImmediatelyForConfiguredUpgrade() {
         var gate = SharingStartupGate()
 

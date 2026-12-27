@@ -206,6 +206,39 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertEqual(queue.state, .succeeded(clubName: "Early Club", awaitingInitialSync: false))
     }
 
+    func testSuspensionPreservesPendingSharesUntilReconfigured() async {
+        let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
+        var beforeSuspension: [String] = []
+        queue.configure { payload in
+            beforeSuspension.append(payload)
+            return ShareAcceptanceOutcome(clubName: payload)
+        }
+        queue.enqueue("accepted")
+        queue.enqueue("already-queued")
+        await queue.waitForActiveOperation()
+
+        queue.suspend()
+        queue.dismiss()
+        XCTAssertTrue(queue.enqueue("received-while-suspended"))
+        XCTAssertEqual(queue.state, .idle)
+        XCTAssertEqual(queue.pendingCount, 2)
+        XCTAssertEqual(beforeSuspension, ["accepted"])
+
+        var afterSuspension: [String] = []
+        queue.configure { payload in
+            afterSuspension.append(payload)
+            return ShareAcceptanceOutcome(clubName: payload)
+        }
+        await queue.waitForActiveOperation()
+        XCTAssertEqual(afterSuspension, ["already-queued"])
+        XCTAssertEqual(queue.pendingCount, 1)
+
+        queue.dismiss()
+        await queue.waitForActiveOperation()
+        XCTAssertEqual(afterSuspension, ["already-queued", "received-while-suspended"])
+        XCTAssertEqual(queue.pendingCount, 0)
+    }
+
     func testQueuedSharesRunSeriallyAfterSuccessIsDismissed() async {
         let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
         var accepted: [String] = []
