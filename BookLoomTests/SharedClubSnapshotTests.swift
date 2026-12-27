@@ -5469,6 +5469,120 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertFalse(events.contains { $0.kind == .discussion })
     }
 
+    func test_impossiblePickDatesCannotDemoteARealPick() throws {
+        enum BadDate: CaseIterable {
+            case completedOverride, completedPayload, currentSubmittedAt, preservedLocal
+        }
+        let now = Date(timeIntervalSince1970: 100_000)
+        for badDate in BadDate.allCases {
+            let context = try makeContext()
+            let club = try makeJoinedClub(zone: "BookClub-BadPick-\(UUID().uuidString)", in: context)
+            if badDate == .preservedLocal {
+                let local = BookSubmission(
+                    title: "Unpublished", submittedByMemberID: "member-eve", status: .completed
+                )
+                local.selectionID = "sel-local"
+                local.pickedAt = .distantFuture
+                context.insert(local)
+                club.addSubmission(local)
+            }
+            let bad: MemberShareSnapshot.SubmissionPayload = switch badDate {
+            case .completedPayload:
+                pickPayload("sel-bad", status: .completed, pickedAt: .distantFuture)
+            case .currentSubmittedAt:
+                pickPayload("sel-bad", status: .current, submittedAt: .distantFuture)
+            case .completedOverride, .preservedLocal:
+                pickPayload("sel-bad")
+            }
+            let owner = MemberShareSnapshot(
+                capturedAt: now, authorMemberID: "member-alex", authorName: "Alex",
+                submissions: [pickPayload("sel-legit"), bad]
+            )
+            let hostile = MemberShareSnapshot(
+                capturedAt: now, authorMemberID: "member-bob", authorName: "Bob",
+                statusOverrides: badDate == .completedOverride ? [.init(
+                    submissionSelectionID: "sel-bad", statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: .distantFuture, completedAt: now, occurredAt: now
+                )] : []
+            )
+            // The pick, then the same book picked again a day later.
+            for pickedAt in [now.addingTimeInterval(-60), now.addingTimeInterval(86_400)] {
+                let pick = MemberShareSnapshot(
+                    capturedAt: pickedAt, authorMemberID: "member-sam", authorName: "Sam",
+                    statusOverrides: [.init(
+                        submissionSelectionID: "sel-legit", statusRaw: BookSubmissionStatus.current.rawValue,
+                        pickedAt: pickedAt, completedAt: nil, occurredAt: pickedAt
+                    )]
+                )
+                try MemberShareSnapshotStore.merge(
+                    snapshots: [owner, hostile, pick], into: club, context: context,
+                    localMemberID: "member-eve", now: max(now, pickedAt), notify: { _ in }
+                )
+                XCTAssertEqual(club.sections.current?.selectionID, "sel-legit", "\(badDate)")
+            }
+        }
+    }
+
+    func test_anotherMemberCanPickAfterAFastClockPick() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-FastClock", in: context)
+        let now = Date(timeIntervalSince1970: 100_000)
+        let fast = now.addingTimeInterval(2 * 86_400)
+        let owner = MemberShareSnapshot(
+            capturedAt: now, authorMemberID: "member-alex", authorName: "Alex",
+            submissions: [pickPayload("sel-legit"), pickPayload("sel-fast", status: .current, pickedAt: fast)]
+        )
+        func merge(_ snapshots: [MemberShareSnapshot], at date: Date) throws {
+            try MemberShareSnapshotStore.merge(
+                snapshots: snapshots, into: club, context: context, localMemberID: "member-eve", now: date,
+                notify: { _ in }
+            )
+        }
+        try merge([owner], at: now)
+        XCTAssertEqual(club.sections.current?.selectionID, "sel-fast")
+
+        let later = now.addingTimeInterval(3_600)
+        let winner = try XCTUnwrap(club.allSubmissions.first { $0.selectionID == "sel-legit" })
+        SelectionPollCoordinator.promoteWinner(winner, in: club, pickedAt: later, actorMemberID: "member-eve")
+        let eve = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-eve", authorName: "Eve",
+            includeClubMeta: false, capturedAt: later
+        )
+        try merge([owner, eve], at: later)
+        XCTAssertEqual(club.sections.current?.selectionID, "sel-legit")
+    }
+
+    func test_completingABookWithAFuturePickDateRecordsNoPickDate() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-FutureCompletion", in: context)
+        let now = Date(timeIntervalSince1970: 100_000)
+        let submission = BookSubmission(title: "Fast", status: .current)
+        submission.pickedAt = now.addingTimeInterval(86_400)
+        context.insert(submission)
+        club.addSubmission(submission)
+
+        BookSubmissionStatusEditor.markComplete(submission, in: club, actorMemberID: "member-eve", now: now)
+
+        XCTAssertNil(submission.pickedAt)
+        let entry = try XCTUnwrap(club.statusOverrideLog.first)
+        XCTAssertEqual(entry.statusRaw, BookSubmissionStatus.completed.rawValue)
+        XCTAssertNil(entry.pickedAt)
+    }
+
+    private func pickPayload(
+        _ selectionID: String,
+        status: BookSubmissionStatus = .proposed,
+        submittedAt: Date = Date(timeIntervalSince1970: 1_000),
+        pickedAt: Date? = nil
+    ) -> MemberShareSnapshot.SubmissionPayload {
+        MemberShareSnapshot.SubmissionPayload(
+            selectionID: selectionID, title: selectionID, author: "Author", isbn: "",
+            submittedBy: "Alex", submittedByMemberID: "member-alex", submittedAt: submittedAt,
+            initialStatusRaw: status.rawValue, initialPickedAt: pickedAt, initialCompletedAt: nil,
+            bookDescription: "", publishedYear: nil, coverURL: "", externalProvider: "", externalID: ""
+        )
+    }
+
     private func submissionOverrideSnapshot(
         memberID: String, revisionDate: Date, status: BookSubmissionStatus, title: String
     ) -> MemberShareSnapshot {

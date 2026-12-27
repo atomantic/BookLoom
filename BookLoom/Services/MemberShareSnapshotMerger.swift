@@ -68,7 +68,8 @@ extension MemberShareSnapshotStore {
 
         let deletedCoverURLs = reconcileSubmissionsAndPrompts(
             into: club, context: context, index: &index,
-            canonical: canonical, isPreservedAuthor: members.isPreservedAuthor
+            canonical: canonical, isPreservedAuthor: members.isPreservedAuthor,
+            maxPickDate: maxOverrideRevisionDate
         )
         let validRemotePollOverrides = reconcilePolls(
             into: club, context: context, pollsByID: &index.pollsByID, canonical: canonical,
@@ -592,7 +593,7 @@ extension MemberShareSnapshotStore {
 
     private static func reconcileSubmissionsAndPrompts(
         into club: BookClub, context: ModelContext, index: inout LocalClubIndex,
-        canonical: CanonicalPayloads, isPreservedAuthor: (String) -> Bool
+        canonical: CanonicalPayloads, isPreservedAuthor: (String) -> Bool, maxPickDate: Date
     ) -> [String] {
         let clubID = club.persistentModelID
         let deletedSubmissionIDs = Set(canonical.deletionsByID.keys)
@@ -644,11 +645,13 @@ extension MemberShareSnapshotStore {
 
             if let latest = canonical.latestStatusOverridesByID[selectionID] {
                 submission.statusRaw = latest.statusRaw
-                submission.pickedAt = latest.pickedAt
+                // A pick cannot postdate the action that recorded it. Drop an impossible date
+                // rather than clamping it, which would make it the newest pick on every merge.
+                submission.pickedAt = latest.pickedAt.flatMap { $0 <= latest.occurredAt ? $0 : nil }
                 submission.completedAt = latest.completedAt
             } else {
                 submission.statusRaw = payload.initialStatusRaw
-                submission.pickedAt = payload.initialPickedAt
+                submission.pickedAt = payload.initialPickedAt.flatMap { $0 <= maxPickDate ? $0 : nil }
                 submission.completedAt = payload.initialCompletedAt
             }
             if submission.bookClub?.persistentModelID != clubID {
@@ -664,7 +667,7 @@ extension MemberShareSnapshotStore {
             context.delete(sub)
         }
 
-        reconcileCurrentPicks(in: club.allSubmissions.filter(\.isAttachedToContext))
+        reconcileCurrentPicks(in: club.allSubmissions.filter(\.isAttachedToContext), maxPickDate: maxPickDate)
 
         // 6. Upsert prompts.
         for (promptID, payload) in canonical.canonicalPrompts {
@@ -696,12 +699,20 @@ extension MemberShareSnapshotStore {
         return deletedCoverURLs
     }
 
-    private static func reconcileCurrentPicks(in submissions: [BookSubmission]) {
+    private static func reconcileCurrentPicks(in submissions: [BookSubmission], maxPickDate: Date) {
+        // Member-controlled and preserved local dates past the limit must not outrank real picks.
+        func pickOrder(_ submission: BookSubmission) -> (Date, String) {
+            let date = [submission.pickedAt, submission.submittedAt].lazy
+                .compactMap { $0 }
+                .first { $0 <= maxPickDate }
+            return (date ?? .distantPast, submission.selectionID)
+        }
         // Completing the winning pick preserves its place in the ordering,
         // so replaying a superseded pick cannot make it current again.
         let newestPick = submissions.lazy.filter {
-            $0.status == .current || ($0.status == .completed && $0.pickedAt != nil)
-        }.max { $0.currentPickOrder < $1.currentPickOrder }
+            $0.status == .current
+                || ($0.status == .completed && $0.pickedAt.map { $0 <= maxPickDate } == true)
+        }.max { pickOrder($0) < pickOrder($1) }
         for submission in submissions where submission.status == .current && submission !== newestPick {
             submission.status = .proposed
             submission.pickedAt = nil

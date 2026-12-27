@@ -278,6 +278,9 @@ enum LibraryMutationService {
                     let completedAt = target.completedAt ?? now
                     target.status = .completed
                     target.completedAt = completedAt
+                    if let pickedAt = target.pickedAt, pickedAt > now {
+                        target.pickedAt = nil
+                    }
                     pendingStatusOverrides.append(
                         (
                             index,

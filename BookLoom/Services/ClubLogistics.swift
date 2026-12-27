@@ -194,6 +194,10 @@ enum BookSubmissionStatusEditor {
         if submission.status == .current && submission.pickedAt == nil {
             submission.pickedAt = submission.submittedAt
         }
+        // A future pick date (fast member clock) is not a real pick; publish none.
+        if let pickedAt = submission.pickedAt, pickedAt > now {
+            submission.pickedAt = nil
+        }
         submission.status = .completed
         submission.completedAt = now
         club.recordStatusOverride(
