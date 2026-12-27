@@ -155,7 +155,7 @@ private struct BooksTabContent: View {
                         InlineEmptyState(
                             systemImage: "tray.full",
                             title: "No Proposals",
-                            message: "Tap Add Book to build the next pick list."
+                            message: "Choose Add to build the next pick list."
                         )
                         .bookLoomListRow()
                     } else if filteredProposed.isEmpty {

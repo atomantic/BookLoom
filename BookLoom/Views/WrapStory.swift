@@ -174,7 +174,12 @@ struct WrapStory<Edition: View, Summary: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("wrap.replay")
             } else {
-                Text(page == .cover && !typeSize.isAccessibilitySize ? "Swipe to begin" : "\(index + 1) of \(chapters.count)")
+                #if os(macOS)
+                let coverPrompt = "Press → or click Next"
+                #else
+                let coverPrompt = "Swipe to begin"
+                #endif
+                Text(page == .cover && !typeSize.isAccessibilitySize ? coverPrompt : "\(index + 1) of \(chapters.count)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.82))
                     .accessibilityIdentifier("wrap.page.\(page.rawValue)")
