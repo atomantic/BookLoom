@@ -62,7 +62,12 @@ The project file is generated from `project.yml` and is git-ignored. Re-run `xco
 
 ```sh
 xcodebuild test -project BookLoom.xcodeproj -scheme BookLoom_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 16' | xcbeautify
+  -only-testing:BookLoomTests_iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 16'
+
+xcodebuild test -project BookLoom.xcodeproj -scheme BookLoom_macOS \
+  -only-testing:BookLoomTests_macOS \
+  -destination 'platform=macOS'
 ```
 
 ## Sample Data
@@ -70,10 +75,12 @@ xcodebuild test -project BookLoom.xcodeproj -scheme BookLoom_iOS \
 Launch with deterministic in-memory screenshot data:
 
 ```sh
+xcodebuild build -project BookLoom.xcodeproj -scheme BookLoom_macOS \
+  -derivedDataPath .build/DerivedData
 open .build/DerivedData/Build/Products/Debug/BookLoom.app --args -SeedSampleData
 ```
 
-In Xcode, add `-SeedSampleData` to Run > Arguments. The sample launch uses an in-memory SwiftData store and includes a configured member, a shared test club, current read, proposals, completed history, ratings, notes, discussion prompts, meetings, RSVPs, a ranked poll, and two queued Goodreads imports on the Library → Shelf segment.
+In Xcode, add `-SeedSampleData` to Run > Arguments. The sample launch uses an in-memory SwiftData store and includes a configured member, a shared test club, current read, proposals, completed history, ratings, notes, discussion prompts, meetings, RSVPs, a ranked poll, and two queued Goodreads imports in the Club → Imports segment.
 
 ## Screenshots
 
@@ -121,7 +128,7 @@ GitHub Actions only builds and tests — TestFlight uploads happen locally via `
 ./deploy.sh --skip-tests   # skip test step
 ```
 
-The script auto-bumps `CURRENT_PROJECT_VERSION` in `project.yml`, regenerates the Xcode project, archives, exports, re-signs the iOS IPA with explicit CloudKit entitlements, and uploads via `altool`. Build number bump is rolled back automatically if any step fails.
+The script auto-bumps `CURRENT_PROJECT_VERSION` in `project.yml`, regenerates the Xcode project, archives and exports, verifies CloudKit and App Group entitlements in the exported iOS IPA signatures and provisioning profiles, and uploads via `altool`. Build number bump is rolled back automatically if any step fails.
 
 ## License
 
