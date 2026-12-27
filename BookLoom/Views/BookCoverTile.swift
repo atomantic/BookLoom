@@ -7,14 +7,17 @@ struct BookCoverTile: View {
     var width: CGFloat = 58
     var height: CGFloat = 78
 
-    @State private var cachedCoverImage: Image?
-    @State private var cachedCoverURL: String?
+    private var thumbnail = CoverThumbnail(maxPixelSize: 400)
 
     var body: some View {
+        let coverImage = thumbnail.image(for: coverURL)
         ZStack(alignment: .bottomLeading) {
-            coverArt
-
-            if currentCachedCoverImage == nil {
+            if let coverImage {
+                coverImage
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                placeholder
                 VStack(alignment: .leading, spacing: 4) {
                     Text(initials)
                         .font(.system(size: width > 80 ? 26 : 18, weight: .bold, design: .serif))
@@ -43,45 +46,9 @@ struct BookCoverTile: View {
         }
         .shadow(color: BookLoomStyle.ink.opacity(0.12), radius: 6, y: 3)
         .accessibilityLabel(title.isEmpty ? "Untitled book" : title)
-        .task(id: coverURL?.absoluteString ?? "") {
-            guard let coverURL else {
-                cachedCoverImage = nil
-                cachedCoverURL = nil
-                return
-            }
-            let data = await BookCoverCache.shared.data(for: coverURL)
-            guard !Task.isCancelled else { return }
-            guard let data else {
-                cachedCoverImage = nil
-                cachedCoverURL = nil
-                return
-            }
-            let thumbnail = await RemoteCoverImageDecoder.shared.decode(data, maxPixelSize: 400)
-            guard !Task.isCancelled else { return }
-            guard let thumbnail else {
-                cachedCoverImage = nil
-                cachedCoverURL = nil
-                return
-            }
-            cachedCoverURL = coverURL.absoluteString
-            cachedCoverImage = Image(decorative: thumbnail, scale: 1)
+        .task(id: coverURL) {
+            await thumbnail.load(for: coverURL)
         }
-    }
-
-    @ViewBuilder
-    private var coverArt: some View {
-        if let currentCachedCoverImage {
-            currentCachedCoverImage
-                .resizable()
-                .scaledToFill()
-        } else {
-            placeholder
-        }
-    }
-
-    private var currentCachedCoverImage: Image? {
-        guard let coverURL, cachedCoverURL == coverURL.absoluteString else { return nil }
-        return cachedCoverImage
     }
 
     private var placeholder: some View {
@@ -127,8 +94,7 @@ struct BookCoverZoomView: View {
     var coverURL: URL? = nil
     let onDismiss: () -> Void
 
-    @State private var cachedCoverImage: Image?
-    @State private var cachedCoverURL: String?
+    private var thumbnail = CoverThumbnail(maxPixelSize: 900)
 
     var body: some View {
         GeometryReader { proxy in
@@ -181,28 +147,8 @@ struct BookCoverZoomView: View {
         .frame(minWidth: 420, minHeight: 560)
         #endif
         .accessibilityLabel("Enlarged cover for \(title.isEmpty ? "Untitled book" : title)")
-        .task(id: coverURL?.absoluteString ?? "") {
-            guard let coverURL else {
-                cachedCoverImage = nil
-                cachedCoverURL = nil
-                return
-            }
-            let data = await BookCoverCache.shared.data(for: coverURL)
-            guard !Task.isCancelled else { return }
-            guard let data else {
-                cachedCoverImage = nil
-                cachedCoverURL = nil
-                return
-            }
-            let thumbnail = await RemoteCoverImageDecoder.shared.decode(data, maxPixelSize: 900)
-            guard !Task.isCancelled else { return }
-            guard let thumbnail else {
-                cachedCoverImage = nil
-                cachedCoverURL = nil
-                return
-            }
-            cachedCoverURL = coverURL.absoluteString
-            cachedCoverImage = Image(decorative: thumbnail, scale: 1)
+        .task(id: coverURL) {
+            await thumbnail.load(for: coverURL)
         }
     }
 
@@ -213,9 +159,9 @@ struct BookCoverZoomView: View {
         let coverWidth = min(availableWidth, availableHeight * 0.68, 440)
         let coverHeight = min(availableHeight, coverWidth * 1.48)
 
-        if let currentCachedCoverImage {
+        if let coverImage = thumbnail.image(for: coverURL) {
             coverFrame(
-                currentCachedCoverImage
+                coverImage
                     .resizable()
                     .scaledToFit(),
                 width: coverWidth,
@@ -224,11 +170,6 @@ struct BookCoverZoomView: View {
         } else {
             placeholderCover(width: coverWidth, height: coverHeight)
         }
-    }
-
-    private var currentCachedCoverImage: Image? {
-        guard let coverURL, cachedCoverURL == coverURL.absoluteString else { return nil }
-        return cachedCoverImage
     }
 
     private func coverFrame<Content: View>(_ content: Content, width: CGFloat, height: CGFloat) -> some View {
@@ -253,5 +194,34 @@ struct BookCoverZoomView: View {
         )
         .shadow(color: .black.opacity(0.46), radius: 24, y: 14)
         .accessibilityHidden(true)
+    }
+}
+
+/// Keep the thumbnail for a mounted view even if the shared cache evicts it.
+@MainActor
+private struct CoverThumbnail: DynamicProperty {
+    let maxPixelSize: CGFloat
+    @State private var loaded: (url: URL, image: Image)?
+
+    func image(for url: URL?) -> Image? {
+        guard let url else { return nil }
+        if let loaded, loaded.url == url { return loaded.image }
+        return BookCoverCache.shared.cachedThumbnail(for: url, maxPixelSize: maxPixelSize)
+            .map { Image(decorative: $0, scale: 1) }
+    }
+
+    func load(for url: URL?) async {
+        guard let url else {
+            loaded = nil
+            return
+        }
+        // Memory hits render synchronously and never enter the async cache path.
+        if let image = image(for: url) {
+            loaded = (url, image)
+            return
+        }
+        let image = await BookCoverCache.shared.thumbnail(for: url, maxPixelSize: maxPixelSize)
+        guard !Task.isCancelled else { return }
+        loaded = image.map { (url, Image(decorative: $0, scale: 1)) }
     }
 }

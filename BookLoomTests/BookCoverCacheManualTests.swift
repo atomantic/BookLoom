@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftData
 import XCTest
 @testable import BookLoom
@@ -71,6 +72,35 @@ final class BookCoverCacheManualTests: XCTestCase {
         let manual = BookCoverCache.manualCoverURL(identifier: "abc", version: 1)
         XCTAssertEqual(BookSubmission(coverURL: manual.absoluteString).coverImageURL, manual)
         XCTAssertEqual(LibraryBook(coverURL: manual.absoluteString).coverImageURL, manual)
+    }
+
+    func test_data_coalescesConcurrentDownloadsWhenOneWaiterCancels() async {
+        let url = URL(string: "https://m.media-amazon.com/shared-cover.jpg")!
+        let bytes = Data([1, 2, 3])
+        let responseGate = DispatchGroup()
+        responseGate.enter()
+        let requestStarted = XCTestExpectation(description: "download started")
+        requestStarted.assertForOverFulfill = true
+        CoverStubProtocol.reset([url.absoluteString: .held(bytes, responseGate, requestStarted)])
+        let cache = cache!
+        let session = URLSession.coverStub
+        let first = Task { await cache.data(for: url, urlSession: session) }
+        guard await XCTWaiter.fulfillment(of: [requestStarted], timeout: 5) == .completed else {
+            responseGate.leave()
+            first.cancel()
+            return XCTFail("Download never started")
+        }
+
+        let second = Task { await cache.data(for: url, urlSession: session) }
+        // Give the second caller time to join while the stub keeps the first request open.
+        try? await Task.sleep(for: .milliseconds(150))
+        first.cancel()
+        responseGate.leave()
+
+        let result = await second.value
+        _ = await first.value
+        XCTAssertEqual(result, bytes)
+        XCTAssertEqual(CoverStubProtocol.requestedURLs, [url.absoluteString])
     }
 
     func test_data_rejectsDisallowedURLWithoutNetworking() async {
@@ -214,6 +244,50 @@ final class BookCoverCacheManualTests: XCTestCase {
 
         let retrieved = await cache.cachedData(for: url!)
         XCTAssertNil(retrieved)
+    }
+
+    func test_removeManual_evictsEveryVersionAndSizeForOnlyThatIdentifier() async throws {
+        let bytes = try makeTestCoverPNG(pixelSize: 64)
+        let first = await cache.storeManual(data: bytes, identifier: "manual cover")
+        let second = await cache.storeManual(data: bytes, identifier: "manual cover")
+        let other = await cache.storeManual(data: bytes, identifier: "other")
+        let removedURLs = try [XCTUnwrap(first), XCTUnwrap(second)]
+        let keptURL = try XCTUnwrap(other)
+        for url in removedURLs + [keptURL] {
+            for size in [32, 64] as [CGFloat] {
+                let image = await cache.thumbnail(for: url, maxPixelSize: size)
+                XCTAssertNotNil(image)
+                XCTAssertTrue(cache.cachedThumbnail(for: url, maxPixelSize: size) === image)
+            }
+        }
+
+        cache.removeManual(identifier: "manual cover")
+
+        for url in removedURLs {
+            XCTAssertNil(cache.cachedThumbnail(for: url, maxPixelSize: 32))
+            XCTAssertNil(cache.cachedThumbnail(for: url, maxPixelSize: 64))
+        }
+        XCTAssertNotNil(cache.cachedThumbnail(for: keptURL, maxPixelSize: 32))
+    }
+
+    func test_purgeAll_evictsManualAndRemoteThumbnails() async throws {
+        let bytes = try makeTestCoverPNG(pixelSize: 64)
+        let stored = await cache.storeManual(data: bytes, identifier: "reset")
+        let manualURL = try XCTUnwrap(stored)
+        let remoteURL = URL(string: "https://m.media-amazon.com/reset-cover.jpg")!
+        CoverStubProtocol.reset([remoteURL.absoluteString: .body(bytes)])
+        let remoteData = await cache.data(for: remoteURL, urlSession: .coverStub)
+        XCTAssertEqual(remoteData, bytes)
+        for url in [manualURL, remoteURL] {
+            let image = await cache.thumbnail(for: url, maxPixelSize: 32)
+            XCTAssertNotNil(image)
+            XCTAssertNotNil(cache.cachedThumbnail(for: url, maxPixelSize: 32))
+        }
+
+        try await cache.purgeAll()
+
+        XCTAssertNil(cache.cachedThumbnail(for: manualURL, maxPixelSize: 32))
+        XCTAssertNil(cache.cachedThumbnail(for: remoteURL, maxPixelSize: 32))
     }
 
     func test_data_returnsNilForMissingManualCoverWithoutNetworking() async {
@@ -465,19 +539,24 @@ private final class FailingRemovalFileManager: FileManager {
     }
 }
 
-private final class CoverStubProtocol: URLProtocol {
+private final class CoverStubProtocol: URLProtocol, @unchecked Sendable {
     enum Stub {
         case body(Data)
+        case held(Data, DispatchGroup, XCTestExpectation)
         case redirect(String)
         case unfinished(Data, contentLength: Int?)
     }
 
-    nonisolated(unsafe) private static var stubs: [String: Stub] = [:]
-    nonisolated(unsafe) private(set) static var requestedURLs: [String] = []
+    private struct State {
+        var stubs: [String: Stub] = [:]
+        var requestedURLs: [String] = []
+    }
+
+    private static let state = OSAllocatedUnfairLock(uncheckedState: State())
+    static var requestedURLs: [String] { state.withLock { $0.requestedURLs } }
 
     static func reset(_ stubs: [String: Stub]) {
-        self.stubs = stubs
-        requestedURLs = []
+        state.withLockUnchecked { $0 = State(stubs: stubs) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -485,17 +564,28 @@ private final class CoverStubProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, let stub = Self.stubs[url.absoluteString] else {
+        guard let url = request.url,
+              let stub = Self.state.withLockUnchecked({ state -> Stub? in
+                  guard let stub = state.stubs[url.absoluteString] else { return nil }
+                  state.requestedURLs.append(url.absoluteString)
+                  return stub
+              }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Self.requestedURLs.append(url.absoluteString)
 
         switch stub {
         case .body(let data):
             respond(url: url, status: 200, headers: [:])
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
+        case .held(let data, let gate, let started):
+            started.fulfill()
+            gate.notify(queue: .global()) {
+                self.respond(url: url, status: 200, headers: [:])
+                self.client?.urlProtocol(self, didLoad: data)
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
         case .redirect(let target):
             let response = HTTPURLResponse(
                 url: url, statusCode: 302, httpVersion: nil, headerFields: ["Location": target]

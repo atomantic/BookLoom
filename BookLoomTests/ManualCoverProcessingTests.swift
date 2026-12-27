@@ -41,7 +41,7 @@ final class ManualCoverProcessingTests: XCTestCase {
     }
 
     func test_decodeThumbnail_boundsLargeImageDimensions() throws {
-        let bytes = try makeSolidPNG(pixelSize: 4000)
+        let bytes = try makeTestCoverPNG(pixelSize: 4000)
         XCTAssertLessThan(bytes.count, ManualCoverProcessing.maxOutputBytes,
                           "Synthetic PNG should be under the remote transfer cap")
 
@@ -60,26 +60,37 @@ final class ManualCoverProcessingTests: XCTestCase {
         XCTAssertNil(ManualCoverProcessing.decodeThumbnail(bytes, maxPixelSize: .greatestFiniteMagnitude))
     }
 
-    private func makeSolidPNG(pixelSize: Int) throws -> Data {
-        let context = try XCTUnwrap(CGContext(
-            data: nil,
-            width: pixelSize,
-            height: pixelSize,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 0.28, green: 0.42, blue: 0.61, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
-        let image = try XCTUnwrap(context.makeImage())
-        let mutable = NSMutableData()
-        let destination = try XCTUnwrap(
-            CGImageDestinationCreateWithData(mutable as CFMutableData, UTType.png.identifier as CFString, 1, nil)
-        )
-        CGImageDestinationAddImage(destination, image, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-        return mutable as Data
+    func test_coverDecoder_reusesThumbnailForSameURLAndPixelSize() async throws {
+        let data = try makeTestCoverPNG(pixelSize: 64)
+        let decoder = RemoteCoverImageDecoder()
+        let url = URL(string: "https://covers.openlibrary.org/cover.png")!
+        let firstLoad = decoder.beginLoad(for: url)
+        let secondLoad = decoder.beginLoad(for: url)
+        let first = await decoder.decode(data, for: url, maxPixelSize: 32, load: firstLoad)
+        let cached = try XCTUnwrap(first)
+
+        // The second request can reuse the already decoded CGImage even with no source bytes.
+        let second = await decoder.decode(Data(), for: url, maxPixelSize: 32, load: secondLoad)
+        XCTAssertTrue(second === cached)
+        XCTAssertTrue(decoder.cachedImage(for: url, maxPixelSize: 32) === cached)
+        XCTAssertNil(decoder.cachedImage(for: url, maxPixelSize: 64))
+        XCTAssertEqual(cached.width, 32)
+
+        decoder.endLoad(firstLoad)
+        decoder.endLoad(secondLoad)
+    }
+
+    func test_coverDecoder_rejectsBytesFromInvalidatedLoad() async throws {
+        let data = try makeTestCoverPNG(pixelSize: 64)
+        let decoder = RemoteCoverImageDecoder()
+        let url = BookCoverCache.manualCoverURL(identifier: "deleted")
+        let load = decoder.beginLoad(for: url)
+
+        decoder.removeManual(identifier: "deleted")
+
+        let thumbnail = await decoder.decode(data, for: url, maxPixelSize: 32, load: load)
+        XCTAssertNil(thumbnail)
+        XCTAssertNil(decoder.cachedImage(for: url, maxPixelSize: 32))
     }
 
     private func makeJPEG(pixelSize: Int, quality: Double) throws -> Data {
@@ -122,4 +133,26 @@ final class ManualCoverProcessingTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return mutable as Data
     }
+}
+
+func makeTestCoverPNG(pixelSize: Int) throws -> Data {
+    let context = try XCTUnwrap(CGContext(
+        data: nil,
+        width: pixelSize,
+        height: pixelSize,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.setFillColor(CGColor(red: 0.28, green: 0.42, blue: 0.61, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+    let image = try XCTUnwrap(context.makeImage())
+    let mutable = NSMutableData()
+    let destination = try XCTUnwrap(
+        CGImageDestinationCreateWithData(mutable as CFMutableData, UTType.png.identifier as CFString, 1, nil)
+    )
+    CGImageDestinationAddImage(destination, image, nil)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+    return mutable as Data
 }
