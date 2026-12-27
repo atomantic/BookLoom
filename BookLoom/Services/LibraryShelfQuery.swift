@@ -112,27 +112,33 @@ struct LibraryShelfQuery: Equatable {
 
 /// Full-store Shelf totals, independent of the active query.
 struct LibraryShelfCounts: Equatable {
-    var total = 0
     var owned = 0
     var read = 0
     var wishlist = 0
-    var signed = 0
     var loaned = 0
-    var gifts = 0
+
+    // Only the desktop summary asks for these metrics.
+    private(set) var total: Int?
+    private(set) var signed: Int?
+    private(set) var gifts: Int?
 
     init() {}
 
     /// Summarizes the live, unfiltered desktop query in a single pass.
     init(books: [LibraryBook]) {
-        total = books.count
+        var signedCount = 0
+        var giftCount = 0
         for book in books {
             if book.countsAsOwned { owned += 1 }
             if book.isRead { read += 1 }
             if book.isWishlist { wishlist += 1 }
-            if book.isSigned { signed += 1 }
+            if book.isSigned { signedCount += 1 }
             if book.isOnLoan { loaned += 1 }
-            if book.hasGiftPlan { gifts += 1 }
+            if book.hasGiftPlan { giftCount += 1 }
         }
+        total = books.count
+        signed = signedCount
+        gifts = giftCount
     }
 
     @MainActor
@@ -140,17 +146,9 @@ struct LibraryShelfCounts: Equatable {
         func count(_ predicate: Predicate<LibraryBook>?) throws -> Int {
             try context.fetchCount(FetchDescriptor<LibraryBook>(predicate: predicate))
         }
-        total = try count(nil)
         owned = try count(LibraryShelfQuery(filter: .owned).predicate)
         read = try count(#Predicate<LibraryBook> { $0.didRead || $0.didListenToAudiobook })
         wishlist = try count(LibraryShelfQuery(filter: .wishlist).predicate)
-        signed = try count(#Predicate<LibraryBook> { $0.isSigned })
         loaned = try count(LibraryShelfQuery(filter: .loaned).predicate)
-
-        // Whitespace-only recipients are not gifts. Fetch only candidates so
-        // the paginated shelf does not have to load the whole library.
-        var giftCandidates = FetchDescriptor<LibraryBook>(predicate: #Predicate { $0.intendedRecipient != "" })
-        giftCandidates.propertiesToFetch = [\.intendedRecipient]
-        gifts = try context.fetch(giftCandidates).count(where: \.hasGiftPlan)
     }
 }

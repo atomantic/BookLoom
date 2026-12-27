@@ -296,7 +296,7 @@ private struct LibrarySummaryHeader: View {
                     Text("Personal Shelf")
                         .font(.headline.bold())
                         .foregroundStyle(BookLoomStyle.ink)
-                    Text("\(counts.total) books · \(counts.owned) owned")
+                    Text("\(counts.total ?? 0) books · \(counts.owned) owned")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -307,9 +307,9 @@ private struct LibrarySummaryHeader: View {
                 LibraryStatTile(value: "\(counts.read)", label: "read", systemImage: "checkmark.seal.fill")
                 LibraryStatTile(value: "\(counts.owned)", label: "owned", systemImage: "books.vertical.fill")
                 LibraryStatTile(value: "\(counts.wishlist)", label: "wishlist", systemImage: "star.fill")
-                LibraryStatTile(value: "\(counts.signed)", label: "signed", systemImage: "signature")
+                LibraryStatTile(value: "\(counts.signed ?? 0)", label: "signed", systemImage: "signature")
                 LibraryStatTile(value: "\(counts.loaned)", label: "loaned", systemImage: "arrowshape.turn.up.right.fill")
-                LibraryStatTile(value: "\(counts.gifts)", label: "gifts", systemImage: "gift.fill")
+                LibraryStatTile(value: "\(counts.gifts ?? 0)", label: "gifts", systemImage: "gift.fill")
                 LibraryStatTile(value: "\(importCount)", label: "imports", systemImage: "tray.full.fill")
             }
         }
