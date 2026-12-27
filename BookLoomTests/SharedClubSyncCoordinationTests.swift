@@ -212,10 +212,11 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         let target = ClubCleanupTarget(club, localMemberID: "member-eve")
         let service = FlakyPublishSnapshotService()
         service.publishError = nil
-        let publishStarted = AsyncStream<Void>.makeStream()
+        let publishStarted = expectation(description: "The initial publish reached CloudKit")
         let releasePublish = AsyncStream<Void>.makeStream()
+        defer { releasePublish.continuation.finish() }
         service.duringPublish = {
-            publishStarted.continuation.finish()
+            publishStarted.fulfill()
             for await _ in releasePublish.stream {}
             service.events.append("publish finished")
         }
@@ -228,7 +229,10 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         }
 
         queuePublish()
-        for await _ in publishStarted.stream {}
+        guard await XCTWaiter.fulfillment(of: [publishStarted], timeout: 5) == .completed else {
+            XCTFail("The initial publish did not start")
+            return
+        }
         queuePublish()
 
         let cleanupStarted = AsyncStream<Void>.makeStream()
