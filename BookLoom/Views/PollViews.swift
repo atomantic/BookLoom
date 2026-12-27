@@ -199,7 +199,7 @@ struct SelectionPollDetailView: View {
                     Text(poll.displayTitle)
                         .font(.headline.bold())
                         .foregroundStyle(BookLoomStyle.ink)
-                    Text(poll.isAnonymousResults ? "Rank up to three books. Results hide voter names." : "Rank up to three books. Member ballots are visible.")
+                    Text(poll.isAnonymousResults ? "Rank up to three books. Results hide voter names." : "Rank up to three books. Voter names are visible.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

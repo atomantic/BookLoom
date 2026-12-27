@@ -234,7 +234,7 @@ private struct BooksTabContent: View {
                         InlineEmptyState(
                             systemImage: "tray",
                             title: "No Imports",
-                            message: "Books shared from Goodreads, pasted into Add, or moved out of club proposals land here until you choose where they go."
+                            message: "Books shared from Goodreads or moved out of club proposals land here until you choose where they go."
                         )
                         .bookLoomListRow()
                     } else if filteredImports.isEmpty {
