@@ -42,7 +42,9 @@ struct SubmissionDetailView: View {
     private var detail: some View {
         let summary = submission.ratingSummary
         let noteCount = (submission.notes ?? []).count
-        let allRatings = (submission.ratings ?? []).sorted { $0.createdAt < $1.createdAt }
+        let allRatings = (submission.ratings ?? [])
+            .filter { Rating.validStars.contains($0.stars) }
+            .sorted { $0.createdAt < $1.createdAt }
         let allNotes = (submission.notes ?? []).sorted { $0.createdAt > $1.createdAt }
         let prompts = submission.activeDiscussionPrompts
         let willReplaceCurrent = submission.bookClub?.sections.current.map { $0 !== submission } ?? false
@@ -356,13 +358,8 @@ struct SubmissionDetailView: View {
         Binding(
             get: { ownRating()?.stars ?? 0 },
             set: { newValue in
-                if let existing = ownRating() {
-                    existing.stars = newValue
-                } else {
-                    let rating = Rating(memberID: memberIdentity.memberID, memberName: memberIdentity.name, stars: newValue)
-                    rating.submission = submission
-                    context.insert(rating)
-                }
+                let coordinator = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
+                guard coordinator.setRating(newValue, for: submission) else { return }
                 saveSubmissionChanges()
             }
         )
