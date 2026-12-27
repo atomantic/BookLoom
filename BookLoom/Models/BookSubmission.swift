@@ -91,6 +91,10 @@ final class BookSubmission {
 }
 
 extension BookSubmission {
+    var currentPickOrder: (Date, String) {
+        (pickedAt ?? submittedAt, selectionID)
+    }
+
     func applyMetadata(_ candidate: BookMetadataCandidate) {
         title = candidate.title
         author = candidate.authorLine

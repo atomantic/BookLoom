@@ -175,6 +175,42 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(winner.pickedAt, pickedAt)
     }
 
+    func test_promoteWinnerMovesExtraCurrentBooksBackToProposals() throws {
+        let club = BookClub(name: "Tuesday")
+        defer { StatusOverrideStore.clear(forZone: club.cloudZoneName) }
+        let earlierPick = Date(timeIntervalSince1970: 10)
+        let laterPick = Date(timeIntervalSince1970: 20)
+        let promotion = Date(timeIntervalSince1970: 30)
+        let extra = BookSubmission(title: "Concurrent pick", status: .current)
+        extra.pickedAt = earlierPick
+        extra.completedAt = earlierPick
+        let primary = BookSubmission(title: "Primary pick", status: .current)
+        primary.pickedAt = laterPick
+        let winner = BookSubmission(title: "Poll winner", status: .proposed)
+        for submission in [extra, primary, winner] {
+            club.addSubmission(submission)
+        }
+
+        SelectionPollCoordinator.promoteWinner(winner, in: club, pickedAt: promotion, actorMemberID: "member-a")
+
+        XCTAssertEqual(club.allSubmissions.filter { $0.status == .current }.map(\.selectionID), [winner.selectionID])
+        XCTAssertEqual(primary.status, .completed)
+        XCTAssertEqual(primary.pickedAt, laterPick)
+        XCTAssertEqual(primary.completedAt, promotion)
+        XCTAssertEqual(extra.status, .proposed)
+        XCTAssertNil(extra.pickedAt)
+        XCTAssertNil(extra.completedAt)
+
+        let recorded = club.statusOverrideLog
+        XCTAssertEqual(recorded.count, 3)
+        let demotion = try XCTUnwrap(recorded.first { $0.submissionSelectionID == extra.selectionID })
+        XCTAssertEqual(demotion.statusRaw, BookSubmissionStatus.proposed.rawValue)
+        XCTAssertNil(demotion.pickedAt)
+        XCTAssertNil(demotion.completedAt)
+        XCTAssertEqual(demotion.occurredAt, promotion)
+        XCTAssertEqual(demotion.actorMemberID, "member-a")
+    }
+
     func test_statusEditorMarksProposedBookAlreadyRead() throws {
         let club = BookClub(name: "Tuesday")
         let proposal = BookSubmission(title: "Already Read", status: .proposed)
