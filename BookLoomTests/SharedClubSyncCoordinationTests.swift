@@ -362,6 +362,101 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertTrue(PendingPublishStore.contains("another-zone"))
     }
 
+    func test_cleanupBeforeDelete_ownerDeletesZoneAndClearsLocalSyncState() async throws {
+        let club = makeActiveSharedClub()
+        let zoneName = club.cloudZoneName
+        seedLocalSyncState(zoneName: zoneName)
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+        var deletedZones: [String] = []
+
+        try await SharedClubSync.cleanupBeforeDeleteThrowing(
+            ClubCleanupTarget(club, localMemberID: "member-eve"),
+            localMemberID: "member-eve",
+            isEnabled: true,
+            deleteSharedZone: { deletedZones.append($0) },
+            leaveShare: { _, _, _ in XCTFail("Owner cleanup must delete the zone") }
+        )
+
+        XCTAssertEqual(deletedZones, [zoneName])
+        assertLocalSyncStateCleared(zoneName: zoneName)
+    }
+
+    func test_cleanupBeforeDelete_participantLeavesWithCapturedAndCurrentIDsAndClearsLocalSyncState() async throws {
+        let club = makeActiveSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        club.memberIdentityBindings = ["member-eve-phone": "cloud-eve", "member-eve-mac": "cloud-eve"]
+        let target = ClubCleanupTarget(club, localMemberID: "member-eve-phone")
+        let zoneName = target.zoneName
+        seedLocalSyncState(zoneName: zoneName)
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+        var leaveCalls = 0
+
+        try await SharedClubSync.cleanupBeforeDeleteThrowing(
+            target,
+            localMemberID: "member-eve-current",
+            isEnabled: true,
+            deleteSharedZone: { _ in XCTFail("Participant cleanup must leave the share") },
+            leaveShare: { zone, owner, memberIDs in
+                leaveCalls += 1
+                XCTAssertEqual(zone, zoneName)
+                XCTAssertEqual(owner, "cloud-owner")
+                XCTAssertEqual(memberIDs, ["member-eve-phone", "member-eve-mac", "member-eve-current"])
+            }
+        )
+
+        XCTAssertEqual(leaveCalls, 1)
+        assertLocalSyncStateCleared(zoneName: zoneName)
+    }
+
+    func test_cleanupBeforeDelete_transientCloudKitFailurePreservesLocalSyncState() async throws {
+        let club = makeActiveSharedClub()
+        let zoneName = club.cloudZoneName
+        seedLocalSyncState(zoneName: zoneName)
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+        let originalIssue = try XCTUnwrap(SharedClubSyncStatus.shared.issue(forZone: zoneName))
+
+        do {
+            try await SharedClubSync.cleanupBeforeDeleteThrowing(
+                ClubCleanupTarget(club, localMemberID: "member-eve"),
+                localMemberID: "member-eve",
+                isEnabled: true,
+                deleteSharedZone: { _ in throw CKError(.serviceUnavailable) },
+                leaveShare: { _, _, _ in XCTFail("Owner cleanup must delete the zone") }
+            )
+            XCTFail("Expected the transient CloudKit error to be rethrown")
+        } catch let error as CKError {
+            XCTAssertEqual(error.code, .serviceUnavailable)
+        }
+
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+        XCTAssertTrue(PendingPublishStore.contains(zoneName))
+        XCTAssertEqual(SharedClubSyncStatus.shared.issue(forZone: zoneName), originalIssue)
+    }
+
+    func test_cleanupBeforeDelete_confirmedCloudKitRemovalClearsLocalSyncState() async throws {
+        for code: CKError.Code in [.zoneNotFound, .unknownItem] {
+            let club = makeActiveSharedClub()
+            let zoneName = club.cloudZoneName
+            seedLocalSyncState(zoneName: zoneName)
+            defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+            var deletedZones: [String] = []
+
+            try await SharedClubSync.cleanupBeforeDeleteThrowing(
+                ClubCleanupTarget(club, localMemberID: "member-eve"),
+                localMemberID: "member-eve",
+                isEnabled: true,
+                deleteSharedZone: { zone in
+                    deletedZones.append(zone)
+                    throw CKError(code)
+                },
+                leaveShare: { _, _, _ in XCTFail("Owner cleanup must delete the zone") }
+            )
+
+            XCTAssertEqual(deletedZones, [zoneName])
+            assertLocalSyncStateCleared(zoneName: zoneName)
+        }
+    }
+
     func test_cleanupBeforeDelete_drainsActivePublishAndDropsFollowUps() async throws {
         let (context, club) = try makeStoredSharedClub()
         club.ownerUserRecordName = "cloud-owner"
@@ -394,13 +489,19 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         let cleanupStarted = AsyncStream<Void>.makeStream()
         let cleanup = Task { @MainActor in
             cleanupStarted.continuation.finish()
-            try await SharedClubSync.cleanupBeforeDeleteThrowing(target, localMemberID: "member-eve") { _, _ in
-                service.events.append("cleanup")
-                XCTAssertTrue(PendingPublishStore.contains(target.zoneName))
-                queuePublish()
-                await SharedClubSync.waitForPendingPublishes(zoneName: target.zoneName)
-                throw CKError(.networkUnavailable)
-            }
+            try await SharedClubSync.cleanupBeforeDeleteThrowing(
+                target,
+                localMemberID: "member-eve",
+                isEnabled: true,
+                deleteSharedZone: { _ in XCTFail("Participant cleanup must leave the share") },
+                leaveShare: { _, _, _ in
+                    service.events.append("cleanup")
+                    XCTAssertTrue(PendingPublishStore.contains(target.zoneName))
+                    queuePublish()
+                    await SharedClubSync.waitForPendingPublishes(zoneName: target.zoneName)
+                    throw CKError(.networkUnavailable)
+                }
+            )
         }
         for await _ in cleanupStarted.stream {}
         XCTAssertEqual(service.events, ["publish"])
@@ -563,27 +664,75 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
     }
 
-    /// An inactive share (`shareIsActive == false`) is the second half of every
-    /// guard. Even if the feature flag were on, an inactive club must be left
-    /// alone. Here we assert the active-flag branch independently of the
-    /// feature flag by using a club that is explicitly not shared.
     func test_refreshIfNeeded_noOpsForInactiveShare() async throws {
-        let context = try makeContext()
-        let club = BookClub(name: "Local Only")
+        let (context, club) = try makeStoredSharedClub()
         club.shareIsActive = false
-        context.insert(club)
         try context.save()
         let clubID = club.persistentModelID
 
-        await SharedClubSync.refreshIfNeeded(
+        let isAvailable = await SharedClubSync.refreshIfNeeded(
             club,
             context: context,
             localMemberID: "member-eve",
-            localMemberName: "Eve"
+            localMemberName: "Eve",
+            service: UnexpectedSnapshotService(),
+            isEnabled: true
         )
 
+        XCTAssertTrue(isAvailable)
         let surviving = try context.fetch(FetchDescriptor<BookClub>())
         XCTAssertEqual(surviving.map(\.persistentModelID), [clubID])
+    }
+
+    func test_publishIfNeeded_noOpsForInactiveShare() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.shareIsActive = false
+        try context.save()
+
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: UnexpectedSnapshotService(),
+            isEnabled: true
+        )
+
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+    }
+
+    func test_publishIfNeeded_noOpsForEmptyLocalMemberID() async throws {
+        let (context, club) = try makeStoredSharedClub()
+
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: "",
+            localMemberName: "Eve",
+            service: UnexpectedSnapshotService(),
+            isEnabled: true
+        )
+
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+    }
+
+    func test_synchronizeIfNeeded_noOpsForInactiveShare() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.shareIsActive = false
+        try context.save()
+
+        await SharedClubSync.synchronizeIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: UnexpectedSnapshotService(),
+            isEnabled: true
+        )
+
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
     }
 
     /// A missing provenance-verified owner snapshot must fail the whole batch
@@ -1420,6 +1569,27 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func seedLocalSyncState(zoneName: String) {
+        seedPerZoneOverrides(zoneName: zoneName)
+        PendingPublishStore.insert(zoneName)
+        SharedClubSyncStatus.shared.recordFailure(
+            zoneName: zoneName, operation: .publish, error: CKError(.networkUnavailable)
+        )
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+        XCTAssertTrue(PendingPublishStore.contains(zoneName))
+        XCTAssertNotNil(SharedClubSyncStatus.shared.issue(forZone: zoneName))
+    }
+
+    private func assertLocalSyncStateCleared(
+        zoneName: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [0, 0, 0, 0, 0], file: file, line: line)
+        XCTAssertFalse(PendingPublishStore.contains(zoneName), file: file, line: line)
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(forZone: zoneName), file: file, line: line)
+    }
+
     private func seedPerZoneOverrides(zoneName: String) {
         let now = Date(timeIntervalSince1970: 1_000)
         StatusOverrideStore.append(StatusOverrideEntry(
@@ -1548,6 +1718,27 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             approvedParticipantUserRecordNames: ["owner-user"],
             snapshots: [envelope(ownerSnapshot, creator: "owner-user")]
         )
+    }
+}
+
+private final class UnexpectedSnapshotService: MemberSnapshotSyncing {
+    func publishMemberSnapshot(
+        _ snapshot: MemberShareSnapshot,
+        target: MemberSnapshotSyncTarget,
+        localMemberID: String
+    ) async throws {
+        XCTFail("Unexpected CloudKit snapshot publish")
+        throw CKError(.networkUnavailable)
+    }
+
+    func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
+        XCTFail("Unexpected CloudKit snapshot fetch")
+        throw CKError(.networkUnavailable)
+    }
+
+    func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int {
+        XCTFail("Unexpected CloudKit participant-count fetch")
+        throw CKError(.networkUnavailable)
     }
 }
 
