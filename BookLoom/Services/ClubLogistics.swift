@@ -272,7 +272,7 @@ enum BookSubmissionDetailsEditor {
         actorMemberName: String,
         deletedAt: Date = .now,
         save: (() throws -> Void)? = nil,
-        publish: (BookClub, ModelContext, String, String) -> Void = LibraryMutationService.publishClub
+        publish: @MainActor (BookClub, ModelContext, String, String) -> Void = LibraryMutationService.publishClub
     ) throws -> Bool {
         guard let staged = GoodreadsImportInbox.stageSubmissionForShelf(submission) else { return false }
         let selectionID = submission.selectionID

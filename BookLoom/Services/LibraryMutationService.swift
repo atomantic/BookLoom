@@ -428,7 +428,7 @@ enum LibraryMutationService {
         memberID: String,
         memberName: String,
         context: ModelContext,
-        publish: (BookClub, ModelContext, String, String) -> Void = publishClub
+        publish: @MainActor (BookClub, ModelContext, String, String) -> Void = publishClub
     ) throws {
         let operation = "add this book to the club"
         let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: [club])
