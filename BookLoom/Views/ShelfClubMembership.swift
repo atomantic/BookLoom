@@ -62,45 +62,6 @@ enum ShelfClubAddOutcome: Equatable {
     }
 }
 
-extension BookClub {
-    func containsLibraryBook(_ book: LibraryBook) -> Bool {
-        (submissions ?? []).contains { $0.matchesLibraryBook(book) }
-    }
-}
-
-extension BookSubmission {
-    /// The Shelf copy of this submission, preferring an exact provider match,
-    /// then the same ISBN, then title and author.
-    func shelfCopy(in books: [LibraryBook]) -> LibraryBook? {
-        let submissionISBN = BookMetadataService.normalizedISBN(isbn)
-        return books.first { $0.matchesSubmission(self) }
-            ?? books.first { submissionISBN != nil && BookMetadataService.normalizedISBN($0.isbn) == submissionISBN }
-            ?? books.first { matchesLibraryBook($0) }
-    }
-
-    func matchesLibraryBook(_ book: LibraryBook) -> Bool {
-        if book.matchesSubmission(self) {
-            return true
-        }
-
-        let bookISBN = book.isbn.trimmed.lowercased()
-        let submissionISBN = isbn.trimmed.lowercased()
-        if !bookISBN.isEmpty, bookISBN == submissionISBN {
-            return true
-        }
-
-        let bookTitle = book.title.trimmed.lowercased()
-        let submissionTitle = title.trimmed.lowercased()
-        guard !bookTitle.isEmpty, bookTitle == submissionTitle else {
-            return false
-        }
-
-        let bookAuthor = book.author.trimmed.lowercased()
-        let submissionAuthor = author.trimmed.lowercased()
-        return bookAuthor.isEmpty || submissionAuthor.isEmpty || bookAuthor == submissionAuthor
-    }
-}
-
 /// "Add to <Club>" / "In <Club>" label shared by both Shelf detail screens.
 struct ShelfClubAddButtonLabel: View {
     let activeClub: BookClub?
