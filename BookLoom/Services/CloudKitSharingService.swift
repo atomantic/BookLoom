@@ -223,18 +223,51 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
         }
-        let acceptedShare = try await acceptedShare(for: metadata)
+        return try await Self.acceptShare(
+            participantStatus: metadata.participantStatus,
+            metadataShare: metadata.share,
+            accept: {
+                let results = try await self.container.accept([metadata])
+                return results[metadata]
+            },
+            fetchRoot: { try await self.acceptedRootRecord(zoneID: $0) },
+            fetchShare: { try await self.sharedDB.record(for: $0) as? CKShare },
+            fetchSnapshots: { zoneID, share in
+                try await self.fetchMemberSnapshotBatch(zoneID: zoneID, in: self.sharedDB, share: share)
+            }
+        )
+    }
+
+    static func acceptShare(
+        participantStatus: CKShare.ParticipantAcceptanceStatus,
+        metadataShare: CKShare,
+        accept: () async throws -> Result<CKShare, Error>?,
+        fetchRoot: (CKRecordZone.ID) async throws -> CKRecord,
+        fetchShare: (CKRecord.ID) async throws -> CKShare?,
+        fetchSnapshots: (CKRecordZone.ID, CKShare) async throws -> MemberSnapshotBatch
+    ) async throws -> AcceptedShareInfo {
+        let acceptedShare: CKShare
+        if participantStatus == .accepted {
+            acceptedShare = metadataShare
+        } else if participantStatus == .removed {
+            throw SharingError.shareAccessRemoved
+        } else {
+            guard let result = try await accept() else {
+                throw SharingError.acceptanceResultMissing
+            }
+            acceptedShare = try result.get()
+        }
         let zoneID = acceptedShare.recordID.zoneID
         let rootRecord: CKRecord?
         do {
-            rootRecord = try await acceptedRootRecord(zoneID: zoneID)
+            rootRecord = try await fetchRoot(zoneID)
         } catch {
             // A pending invitation can be accepted before CloudKit has made
             // the shared zone visible locally. Preserve the accepted
             // membership and let the normal sync retry once the zone appears;
             // an already-accepted share must instead surface a real failure so
             // restoration never creates an orphan local club.
-            guard metadata.participantStatus != .accepted,
+            guard participantStatus != .accepted,
                   CKZoneAvailability.classify(error) == .zoneRemoved else {
                 throw error
             }
@@ -244,7 +277,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         let shareForData: CKShare
         if let rootRecord,
            let shareReference = rootRecord.share,
-           let hydratedShare = try? await sharedDB.record(for: shareReference.recordID) as? CKShare {
+           let hydratedShare = try? await fetchShare(shareReference.recordID) {
             shareForData = hydratedShare
         } else {
             shareForData = acceptedShare
@@ -252,11 +285,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
 
         let memberSnapshots: MemberSnapshotBatch
         if rootRecord != nil {
-            memberSnapshots = try await fetchMemberSnapshotBatch(
-                zoneID: zoneID,
-                in: sharedDB,
-                share: shareForData
-            )
+            memberSnapshots = try await fetchSnapshots(zoneID, shareForData)
         } else {
             memberSnapshots = MemberSnapshotBatch(
                 ownerUserRecordName: shareForData.owner.userIdentity.userRecordID?.recordName
@@ -265,7 +294,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
                 snapshots: []
             )
         }
-        let clubName = clubName(from: rootRecord)
+        let clubName = Self.clubName(from: rootRecord)
             ?? memberSnapshots.snapshots.compactMap { $0.snapshot.clubMeta?.name }.first
             ?? Self.cleanShareTitle(shareForData[CKShare.SystemFieldKey.title] as? String)
             ?? "Shared Book Club"
@@ -305,7 +334,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
                     in: sharedDB,
                     share: share
                 )
-                let title = clubName(from: root)
+                let title = Self.clubName(from: root)
                     ?? batch.snapshots.compactMap { $0.snapshot.clubMeta?.name }.first
                     ?? Self.cleanShareTitle(share[CKShare.SystemFieldKey.title] as? String)
                     ?? "Shared Book Club"
@@ -365,27 +394,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         "\(ownerName)|\(zoneName)"
     }
 
-    private func acceptedShare(for metadata: CKShare.Metadata) async throws -> CKShare {
-        switch metadata.participantStatus {
-        case .accepted:
-            return metadata.share
-        case .removed:
-            throw SharingError.shareAccessRemoved
-        case .pending, .unknown:
-            let results = try await container.accept([metadata])
-            guard let result = results[metadata] else {
-                throw SharingError.acceptanceResultMissing
-            }
-            return try result.get()
-        @unknown default:
-            let results = try await container.accept([metadata])
-            guard let result = results[metadata] else {
-                throw SharingError.acceptanceResultMissing
-            }
-            return try result.get()
-        }
-    }
-
     /// Publish (or update) the local member's snapshot record for `club`.
     /// `localMemberID` is the unique-per-device identity captured at app
     /// launch (`MemberIdentity.memberID`) — each participant writes a single
@@ -431,8 +439,9 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             record = CKRecord(recordType: Self.memberSnapshotRecordType, recordID: recordID)
         }
         record.parent = CKRecord.Reference(record: rootRecord, action: .none)
-        try applyMemberSnapshot(snapshot, to: record)
-        try await saveMemberSnapshot(snapshot, record: record, in: database)
+        try await Self.saveMemberSnapshot(snapshot, record: record) {
+            try await self.saveRootRecord($0, in: database)
+        }
     }
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
@@ -454,16 +463,30 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// records remain in the owner's shared hierarchy for re-import after the
     /// owner invites them privately.
     func migrateShareToPrivate(_ share: CKShare, for club: BookClub) async throws -> CKShare {
+        try await Self.migrateShareToPrivate(
+            share,
+            for: club,
+            saveShare: { try await self.privateDB.modifyRecords(saving: [$0], deleting: []).saveResults },
+            fetchShare: { try await self.privateDB.record(for: $0) as? CKShare }
+        )
+    }
+
+    static func migrateShareToPrivate(
+        _ share: CKShare,
+        for club: BookClub,
+        saveShare: (CKShare) async throws -> [CKRecord.ID: Result<CKRecord, Error>],
+        fetchShare: (CKRecord.ID) async throws -> CKShare?
+    ) async throws -> CKShare {
         guard club.isOwner else { throw SharingError.notOwner }
         guard share.publicPermission != .none else { return share }
         share.publicPermission = .none
-        let result = try await privateDB.modifyRecords(saving: [share], deleting: [])
+        let saveResults = try await saveShare(share)
         let resolution = try ShareSaveResultResolver.resolve(
-            saveResults: result.saveResults,
+            saveResults: saveResults,
             fallback: share
         )
         let saved = if resolution.needsHydration {
-            (try? await privateDB.record(for: resolution.share.recordID) as? CKShare) ?? resolution.share
+            (try? await fetchShare(resolution.share.recordID)) ?? resolution.share
         } else {
             resolution.share
         }
@@ -549,6 +572,34 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// retry after a partial failure repeats the remaining cleanup.
     func removeMemberSnapshots(for club: BookClub, memberIDs: Set<String>) async throws {
         guard Features.cloudKitSharing else { return }
+        try await Self.removeMemberSnapshots(
+            for: club,
+            memberIDs: memberIDs,
+            fetchCreator: { try await self.privateDB.record(for: $0).creatorUserRecordID?.recordName },
+            fetchShare: { try await self.fetchRevocableShare(zoneID: $0) },
+            saveShare: { try await self.privateDB.modifyRecords(saving: [$0], deleting: []).saveResults },
+            findCreatedSnapshots: { userRecordName, zoneID, share in
+                try await Self.memberSnapshotRecordIDs(
+                    createdBy: userRecordName,
+                    currentUserRecordName: try await self.currentUserRecordName(in: share, databaseScope: .private),
+                    zoneID: zoneID,
+                    query: self.queryFactory(self.privateDB)
+                )
+            },
+            deleteRecords: { try await self.privateDB.modifyRecords(saving: [], deleting: $0, atomically: false).deleteResults }
+        )
+    }
+
+    static func removeMemberSnapshots(
+        for club: BookClub,
+        memberIDs: Set<String>,
+        fetchCreator: (CKRecord.ID) async throws -> String?,
+        fetchShare: (CKRecordZone.ID) async throws -> CKShare,
+        findParticipant: @MainActor (CKShare, String) -> (role: CKShare.ParticipantRole, remove: () -> Void)? = revocableParticipant,
+        saveShare: (CKShare) async throws -> [CKRecord.ID: Result<CKRecord, Error>],
+        findCreatedSnapshots: (String, CKRecordZone.ID, CKShare) async throws -> [CKRecord.ID],
+        deleteRecords: ([CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>]
+    ) async throws {
         guard club.isOwner else {
             throw SharingError.notOwner
         }
@@ -556,13 +607,14 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         guard !sanitizedMemberIDs.isEmpty else {
             throw SharingError.missingLocalMemberID
         }
-        let zoneID = try zoneID(for: club)
+        let zoneID = CKRecordZone.ID(zoneName: club.cloudZoneName)
         let recordIDs = sanitizedMemberIDs.map {
             CKRecord.ID(recordName: Self.memberRecordPrefix + $0, zoneID: zoneID)
         }
 
+        let bindings = club.memberIdentityBindings
         var participantUserRecordNames = Set(
-            sanitizedMemberIDs.compactMap { club.memberIdentityBindings[$0]?.trimmedOrNil }
+            sanitizedMemberIDs.compactMap { bindings[$0]?.trimmedOrNil }
         )
         if participantUserRecordNames.isEmpty {
             // Legacy fallback for shares that have not published schema-v5
@@ -570,8 +622,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             // related record still supplies the immutable creator identity.
             for recordID in recordIDs {
                 do {
-                    if let recordName = try await privateDB.record(for: recordID)
-                        .creatorUserRecordID?.recordName.trimmedOrNil {
+                    if let recordName = try await fetchCreator(recordID)?.trimmedOrNil {
                         participantUserRecordNames.insert(recordName)
                     }
                 } catch {
@@ -584,21 +635,19 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             throw SharingError.missingShareParticipantIdentity
         }
 
-        let share = try await revokeShareParticipant(
-            for: club,
-            userRecordName: participantUserRecordName,
-            memberIDs: sanitizedMemberIDs
+        let share = try await fetchShare(zoneID)
+        try await revokeShareParticipant(
+            findParticipant(share, participantUserRecordName),
+            in: share,
+            zoneName: zoneID.zoneName,
+            memberCount: sanitizedMemberIDs.count,
+            saveShare: saveShare
         )
         let remainingParticipantCount = Self.acceptedParticipantCount(in: share)
 
         // Query only after revocation, so no further records can be written.
-        let createdRecordIDs = try await Self.memberSnapshotRecordIDs(
-            createdBy: participantUserRecordName,
-            currentUserRecordName: try await currentUserRecordName(in: share, databaseScope: .private),
-            zoneID: zoneID,
-            query: queryFactory(privateDB)
-        )
-        try await deleteMemberSnapshots(Array(Set(recordIDs).union(createdRecordIDs)))
+        let createdRecordIDs = try await findCreatedSnapshots(participantUserRecordName, zoneID, share)
+        try await deleteSnapshotRecords(Array(Set(recordIDs).union(createdRecordIDs)), deleteRecords: deleteRecords)
         Self.logger.info("✂️ Removed member snapshot(s) from \(club.cloudZoneName, privacy: .public)")
         if club.shareParticipantCount != remainingParticipantCount {
             club.shareParticipantCount = remainingParticipantCount
@@ -651,12 +700,14 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
 
     /// Delete in request-sized batches. Non-atomic so one already-absent record
     /// cannot block the rest; per-record results do not throw on their own.
-    private func deleteMemberSnapshots(_ recordIDs: [CKRecord.ID]) async throws {
-        for start in stride(from: 0, to: recordIDs.count, by: Self.maxRecordsPerModify) {
-            let batch = Array(recordIDs[start...].prefix(Self.maxRecordsPerModify))
+    private static func deleteSnapshotRecords(
+        _ recordIDs: [CKRecord.ID],
+        deleteRecords: ([CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, Error>]
+    ) async throws {
+        for start in stride(from: 0, to: recordIDs.count, by: maxRecordsPerModify) {
+            let batch = Array(recordIDs[start...].prefix(maxRecordsPerModify))
             do {
-                let result = try await privateDB.modifyRecords(saving: [], deleting: batch, atomically: false)
-                for case .failure(let error) in result.deleteResults.values
+                for case .failure(let error) in try await deleteRecords(batch).values
                 where !CKZoneAvailability.confirmsRemoval(error) {
                     throw error
                 }
@@ -666,38 +717,49 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         }
     }
 
-    /// Revoke the participant before local membership is changed. Missing
-    /// participant is idempotent success; every load/save failure throws.
-    private func revokeShareParticipant(
-        for club: BookClub,
-        userRecordName: String,
-        memberIDs: Set<String>
-    ) async throws -> CKShare {
-        let zoneID = try zoneID(for: club)
-        let rootID = CKRecord.ID(recordName: Self.rootRecordName, zoneID: zoneID)
-        let rootRecord = try await privateDB.record(for: rootID)
+    private func fetchRevocableShare(zoneID: CKRecordZone.ID) async throws -> CKShare {
+        let rootRecord = try await self.rootRecord(zoneID: zoneID, in: privateDB)
         guard let shareReference = rootRecord.share,
               let share = try await privateDB.record(for: shareReference.recordID) as? CKShare else {
             throw SharingError.missingShare
         }
+        return share
+    }
+
+    private static func revocableParticipant(
+        in share: CKShare,
+        userRecordName: String
+    ) -> (role: CKShare.ParticipantRole, remove: () -> Void)? {
         guard let target = share.participants.first(where: {
             $0.userIdentity.userRecordID?.recordName == userRecordName
-        }) else {
-            Self.logger.info("Participant was already absent while removing \(memberIDs.count) member ID(s)")
-            return share
+        }) else { return nil }
+        return (target.role, { share.removeParticipant(target) })
+    }
+
+    /// Revoke the participant before local membership is changed. Missing
+    /// participant is idempotent success; every load/save failure throws.
+    private static func revokeShareParticipant(
+        _ target: (role: CKShare.ParticipantRole, remove: () -> Void)?,
+        in share: CKShare,
+        zoneName: String,
+        memberCount: Int,
+        saveShare: (CKShare) async throws -> [CKRecord.ID: Result<CKRecord, Error>]
+    ) async throws {
+        guard let target else {
+            logger.info("Participant was already absent while removing \(memberCount) member ID(s)")
+            return
         }
         guard target.role != .owner else {
-            Self.logger.warning("⚠️ Refusing to revoke owner participant for club \(club.cloudZoneName, privacy: .public)")
+            logger.warning("⚠️ Refusing to revoke owner participant for club \(zoneName, privacy: .public)")
             throw SharingError.notOwner
         }
-        share.removeParticipant(target)
-        let result = try await privateDB.modifyRecords(saving: [share], deleting: [])
+        target.remove()
+        let saveResults = try await saveShare(share)
         // A per-record failure does not throw on its own, and access must be
         // revoked before any snapshot is deleted. An omitted result is not a
         // failure (see `ShareSaveResultResolver`).
-        _ = try result.saveResults[share.recordID]?.get()
-        Self.logger.info("🚫 Revoked share access for \(memberIDs.count) member ID(s) in \(club.cloudZoneName, privacy: .public)")
-        return share
+        _ = try saveResults[share.recordID]?.get()
+        logger.info("🚫 Revoked share access for \(memberCount) member ID(s) in \(zoneName, privacy: .public)")
     }
 
     /// Member-side cleanup: remove every `MemberShareSnapshot` this person
@@ -783,20 +845,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
         }
 
-        // CloudKit rejects oversized modify requests, which no retry would fix.
-        let pending = Array(recordIDs)
-        for start in stride(from: 0, to: pending.count, by: maxRecordsPerModify) {
-            let batch = Array(pending[start..<min(start + maxRecordsPerModify, pending.count)])
-            do {
-                for result in try await deleteRecords(batch).values {
-                    if case .failure(let error) = result, !CKZoneAvailability.confirmsRemoval(error) {
-                        throw error
-                    }
-                }
-            } catch {
-                guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
-            }
-        }
+        try await deleteSnapshotRecords(Array(recordIDs), deleteRecords: deleteRecords)
         try await deleteZone(zoneID)
     }
 
@@ -831,11 +880,11 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         rootRecord[Self.clubCreatedAtKey] = clubMeta.createdAt as CKRecordValue
     }
 
-    private func clubName(from record: CKRecord?) -> String? {
+    private static func clubName(from record: CKRecord?) -> String? {
         (record?[Self.clubNameKey] as? String)?.trimmedOrNil
     }
 
-    private func applyMemberSnapshot(_ snapshot: MemberShareSnapshot, to record: CKRecord) throws {
+    private static func applyMemberSnapshot(_ snapshot: MemberShareSnapshot, to record: CKRecord) throws {
         let data = try cloudSafeSnapshotData(from: snapshot)
         record[Self.snapshotDataKey] = data as NSData
         record[Self.snapshotUpdatedAtKey] = snapshot.capturedAt as CKRecordValue
@@ -843,7 +892,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         record[Self.memberNameKey] = snapshot.authorName as CKRecordValue
     }
 
-    private func cloudSafeSnapshotData(from snapshot: MemberShareSnapshot) throws -> Data {
+    private static func cloudSafeSnapshotData(from snapshot: MemberShareSnapshot) throws -> Data {
         let encoder = JSONEncoder()
         let data = try encoder.encode(snapshot)
         guard data.count <= Self.maxSnapshotBytes else {
@@ -852,7 +901,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         return data
     }
 
-    private func decodeMemberSnapshot(from record: CKRecord) throws -> MemberShareSnapshot {
+    static func decodeMemberSnapshot(from record: CKRecord) throws -> MemberShareSnapshot {
         let data: Data?
         if let value = record[Self.snapshotDataKey] as? Data {
             data = value
@@ -892,7 +941,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             ownerUserRecordName: ownerUserRecordName,
             currentUserRecordName: currentUserRecordName,
             approvedParticipantUserRecordNames: approvedParticipantUserRecordNames,
-            decode: decodeMemberSnapshot
+            decode: Self.decodeMemberSnapshot
         )
         return MemberSnapshotBatch(
             ownerUserRecordName: ownerUserRecordName,
@@ -1010,8 +1059,9 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         // it by ID rather than re-fetching it (a swallowed fetch error here
         // would save the snapshot outside the share).
         record.parent = CKRecord.Reference(recordID: parentRootID, action: .none)
-        try applyMemberSnapshot(snapshot, to: record)
-        try await saveMemberSnapshot(snapshot, record: record, in: privateDB)
+        try await Self.saveMemberSnapshot(snapshot, record: record) {
+            try await self.saveRootRecord($0, in: self.privateDB)
+        }
     }
 
     /// Immediately after `container.accept`, the shared zone may not be
@@ -1051,16 +1101,6 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         return sharedDB
     }
 
-    private func zoneID(for club: BookClub) throws -> CKRecordZone.ID {
-        if club.isOwner {
-            return CKRecordZone.ID(zoneName: club.cloudZoneName)
-        }
-        guard let ownerName = club.ownerUserRecordName?.trimmedOrNil else {
-            throw SharingError.missingOwnerUserRecordName
-        }
-        return CKRecordZone.ID(zoneName: club.cloudZoneName, ownerName: ownerName)
-    }
-
     private func database(for target: MemberSnapshotSyncTarget) throws -> CKDatabase {
         if target.isOwner { return privateDB }
         guard target.ownerUserRecordName?.trimmedOrNil != nil else {
@@ -1085,22 +1125,23 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     /// A publish can race a write from another device. Reapply the local
     /// snapshot to CloudKit's current server record once instead of allowing
     /// an older completion to overwrite or discard the latest local state.
-    private func saveMemberSnapshot(
+    static func saveMemberSnapshot(
         _ snapshot: MemberShareSnapshot,
         record: CKRecord,
-        in database: CKDatabase
+        save: (CKRecord) async throws -> Void
     ) async throws {
+        try applyMemberSnapshot(snapshot, to: record)
         do {
-            try await saveRootRecord(record, in: database)
+            try await save(record)
         } catch {
             guard let serverRecord = conflictServerRecord(from: error) else { throw error }
             serverRecord.parent = record.parent
             try applyMemberSnapshot(snapshot, to: serverRecord)
-            try await saveRootRecord(serverRecord, in: database)
+            try await save(serverRecord)
         }
     }
 
-    private func conflictServerRecord(from error: Error) -> CKRecord? {
+    private static func conflictServerRecord(from error: Error) -> CKRecord? {
         let nsError = error as NSError
         if nsError.domain == CKErrorDomain,
            nsError.code == CKError.serverRecordChanged.rawValue {
