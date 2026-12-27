@@ -502,7 +502,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         )
 
         XCTAssertFalse(PendingPublishStore.contains(zoneName))
-        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(forZone: zoneName))
     }
 
     func test_refreshIfNeeded_doesNotPublishOrRecordFailureWhenClubDeletedDuringParticipantCountFetch() async throws {
@@ -531,6 +531,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             return
         }
 
+        XCTAssertEqual(club.memberIdentityBindings["member-owner"], "owner-user")
         context.delete(club)
         try context.save()
         XCTAssertNil(club.modelContext)
@@ -538,7 +539,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         _ = await refreshTask.value
 
         XCTAssertFalse(PendingPublishStore.contains(zoneName))
-        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(forZone: zoneName))
     }
 
     /// `refreshIfNeeded` is `async`; with sharing disabled it must return

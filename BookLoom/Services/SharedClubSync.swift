@@ -45,7 +45,11 @@ final class SharedClubSyncStatus {
     }
 
     func issue(for club: BookClub) -> SyncIssue? {
-        issuesByZone[club.cloudZoneName]
+        issue(forZone: club.cloudZoneName)
+    }
+
+    func issue(forZone zoneName: String) -> SyncIssue? {
+        issuesByZone[zoneName]
     }
 }
 
