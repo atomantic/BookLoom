@@ -90,8 +90,16 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             authorName: "Sam", includeClubMeta: false
         ))
 
-        await refresh(club, context: context, service: service)
+        let result = await SharedClubSync.refreshResult(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: service,
+            isEnabled: true
+        )
 
+        XCTAssertEqual(result.outcome, .newData)
         XCTAssertEqual(club.submissions?.map(\.title), ["Piranesi"])
         XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
         XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
@@ -104,8 +112,17 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         service.fetchError = CKError(.notAuthenticated)
 
         await publish(club, context: context, service: service)
-        await refresh(club, context: context, service: service)
+        let result = await SharedClubSync.refreshResult(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: service,
+            isEnabled: true
+        )
 
+        XCTAssertEqual(result.outcome, .failed)
+        XCTAssertTrue(result.isAvailable)
         XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
     }
 

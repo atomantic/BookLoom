@@ -70,37 +70,79 @@ struct BookLoomApp: App {
     @NSApplicationDelegateAdaptor(BookLoomAppDelegate.self) var appDelegate
     #endif
 
-    @State private var memberIdentity = MemberIdentity()
-    @State private var activeClubStore = ActiveClubStore()
+    @State private var memberIdentity: MemberIdentity
+    @State private var activeClubStore: ActiveClubStore
     @State private var goodreadsInbox: GoodreadsImportInbox
     @State private var shareAcceptance = ShareAcceptanceQueue<CKShare.Metadata>(
         identifier: ShareAcceptance.identifier
     )
     @State private var sharingStartupGate = SharingStartupGate()
     private let acceptedShareInbox = AcceptedShareInbox.shared
-    private let cloudKitChangeInbox = CloudKitChangeInbox.shared
     #if os(macOS)
     private let reopenMainWindowInbox = ReopenMainWindowInbox.shared
     @Environment(\.openWindow) private var openWindow
     #endif
     @AppStorage(AppAppearance.storageKey) private var appAppearanceRaw = AppAppearance.system.rawValue
-    private let cloudRefreshCoordinator = CloudRefreshCoordinator()
 
     private let modelBootstrap: ModelBootstrap
+    private let startupCleanup: Task<Void, Never>
 
     init() {
         LegacyDefaultsMigration.migrateBookLoomKeys()
-        let importInboxDefaults = AppLaunchOptions.isSampleDataEnabled ? UserDefaults.standard : SharedImportInbox.defaults
-        _goodreadsInbox = State(initialValue: GoodreadsImportInbox(defaults: importInboxDefaults))
-        modelBootstrap = Self.makeModelBootstrap()
+        let sampleDataEnabled = AppLaunchOptions.isSampleDataEnabled
+        let importInboxDefaults = sampleDataEnabled ? UserDefaults.standard : SharedImportInbox.defaults
+        let goodreadsInbox = GoodreadsImportInbox(defaults: importInboxDefaults)
+        let memberIdentity = MemberIdentity()
+        let activeClubStore = ActiveClubStore()
+        _goodreadsInbox = State(initialValue: goodreadsInbox)
+        _memberIdentity = State(initialValue: memberIdentity)
+        _activeClubStore = State(initialValue: activeClubStore)
 
-        #if DEBUG
-        if CloudKitSchemaPrimer.isRequested {
-            Task { @MainActor in
-                await CloudKitSchemaPrimer.runIfRequested()
+        let bootstrap = Self.makeModelBootstrap()
+        modelBootstrap = bootstrap
+        let container = bootstrap.container
+        let cleanup = Task { @MainActor in
+            guard bootstrap.presentation != .recovery else { return }
+
+            // The author-hosted edition remains discoverable on fresh installs.
+            // Existing Accelerando entries are recognized on upgrade.
+            _ = try? AccelerandoBook.ensureOnShelf(context: container.mainContext)
+
+            #if DEBUG
+            await CloudKitSchemaPrimer.runIfRequested()
+            #endif
+
+            SchemaPrimeDataCleanup.removeSchemaPrimeData(from: container.mainContext)
+            CoverDataCleanup.clearPersistedCoverData(in: container.mainContext)
+            if !sampleDataEnabled {
+                await BookLoomDataReset.retryPendingLocalCleanup(
+                    memberIdentity: memberIdentity,
+                    onLocalErasureComplete: {
+                        activeClubStore.clearActiveClub()
+                        goodreadsInbox.refresh()
+                    }
+                )
+            }
+            await BookLoomDataReset.retryPendingCloudKitCleanup(context: container.mainContext)
+        }
+        startupCleanup = cleanup
+
+        let coordinator = CloudRefreshCoordinator()
+        CloudKitChangeInbox.shared.configure {
+            guard bootstrap.presentation != .recovery,
+                  Features.cloudKitSharing,
+                  memberIdentity.isConfigured else { return .noData }
+            await cleanup.value
+            return await coordinator.request {
+                guard memberIdentity.isConfigured,
+                      !UserDefaults.standard.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey) else { return .noData }
+                return await CloudKitChangeNotifications.refreshSharedClubs(
+                    in: container.mainContext,
+                    localMemberID: memberIdentity.memberID,
+                    localMemberName: memberIdentity.name
+                )
             }
         }
-        #endif
     }
 
     /// Stable identifier for the primary scene so it can be reopened via
@@ -163,29 +205,8 @@ struct BookLoomApp: App {
                     }
                 }
                 .task {
-                    // Make the free, author-hosted edition discoverable from
-                    // the Shelf on a fresh install. Existing Accelerando
-                    // entries are recognized so upgrades never duplicate one.
-                    _ = try? AccelerandoBook.ensureOnShelf(context: sharedModelContainer.mainContext)
-
-                    #if DEBUG
-                    await CloudKitSchemaPrimer.runIfRequested()
-                    #endif
-
-                    SchemaPrimeDataCleanup.removeSchemaPrimeData(from: sharedModelContainer.mainContext)
-                    CoverDataCleanup.clearPersistedCoverData(in: sharedModelContainer.mainContext)
-                    if !AppLaunchOptions.isSampleDataEnabled {
-                        await BookLoomDataReset.retryPendingLocalCleanup(
-                            memberIdentity: memberIdentity,
-                            onLocalErasureComplete: {
-                                activeClubStore.clearActiveClub()
-                                goodreadsInbox.refresh()
-                            }
-                        )
-                    }
-                    if !memberIdentity.isConfigured {
-                        await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
-                    }
+                    await startupCleanup.value
+                    guard !Task.isCancelled else { return }
                     // A cold-launch share callback may arrive before onboarding.
                     // Move it into the serial queue now, but leave that queue
                     // unconfigured so it cannot import with an empty name.
@@ -207,12 +228,6 @@ struct BookLoomApp: App {
                 .onChange(of: acceptedShareInbox.pending.count) { _, _ in
                     Task { @MainActor in
                         await drainAcceptedShares()
-                    }
-                }
-                .onChange(of: cloudKitChangeInbox.pendingChangeCount) { _, _ in
-                    guard memberIdentity.isConfigured else { return }
-                    Task { @MainActor in
-                        await refreshCloudChanges()
                     }
                 }
             }
@@ -263,7 +278,6 @@ struct BookLoomApp: App {
 
     @MainActor
     private func startSharingServices() async {
-        await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
         // This is the sole point where the acceptance queue becomes active.
         // Pending callbacks remain safely buffered until the member has chosen
         // a non-empty name and startup cleanup has completed.
@@ -358,17 +372,6 @@ struct BookLoomApp: App {
             // existing local rows and the normal refresh path remain available,
             // and a later launch can retry zone discovery.
             appLogger.error("⚠️ Accepted shared-club discovery failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    @MainActor
-    private func refreshCloudChanges() async {
-        await cloudRefreshCoordinator.request {
-            await CloudKitChangeNotifications.refreshSharedClubs(
-                in: sharedModelContainer.mainContext,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
-            )
         }
     }
 }
