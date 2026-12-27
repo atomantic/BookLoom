@@ -800,18 +800,18 @@ enum MeetingReminderScheduler {
 
     /// Matching keys for pending requests that belong to `meetings`.
     /// Read these while the rows are still live, before deleting them.
-    static func cancellationMarkers(for meetings: [ClubMeeting]) -> [String] {
+    static func cancellationMarkers(
+        for meetings: [ClubMeeting],
+        discardingAmbiguousLegacy: Bool = false
+    ) -> [String] {
         meetings.flatMap { meeting in
             var markers: [String] = []
             if let marker = scopedMarker(for: meeting) { markers.append(marker) }
             let meetingID = meeting.meetingID
-            // Previously generated stable IDs had no club namespace. Only
-            // adopt them when a single local row can own that meeting ID.
-            if !meetingID.isEmpty, let context = meeting.modelContext {
-                let descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.meetingID == meetingID })
-                if (try? context.fetchCount(descriptor)) == 1 {
-                    markers.append("\(legacyIdentifierPrefix)\(meetingID).")
-                }
+            // On deletion, discard ambiguous legacy requests before a surviving
+            // duplicate can become their sole apparent owner.
+            if !meetingID.isEmpty, discardingAmbiguousLegacy || canAdoptLegacyReminder(for: meeting) {
+                markers.append("\(legacyIdentifierPrefix)\(meetingID).")
             }
             // Older builds keyed requests on the description of `persistentModelID`.
             // It embeds a per-launch memory address, so it can't be rebuilt; only
@@ -822,6 +822,13 @@ enum MeetingReminderScheduler {
             }
             return markers
         }
+    }
+
+    private static func canAdoptLegacyReminder(for meeting: ClubMeeting) -> Bool {
+        guard let context = meeting.modelContext else { return false }
+        let meetingID = meeting.meetingID
+        let descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.meetingID == meetingID })
+        return (try? context.fetchCount(descriptor)) == 1
     }
 
     static func identifiers(_ pending: [String], matching markers: [String]) -> [String] {

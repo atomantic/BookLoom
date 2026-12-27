@@ -471,7 +471,9 @@ enum SharedClubSync {
                 SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
                 queuedPublishes.removeValue(forKey: zoneName)
                 let coverURLs = club.submissions?.map(\.coverURL) ?? []
-                let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
+                let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(
+                    for: club.meetings ?? [], discardingAmbiguousLegacy: true
+                )
                 context.delete(club)
                 if saveOrLog(context, club: club, what: "orphan-club delete") {
                     PendingPublishStore.remove(zoneName)
@@ -784,7 +786,9 @@ enum ClubAdminService {
         let isActive = zoneName == activeClubStore.activeClubZoneName
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
         let coverURLs = club.submissions?.map(\.coverURL) ?? []
-        let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(for: club.meetings ?? [])
+        let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(
+            for: club.meetings ?? [], discardingAmbiguousLegacy: true
+        )
         context.delete(club)
         try context.save()
         sideEffects.removeClubReminders(zoneName, reminderMarkers)

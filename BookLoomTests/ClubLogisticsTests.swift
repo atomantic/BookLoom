@@ -214,8 +214,17 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(eastIDs.count, 1)
         XCTAssertNotEqual(westIDs, eastIDs)
         let markers = MeetingReminderScheduler.cancellationMarkers(for: [meetings[0]])
-        let pending = westIDs + eastIDs + ["bookloom.meeting.same.meeting.60.0"]
+        let legacy = "bookloom.meeting.same.meeting.60.0"
+        let pending = westIDs + eastIDs + [legacy]
         XCTAssertEqual(MeetingReminderScheduler.identifiers(pending, matching: markers), westIDs)
+
+        let deletionMarkers = MeetingReminderScheduler.cancellationMarkers(
+            for: [meetings[0]], discardingAmbiguousLegacy: true
+        )
+        XCTAssertEqual(
+            MeetingReminderScheduler.identifiers(pending, matching: deletionMarkers),
+            westIDs + [legacy]
+        )
     }
 
     @MainActor

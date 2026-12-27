@@ -721,7 +721,8 @@ extension MemberShareSnapshotStore {
         for (meetingID, meeting) in meetingsByID where canonicalMeetings[meetingID] == nil {
             if isPreservedAuthor(meeting.hostMemberID) { continue }
             reminderChanges.append(.deleted(
-                meetingID: meetingID, markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting])
+                meetingID: meetingID,
+                markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting], discardingAmbiguousLegacy: true)
             ))
             meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
