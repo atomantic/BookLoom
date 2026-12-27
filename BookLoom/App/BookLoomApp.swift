@@ -44,6 +44,30 @@ struct SharingStartupGate {
 @Observable
 final class SharingStartupState {
     var isReady = false
+    @ObservationIgnored private var startup: (memberID: String, task: Task<Void, Never>)?
+    @ObservationIgnored private var readyMemberID: String?
+
+    func prepare(
+        for memberID: String,
+        isCurrent: @MainActor () -> Bool,
+        operation: @escaping @MainActor () async -> Void
+    ) async {
+        // Window startup and a cold background push can arrive together.
+        while let active = startup {
+            await active.task.value
+            if active.memberID == memberID { return }
+        }
+        guard isCurrent(), !isReady || readyMemberID != memberID else { return }
+        isReady = false
+
+        let task = Task { @MainActor in
+            defer { startup = nil }
+            await operation()
+            if isReady { readyMemberID = memberID }
+        }
+        startup = (memberID, task)
+        await task.value
+    }
 }
 
 @MainActor
@@ -77,38 +101,99 @@ struct BookLoomApp: App {
     @NSApplicationDelegateAdaptor(BookLoomAppDelegate.self) var appDelegate
     #endif
 
-    @State private var memberIdentity = MemberIdentity()
-    @State private var activeClubStore = ActiveClubStore()
+    @State private var memberIdentity: MemberIdentity
+    @State private var activeClubStore: ActiveClubStore
     @State private var goodreadsInbox: GoodreadsImportInbox
-    @State private var shareAcceptance = ShareAcceptanceQueue<CKShare.Metadata>(
-        identifier: ShareAcceptance.identifier
-    )
+    private let shareAcceptance: ShareAcceptanceQueue<CKShare.Metadata>
     @State private var sharingStartupGate = SharingStartupGate()
-    @State private var sharingStartupState = SharingStartupState()
+    private let sharingStartupState: SharingStartupState
     private let acceptedShareInbox = AcceptedShareInbox.shared
-    private let cloudKitChangeInbox = CloudKitChangeInbox.shared
     #if os(macOS)
     private let reopenMainWindowInbox = ReopenMainWindowInbox.shared
     @Environment(\.openWindow) private var openWindow
     #endif
     @AppStorage(AppAppearance.storageKey) private var appAppearanceRaw = AppAppearance.system.rawValue
-    private let cloudRefreshCoordinator = CloudRefreshCoordinator()
 
     private let modelBootstrap: ModelBootstrap
+    private let startupCleanup: Task<Void, Never>
+    private let prepareSharing: @MainActor (String) async -> Void
 
     init() {
         LegacyDefaultsMigration.migrateBookLoomKeys()
-        let importInboxDefaults = AppLaunchOptions.isSampleDataEnabled ? UserDefaults.standard : SharedImportInbox.defaults
-        _goodreadsInbox = State(initialValue: GoodreadsImportInbox(defaults: importInboxDefaults))
-        modelBootstrap = Self.makeModelBootstrap()
+        let sampleDataEnabled = AppLaunchOptions.isSampleDataEnabled
+        let importInboxDefaults = sampleDataEnabled ? UserDefaults.standard : SharedImportInbox.defaults
+        let goodreadsInbox = GoodreadsImportInbox(defaults: importInboxDefaults)
+        let memberIdentity = MemberIdentity()
+        let activeClubStore = ActiveClubStore()
+        let shareAcceptance = ShareAcceptanceQueue<CKShare.Metadata>(identifier: ShareAcceptance.identifier)
+        let sharingStartupState = SharingStartupState()
+        self.shareAcceptance = shareAcceptance
+        self.sharingStartupState = sharingStartupState
+        _goodreadsInbox = State(initialValue: goodreadsInbox)
+        _memberIdentity = State(initialValue: memberIdentity)
+        _activeClubStore = State(initialValue: activeClubStore)
 
-        #if DEBUG
-        if CloudKitSchemaPrimer.isRequested {
-            Task { @MainActor in
-                await CloudKitSchemaPrimer.runIfRequested()
+        let bootstrap = Self.makeModelBootstrap()
+        modelBootstrap = bootstrap
+        let container = bootstrap.container
+        let cleanup = Task { @MainActor in
+            guard bootstrap.presentation != .recovery else { return }
+
+            // The author-hosted edition remains discoverable on fresh installs.
+            // Existing Accelerando entries are recognized on upgrade.
+            _ = try? AccelerandoBook.ensureOnShelf(context: container.mainContext)
+
+            #if DEBUG
+            await CloudKitSchemaPrimer.runIfRequested()
+            #endif
+
+            SchemaPrimeDataCleanup.removeSchemaPrimeData(from: container.mainContext)
+            CoverDataCleanup.clearPersistedCoverData(in: container.mainContext)
+            if !sampleDataEnabled {
+                await BookLoomDataReset.retryPendingLocalCleanup(
+                    memberIdentity: memberIdentity,
+                    onLocalErasureComplete: {
+                        activeClubStore.clearActiveClub()
+                        goodreadsInbox.reset()
+                    }
+                )
+            }
+            if !memberIdentity.isConfigured {
+                await BookLoomDataReset.retryPendingCloudKitCleanup(context: container.mainContext)
             }
         }
-        #endif
+        startupCleanup = cleanup
+
+        let prepareSharing: @MainActor (String) async -> Void = { memberID in
+            await cleanup.value
+            await sharingStartupState.prepare(for: memberID, isCurrent: {
+                Self.isCurrentSharingIdentity(memberIdentity, memberID: memberID)
+            }) {
+                await Self.startSharingServices(
+                    for: memberID, context: container.mainContext,
+                    identity: memberIdentity, queue: shareAcceptance, state: sharingStartupState
+                )
+            }
+        }
+        self.prepareSharing = prepareSharing
+
+        let coordinator = CloudRefreshCoordinator()
+        CloudKitChangeInbox.shared.configure {
+            guard bootstrap.presentation != .recovery,
+                  Features.cloudKitSharing,
+                  memberIdentity.isConfigured else { return .noData }
+            let memberID = memberIdentity.memberID
+            return await coordinator.request {
+                await prepareSharing(memberID)
+                guard sharingStartupState.isReady,
+                      Self.isCurrentSharingIdentity(memberIdentity, memberID: memberID) else { return .noData }
+                return await CloudKitChangeNotifications.refreshSharedClubs(
+                    in: container.mainContext,
+                    localMemberID: memberID,
+                    localMemberName: memberIdentity.name
+                )
+            }
+        }
     }
 
     /// Stable identifier for the primary scene so it can be reopened via
@@ -170,37 +255,16 @@ struct BookLoomApp: App {
                     enqueueAcceptedShare(metadata)
                 }
                 .task {
-                    // Make the free, author-hosted edition discoverable from
-                    // the Shelf on a fresh install. Existing Accelerando
-                    // entries are recognized so upgrades never duplicate one.
-                    _ = try? AccelerandoBook.ensureOnShelf(context: sharedModelContainer.mainContext)
-
-                    #if DEBUG
-                    await CloudKitSchemaPrimer.runIfRequested()
-                    #endif
-
-                    SchemaPrimeDataCleanup.removeSchemaPrimeData(from: sharedModelContainer.mainContext)
-                    CoverDataCleanup.clearPersistedCoverData(in: sharedModelContainer.mainContext)
-                    if !AppLaunchOptions.isSampleDataEnabled {
-                        await BookLoomDataReset.retryPendingLocalCleanup(
-                            memberIdentity: memberIdentity,
-                            onLocalErasureComplete: {
-                                activeClubStore.clearActiveClub()
-                                goodreadsInbox.reset()
-                            }
-                        )
-                    }
-                    if !memberIdentity.isConfigured {
-                        await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
-                    }
+                    await startupCleanup.value
+                    guard !Task.isCancelled else { return }
                     // A cold-launch share callback may arrive before onboarding.
                     // Move it into the serial queue now, but leave that queue
                     // unconfigured so it cannot import with an empty name.
-                    await drainAcceptedShares()
+                    Self.drainAcceptedShares(identity: memberIdentity, queue: shareAcceptance)
                     if sharingStartupGate.applicationDidBecomeReady(
                         identityIsConfigured: memberIdentity.isConfigured
                     ) {
-                        await startSharingServices(for: memberIdentity.memberID)
+                        await prepareSharing(memberIdentity.memberID)
                     }
                 }
                 .onChange(of: memberIdentity.isConfigured) { _, isConfigured in
@@ -213,18 +277,12 @@ struct BookLoomApp: App {
                     ) else { return }
                     let memberID = memberIdentity.memberID
                     Task { @MainActor in
-                        await startSharingServices(for: memberID)
+                        await prepareSharing(memberID)
                     }
                 }
                 .onChange(of: acceptedShareInbox.pending.count) { _, _ in
                     Task { @MainActor in
-                        await drainAcceptedShares()
-                    }
-                }
-                .onChange(of: sharingStartupState.isReady ? cloudKitChangeInbox.pendingChangeCount : 0) { _, changeCount in
-                    guard changeCount > 0 else { return }
-                    Task { @MainActor in
-                        await refreshCloudChanges()
+                        Self.drainAcceptedShares(identity: memberIdentity, queue: shareAcceptance)
                     }
                 }
             }
@@ -274,39 +332,56 @@ struct BookLoomApp: App {
     }
 
     @MainActor
-    private func startSharingServices(for memberID: String) async {
-        // A reset can replace the identity while a startup operation is suspended.
-        guard isCurrentSharingIdentity(memberID) else { return }
-        await BookLoomDataReset.retryPendingCloudKitCleanup(context: sharedModelContainer.mainContext)
-        guard isCurrentSharingIdentity(memberID) else { return }
-        // This is the sole point where the acceptance queue becomes active.
-        // Pending callbacks remain safely buffered until the member has chosen
-        // a non-empty name and startup cleanup has completed.
-        configureShareAcceptance(for: memberID)
-        await shareAcceptance.waitForActiveOperation()
-        guard isCurrentSharingIdentity(memberID) else { return }
-        await restoreAcceptedShares()
-        guard isCurrentSharingIdentity(memberID) else { return }
+    private static func startSharingServices(
+        for memberID: String,
+        context: ModelContext,
+        identity: MemberIdentity,
+        queue: ShareAcceptanceQueue<CKShare.Metadata>,
+        state: SharingStartupState
+    ) async {
+        guard isCurrentSharingIdentity(identity, memberID: memberID) else { return }
+        await BookLoomDataReset.retryPendingCloudKitCleanup(context: context)
+        guard isCurrentSharingIdentity(identity, memberID: memberID) else { return }
+
+        drainAcceptedShares(identity: identity, queue: queue)
+        queue.configure { metadata in
+            guard isCurrentSharingIdentity(identity, memberID: memberID) else { throw CancellationError() }
+            do {
+                return try await ShareAcceptance.handleAccept(
+                    metadata: metadata,
+                    context: context,
+                    localMemberID: memberID,
+                    localMemberName: identity.name
+                )
+            } catch {
+                appLogger.error("⚠️ Share accept failed: \(error.localizedDescription, privacy: .public)")
+                throw error
+            }
+        }
+        await queue.waitForActiveOperation()
+        guard isCurrentSharingIdentity(identity, memberID: memberID) else { return }
+        await restoreAcceptedShares(context: context, identity: identity)
+        guard isCurrentSharingIdentity(identity, memberID: memberID) else { return }
         await CloudKitChangeNotifications.configureIfNeeded()
-        guard isCurrentSharingIdentity(memberID) else { return }
+        guard isCurrentSharingIdentity(identity, memberID: memberID) else { return }
         await SharedClubSync.synchronizeSharedClubs(
-            in: sharedModelContainer.mainContext,
-            localMemberID: memberID,
-            localMemberName: memberIdentity.name
+            in: context, localMemberID: memberID, localMemberName: identity.name
         )
-        guard isCurrentSharingIdentity(memberID) else { return }
-        sharingStartupState.isReady = true
+        guard isCurrentSharingIdentity(identity, memberID: memberID) else { return }
+        state.isReady = true
     }
 
     @MainActor
-    private func isCurrentSharingIdentity(_ memberID: String) -> Bool {
-        memberIdentity.isConfigured && memberIdentity.memberID == memberID
+    private static func isCurrentSharingIdentity(_ identity: MemberIdentity, memberID: String) -> Bool {
+        identity.isConfigured && identity.memberID == memberID
+            && !UserDefaults.standard.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey)
     }
 
     @MainActor
-    private func drainAcceptedShares() async {
-        // Drain any shares that were accepted via the scene/app delegate before
-        // SwiftUI was ready, and also shares that arrive after the first task.
+    private static func drainAcceptedShares(
+        identity: MemberIdentity,
+        queue: ShareAcceptanceQueue<CKShare.Metadata>
+    ) {
         let pending = AcceptedShareInbox.shared.drain()
         guard Features.cloudKitSharing else {
             if !pending.isEmpty {
@@ -314,8 +389,11 @@ struct BookLoomApp: App {
             }
             return
         }
-        for metadata in pending {
-            enqueueAcceptedShare(metadata)
+        if !identity.isConfigured {
+            queue.suspend()
+        }
+        for metadata in pending where !queue.enqueue(metadata) {
+            appLogger.debug("Ignored duplicate share-acceptance callback")
         }
     }
 
@@ -331,30 +409,12 @@ struct BookLoomApp: App {
     }
 
     @MainActor
-    private func configureShareAcceptance(for memberID: String) {
-        shareAcceptance.configure { metadata in
-            guard isCurrentSharingIdentity(memberID) else { throw CancellationError() }
-            do {
-                return try await ShareAcceptance.handleAccept(
-                    metadata: metadata,
-                    context: sharedModelContainer.mainContext,
-                    localMemberID: memberID,
-                    localMemberName: memberIdentity.name
-                )
-            } catch {
-                appLogger.error("⚠️ Share accept failed: \(error.localizedDescription, privacy: .public)")
-                throw error
-            }
-        }
-    }
-
-    @MainActor
-    private func restoreAcceptedShares() async {
-        guard Features.cloudKitSharing, memberIdentity.isConfigured else { return }
-        let localMemberID = memberIdentity.memberID
+    private static func restoreAcceptedShares(context: ModelContext, identity: MemberIdentity) async {
+        guard Features.cloudKitSharing, identity.isConfigured else { return }
+        let localMemberID = identity.memberID
         do {
             // Clubs already in the store are synchronized by `SharedClubSync`.
-            let localClubs = (try? sharedModelContainer.mainContext.fetch(FetchDescriptor<BookClub>())) ?? []
+            let localClubs = (try? context.fetch(FetchDescriptor<BookClub>())) ?? []
             let skippingZoneKeys = CloudKitSharingService.restorationSkipKeys(
                 for: localClubs,
                 pendingCleanups: BookLoomDataReset.loadPendingCleanups()
@@ -366,12 +426,12 @@ struct BookLoomApp: App {
                 do {
                     _ = try await ShareAcceptance.restoreAcceptedShare(
                         info,
-                        context: sharedModelContainer.mainContext,
+                        context: context,
                         localMemberID: localMemberID,
-                        localMemberName: memberIdentity.name,
+                        localMemberName: identity.name,
                         mayImport: {
                             // A reset can commit while discovery or a publish is in flight.
-                            guard memberIdentity.isConfigured, memberIdentity.memberID == localMemberID,
+                            guard identity.isConfigured, identity.memberID == localMemberID,
                                   !UserDefaults.standard.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey)
                             else { return false }
                             let pendingKeys = CloudKitSharingService.restorationSkipKeys(
@@ -393,19 +453,6 @@ struct BookLoomApp: App {
             // existing local rows and the normal refresh path remain available,
             // and a later launch can retry zone discovery.
             appLogger.error("⚠️ Accepted shared-club discovery failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    @MainActor
-    private func refreshCloudChanges() async {
-        let memberID = memberIdentity.memberID
-        await cloudRefreshCoordinator.request {
-            guard sharingStartupState.isReady, isCurrentSharingIdentity(memberID) else { return }
-            await CloudKitChangeNotifications.refreshSharedClubs(
-                in: sharedModelContainer.mainContext,
-                localMemberID: memberID,
-                localMemberName: memberIdentity.name
-            )
         }
     }
 }

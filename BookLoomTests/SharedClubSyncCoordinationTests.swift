@@ -90,8 +90,16 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             authorName: "Sam", includeClubMeta: false
         ))
 
-        await refresh(club, context: context, service: service)
+        let result = await SharedClubSync.refreshResult(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: service,
+            isEnabled: true
+        )
 
+        XCTAssertEqual(result.outcome, .newData)
         XCTAssertEqual(club.submissions?.map(\.title), ["Piranesi"])
         XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
         XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
@@ -104,9 +112,87 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         service.fetchError = CKError(.notAuthenticated)
 
         await publish(club, context: context, service: service)
-        await refresh(club, context: context, service: service)
+        let result = await SharedClubSync.refreshResult(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: service,
+            isEnabled: true
+        )
 
+        XCTAssertEqual(result.outcome, .failed)
+        XCTAssertTrue(result.isAvailable)
         XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
+    }
+
+    func test_pushRefreshFetchesAgainAfterAnOlderRefresh() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        let (captured, capture) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let captureDeadline = Task {
+            try? await Task.sleep(for: .seconds(5))
+            capture.finish()
+        }
+        defer { captureDeadline.cancel() }
+        service.duringFetch = {
+            capture.yield(())
+            var releaseIterator = released.makeAsyncIterator()
+            _ = await releaseIterator.next()
+        }
+        let older = Task { @MainActor in
+            await SharedClubSync.refreshResult(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true
+            )
+        }
+
+        var captureIterator = captured.makeAsyncIterator()
+        guard await captureIterator.next() != nil else {
+            XCTFail("The older refresh did not reach its fetch")
+            return
+        }
+        captureDeadline.cancel()
+        service.accept(MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-eve",
+            authorName: "Eve", includeClubMeta: true
+        ))
+        let (starting, start) = AsyncStream<Void>.makeStream()
+        let push = Task { @MainActor in
+            start.yield(())
+            return await SharedClubSync.refreshResult(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true, refreshAfterActive: true
+            )
+        }
+        var startIterator = starting.makeAsyncIterator()
+        _ = await startIterator.next()
+        release.finish()
+
+        let olderResult = await older.value
+        let pushResult = await push.value
+        XCTAssertEqual(olderResult.outcome, .failed)
+        XCTAssertEqual(pushResult.outcome, .newData)
+        XCTAssertEqual(service.events.filter { $0 == "fetch" }.count, 2)
+    }
+
+    func test_pushRefreshRetriesWhenItsReadIsOvertakenByPublish() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        service.duringFetch = { [unowned self] in
+            await publish(club, context: context, service: service)
+        }
+
+        let result = await SharedClubSync.refreshResult(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true, refreshAfterActive: true
+        )
+
+        XCTAssertEqual(Array(service.events.prefix(3)), ["fetch", "publish", "fetch"])
+        XCTAssertEqual(result.outcome, .newData)
     }
 
     func test_refreshIfNeeded_ignoresBatchFetchedBeforeAConcurrentPublishSucceeded() async throws {
@@ -190,6 +276,76 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse(isAvailable)
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
         XCTAssertFalse(PendingPublishStore.contains(zoneName))
+        try context.save()
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+    }
+
+    func test_refreshResultDiscardsAnUnsavedOrphanBeforeCallerAutosaves() async throws {
+        let context = try makeContext()
+        let club = makeActiveSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        context.insert(club)
+        let zoneName = club.cloudZoneName
+        seedPerZoneOverrides(zoneName: zoneName)
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+
+        let result = await SharedClubSync.refreshResult(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: MissingZoneSnapshotService(), isEnabled: true
+        )
+
+        guard case .removed = result else {
+            XCTFail("An unsaved orphan must be discarded")
+            return
+        }
+        try context.save()
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [0, 0, 0, 0, 0])
+    }
+
+    func test_refreshIfNeeded_clearsPerZoneOverridesWhenZoneIsRemoved() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        let zoneName = club.cloudZoneName
+        seedPerZoneOverrides(zoneName: zoneName)
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+
+        let isAvailable = await refresh(club, context: context, service: MissingZoneSnapshotService())
+
+        XCTAssertFalse(isAvailable)
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [0, 0, 0, 0, 0])
+    }
+
+    func test_refreshResult_preservesPerZoneOverridesWhenOrphanDeletionSaveFails() async throws {
+        for hasPendingEdit in [false, true] {
+            let (context, club) = try makeStoredSharedClub()
+            club.ownerUserRecordName = "cloud-owner"
+            try context.save()
+            let clubID = club.persistentModelID
+            let zoneName = club.cloudZoneName
+            let otherClub = BookClub(name: "Other Club")
+            if hasPendingEdit { context.insert(otherClub) }
+            seedPerZoneOverrides(zoneName: zoneName)
+            defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+
+            let result = await SharedClubSync.refreshResult(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: MissingZoneSnapshotService(), isEnabled: true,
+                saveOrphanDeletion: { _ in throw CocoaError(.fileWriteOutOfSpace) }
+            )
+
+            guard case .failed(false) = result else {
+                XCTFail("Expected a failed orphan deletion")
+                return
+            }
+            XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+            XCTAssertEqual(context.hasChanges, hasPendingEdit)
+            try context.save()
+            let surviving = try context.fetch(FetchDescriptor<BookClub>())
+            XCTAssertTrue(surviving.contains { $0.persistentModelID == clubID })
+            if hasPendingEdit { XCTAssertTrue(surviving.contains { $0 === otherClub }) }
+        }
     }
 
     func test_cleanupBeforeDelete_clearsPendingPublishMarker() async throws {
@@ -992,6 +1148,42 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func seedPerZoneOverrides(zoneName: String) {
+        let now = Date(timeIntervalSince1970: 1_000)
+        StatusOverrideStore.append(StatusOverrideEntry(
+            submissionSelectionID: "submission", statusRaw: "reading", pickedAt: now,
+            completedAt: nil, occurredAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        SubmissionDetailsOverrideStore.append(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: "submission", title: "Local title", author: "Local author",
+            isbn: "", bookDescription: "", publishedYear: nil, coverURL: "",
+            externalProvider: "", externalID: "", updatedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        SubmissionDeletionStore.append(SubmissionDeletionEntry(
+            submissionSelectionID: "deleted", deletedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        PollOverrideStore.append(PollOverrideEntry(
+            pollID: "poll", statusRaw: "open", winnerSubmissionID: "", updatedAt: now,
+            actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        MeetingOverrideStore.append(MeetingOverrideEntry(
+            meetingID: "meeting", title: "Local meeting", scheduledAt: now,
+            hostName: "Eve", location: "Home", meetingURL: "https://example.test",
+            reminderOffsetsRaw: "", agenda: "Agenda", completedAt: nil,
+            updatedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+    }
+
+    private func perZoneOverrideCounts(zoneName: String) -> [Int] {
+        [
+            StatusOverrideStore.entries(forZone: zoneName).count,
+            SubmissionDetailsOverrideStore.entries(forZone: zoneName).count,
+            SubmissionDeletionStore.entries(forZone: zoneName).count,
+            PollOverrideStore.entries(forZone: zoneName).count,
+            MeetingOverrideStore.entries(forZone: zoneName).count
+        ]
+    }
 
     private func makeStoredSharedClub() throws -> (ModelContext, BookClub) {
         let context = try makeContext()

@@ -87,6 +87,21 @@ struct MemberSnapshotAuthorizationError: LocalizedError, Equatable, Sendable {
 enum MemberSnapshotAuthorization {
     private static let recordPrefix = "MemberSnapshot-"
 
+    private struct CheckedEnvelope {
+        let envelope: ProvenancedMemberSnapshot
+        let isStructurallyValid: Bool
+    }
+
+    private struct OwnerTrust {
+        let envelope: ProvenancedMemberSnapshot
+        let userRecordName: String
+        let approvedParticipantUserRecordNames: Set<String>
+        let creatorMemberID: String
+        let adminMemberIDs: Set<String>
+        let removedMemberIDs: Set<String>
+        let isLegacyBindingMigration: Bool
+    }
+
     /// Authenticate CloudKit records before their decoded payloads reach the
     /// merge engine. The share owner signs the member-to-CloudKit-user mapping
     /// through ClubMeta; only the owner may extend that mapping during sync.
@@ -103,7 +118,9 @@ enum MemberSnapshotAuthorization {
         let snapshots = normalizeCurrentUserAliases(
             batch.snapshots,
             currentUserRecordName: batch.currentUserRecordName
-        )
+        ).map { envelope in
+            CheckedEnvelope(envelope: envelope, isStructurallyValid: isStructurallyValid(envelope))
+        }
         let ownerUserRecordName = normalizeCurrentUserAlias(
             batch.ownerUserRecordName,
             currentUserRecordName: batch.currentUserRecordName
@@ -116,13 +133,12 @@ enum MemberSnapshotAuthorization {
                 )
             }
         )
-        let structurallyValid = snapshots.filter(isStructurallyValid)
-        let ownerEnvelope = structurallyValid
-            .filter { envelope in
-                envelope.provenance.creatorUserRecordName == ownerUserRecordName
-                    && envelope.snapshot.clubMeta != nil
-            }
-            .max { metadataVersion($0.snapshot) < metadataVersion($1.snapshot) }
+        let verifiedOwnerEnvelopes = snapshots.filter { checked in
+            checked.isStructurallyValid && checked.envelope.provenance.creatorUserRecordName == ownerUserRecordName
+        }.map(\.envelope)
+        let ownerEnvelope = verifiedOwnerEnvelopes
+            .filter { $0.snapshot.clubMeta != nil }
+            .max { $0.snapshot.clubMetaVersion < $1.snapshot.clubMetaVersion }
 
         guard let ownerEnvelope, let ownerMeta = ownerEnvelope.snapshot.clubMeta else {
             return MemberSnapshotAuthorizationResult(
@@ -131,12 +147,84 @@ enum MemberSnapshotAuthorization {
                 reactivatedMemberIDs: [],
                 retiredAdminMemberIDs: [],
                 missingMemberIDs: [],
-                rejectedRecordNames: snapshots.map(\.provenance.recordName),
+                rejectedRecordNames: snapshots.map(\.envelope.provenance.recordName),
                 bindingsChanged: false,
                 isTrustEstablished: false
             )
         }
 
+        let owner = OwnerTrust(
+            envelope: ownerEnvelope,
+            userRecordName: ownerUserRecordName,
+            approvedParticipantUserRecordNames: approvedParticipantUserRecordNames,
+            creatorMemberID: ownerMeta.creatorMemberID?.trimmedOrNil ?? ownerEnvelope.snapshot.authorMemberID,
+            adminMemberIDs: Set((ownerMeta.adminMemberIDs ?? []).filter { !$0.isEmpty }),
+            removedMemberIDs: Set(ownerMeta.removedMemberIDs ?? []),
+            isLegacyBindingMigration: ownerMeta.memberIdentityBindings == nil
+        )
+        var bindings = initialBindings(
+            for: verifiedOwnerEnvelopes,
+            ownerUserRecordName: owner.userRecordName,
+            ownerMeta: ownerMeta,
+            existingBindings: existingBindings,
+            isShareOwner: isShareOwner
+        )
+        let (retiredBindingMemberIDs, departedAdminMemberIDs) = retireDepartedBindings(&bindings, owner: owner)
+
+        // Records left behind by users who are no longer share participants are
+        // inert legacy data. Ignoring them lets public-share migration and the
+        // normal Leave Club flow converge without weakening checks on records
+        // written by identities that still have access.
+        let activeEnvelopes = snapshots.filter { checked in
+            let envelope = checked.envelope
+            return envelope.provenance.creatorUserRecordName == owner.userRecordName
+                || envelope.provenance.creatorUserRecordName
+                    .map(owner.approvedParticipantUserRecordNames.contains) == true
+        }
+        let (reactivatedMemberIDs, staleReinviteRecordNames) = isShareOwner
+            ? enrollOwnerParticipants(
+                activeEnvelopes.filter(\.isStructurallyValid).map(\.envelope),
+                bindings: &bindings,
+                owner: owner,
+                retiredBindingMemberIDs: retiredBindingMemberIDs
+            )
+            : (Set<String>(), Set<String>())
+
+        let effectiveRemovedMemberIDs = owner.removedMemberIDs.subtracting(reactivatedMemberIDs)
+        let authorizedAdmins = authorizedAdminMemberIDs(
+            owner: owner,
+            bindings: bindings,
+            departedAdminMemberIDs: departedAdminMemberIDs,
+            effectiveRemovedMemberIDs: effectiveRemovedMemberIDs
+        )
+        let (accepted, rejected, missingMemberIDs) = partitionEnvelopes(
+            activeEnvelopes,
+            bindings: bindings,
+            ownerUserRecordName: owner.userRecordName,
+            authorizedAdmins: authorizedAdmins,
+            effectiveRemovedMemberIDs: effectiveRemovedMemberIDs,
+            staleReinviteRecordNames: staleReinviteRecordNames
+        )
+
+        return MemberSnapshotAuthorizationResult(
+            snapshots: accepted,
+            bindings: bindings,
+            reactivatedMemberIDs: reactivatedMemberIDs,
+            retiredAdminMemberIDs: isShareOwner ? departedAdminMemberIDs : [],
+            missingMemberIDs: missingMemberIDs,
+            rejectedRecordNames: rejected,
+            bindingsChanged: bindings != existingBindings,
+            isTrustEstablished: true
+        )
+    }
+
+    private static func initialBindings(
+        for verifiedOwnerEnvelopes: [ProvenancedMemberSnapshot],
+        ownerUserRecordName: String,
+        ownerMeta: MemberShareSnapshot.ClubMeta,
+        existingBindings: [String: String],
+        isShareOwner: Bool
+    ) -> [String: String] {
         let publishedBindings = bindingDictionary(ownerMeta.memberIdentityBindings ?? [])
         var bindings = isShareOwner ? existingBindings : publishedBindings
         if isShareOwner {
@@ -147,7 +235,6 @@ enum MemberSnapshotAuthorization {
 
         // The provenance-verified owner snapshot bootstraps legacy shares that
         // predate the binding field. This never trusts a payload-only identity.
-        let ownerMemberID = ownerEnvelope.snapshot.authorMemberID
         // CloudKit may represent the current database owner with its default
         // alias on the owner's device and with the stable user record name on
         // participants' devices. Normalize the owner binding to the trusted
@@ -157,16 +244,17 @@ enum MemberSnapshotAuthorization {
         // local member ID and owner-authored snapshot. Bind every structurally
         // valid record created by the CKShare owner, not only whichever owner
         // metadata envelope won the version comparison.
-        for envelope in structurallyValid
-        where envelope.provenance.creatorUserRecordName == ownerUserRecordName {
+        for envelope in verifiedOwnerEnvelopes {
             bindings[envelope.snapshot.authorMemberID] = ownerUserRecordName
         }
 
-        let creatorMemberID = ownerMeta.creatorMemberID?.trimmedOrNil ?? ownerMemberID
-        let ownerAdminMemberIDs = Set((ownerMeta.adminMemberIDs ?? []).filter { !$0.isEmpty })
-        let removedMemberIDs = Set(ownerMeta.removedMemberIDs ?? [])
-        let isLegacyBindingMigration = ownerMeta.memberIdentityBindings == nil
+        return bindings
+    }
 
+    private static func retireDepartedBindings(
+        _ bindings: inout [String: String],
+        owner: OwnerTrust
+    ) -> (retiredBindingMemberIDs: Set<String>, departedAdminMemberIDs: Set<String>) {
         // A participant who voluntarily left (or was removed directly in the
         // system sharing UI) no longer has authority in this share. Retire that
         // identity's active bindings and record any admin designations tied to
@@ -182,118 +270,123 @@ enum MemberSnapshotAuthorization {
         var retainedBindings: [String: String] = [:]
         retainedBindings.reserveCapacity(bindings.count)
         for (memberID, userRecordName) in bindings {
-            let isRetained = removedMemberIDs.contains(memberID)
-                || memberID == ownerMemberID
-                || userRecordName == ownerUserRecordName
-                || approvedParticipantUserRecordNames.contains(userRecordName)
+            let isRetained = owner.removedMemberIDs.contains(memberID)
+                || memberID == owner.envelope.snapshot.authorMemberID
+                || userRecordName == owner.userRecordName
+                || owner.approvedParticipantUserRecordNames.contains(userRecordName)
             if isRetained {
                 retainedBindings[memberID] = userRecordName
             } else {
                 retiredBindingMemberIDs.insert(memberID)
-                if ownerAdminMemberIDs.contains(memberID), memberID != creatorMemberID {
+                if owner.adminMemberIDs.contains(memberID), memberID != owner.creatorMemberID {
                     departedAdminMemberIDs.insert(memberID)
                 }
             }
         }
         bindings = retainedBindings
 
-        // Records left behind by users who are no longer share participants are
-        // inert legacy data. Ignoring them lets public-share migration and the
-        // normal Leave Club flow converge without weakening checks on records
-        // written by identities that still have access.
-        let activeEnvelopes = snapshots.filter { envelope in
-            envelope.provenance.creatorUserRecordName == ownerUserRecordName
-                || envelope.provenance.creatorUserRecordName
-                    .map(approvedParticipantUserRecordNames.contains) == true
-        }
-        let activeStructurallyValid = activeEnvelopes.filter(isStructurallyValid)
+        return (retiredBindingMemberIDs, departedAdminMemberIDs)
+    }
+
+    private static func enrollOwnerParticipants(
+        _ activeStructurallyValid: [ProvenancedMemberSnapshot],
+        bindings: inout [String: String],
+        owner: OwnerTrust,
+        retiredBindingMemberIDs: Set<String>
+    ) -> (reactivatedMemberIDs: Set<String>, staleReinviteRecordNames: Set<String>) {
         var reactivatedMemberIDs = Set<String>()
         var staleReinviteRecordNames = Set<String>()
         var freshGenerationMemberIDsByUser: [String: Set<String>] = [:]
 
-        if isShareOwner {
-            // The owner adding a specified CloudKit participant is the approval
-            // handshake for that Apple ID. Only a pristine record from an
-            // accepted participant may introduce a fresh local member ID. A
-            // retained tombstone can be reactivated only by its original bound
-            // CloudKit user. For build-63-and-earlier removals that discarded
-            // that binding, an exact-ID recovery additionally requires a
-            // server-dated record newer than the owner's removal metadata.
-            for envelope in activeStructurallyValid
-            where envelope.provenance.creatorUserRecordName != ownerUserRecordName {
-                let memberID = envelope.snapshot.authorMemberID
-                guard let creator = envelope.provenance.creatorUserRecordName,
-                      approvedParticipantUserRecordNames.contains(creator),
-                      envelope.snapshot.clubMeta == nil else { continue }
+        // The owner adding a specified CloudKit participant is the approval
+        // handshake for that Apple ID. Only a pristine record from an
+        // accepted participant may introduce a fresh local member ID. A
+        // retained tombstone can be reactivated only by its original bound
+        // CloudKit user. For build-63-and-earlier removals that discarded
+        // that binding, an exact-ID recovery additionally requires a
+        // server-dated record newer than the owner's removal metadata.
+        for envelope in activeStructurallyValid
+        where envelope.provenance.creatorUserRecordName != owner.userRecordName {
+            let memberID = envelope.snapshot.authorMemberID
+            guard let creator = envelope.provenance.creatorUserRecordName,
+                  owner.approvedParticipantUserRecordNames.contains(creator),
+                  envelope.snapshot.clubMeta == nil else { continue }
 
-                // Non-owner participants may never claim the club creator's
-                // member ID or a member ID whose binding was just retired for a
-                // departed participant.
-                guard memberID != creatorMemberID,
-                      !retiredBindingMemberIDs.contains(memberID) else { continue }
+            // Non-owner participants may never claim the club creator's
+            // member ID or a member ID whose binding was just retired for a
+            // departed participant.
+            guard memberID != owner.creatorMemberID,
+                  !retiredBindingMemberIDs.contains(memberID) else { continue }
 
-                let matchingTombstones = removedMemberIDs.filter { bindings[$0] == creator }
-                let isLegacyRemovedID = removedMemberIDs.contains(memberID) && bindings[memberID] == nil
-                if (!matchingTombstones.isEmpty || isLegacyRemovedID),
-                   !isFreshReinvite(envelope, newerThan: ownerEnvelope) {
-                    // Re-accepting a CKShare can expose a record that survived
-                    // the previous removal. It is authenticated but belongs to
-                    // the retired membership generation, so ignore it until
-                    // that participant actually republishes after rejoining.
-                    staleReinviteRecordNames.insert(envelope.provenance.recordName)
-                    continue
-                }
-
-                if let boundCreator = bindings[memberID] {
-                    guard boundCreator == creator else { continue }
-                } else if !isLegacyBindingMigration, ownerAdminMemberIDs.contains(memberID) {
-                    // On schema v5+ shares (where ownerMeta already publishes
-                    // identity bindings), an unbound admin ID cannot be claimed
-                    // by a non-owner participant. Only legacy v1-v4 migration
-                    // may enroll an unbound admin ID for an approved participant.
-                    continue
-                } else {
-                    bindings[memberID] = creator
-                }
-
-                // A returning person may publish under the same device ID or a
-                // new one. Clear every tombstone authenticated to that CloudKit
-                // identity, but never restore their old admin designation.
-                reactivatedMemberIDs.formUnion(matchingTombstones)
-                if isLegacyRemovedID {
-                    reactivatedMemberIDs.insert(memberID)
-                }
-                if !matchingTombstones.isEmpty || isLegacyRemovedID {
-                    freshGenerationMemberIDsByUser[creator, default: []].insert(memberID)
-                }
+            let matchingTombstones = owner.removedMemberIDs.filter { bindings[$0] == creator }
+            let isLegacyRemovedID = owner.removedMemberIDs.contains(memberID) && bindings[memberID] == nil
+            if (!matchingTombstones.isEmpty || isLegacyRemovedID),
+               !isFreshReinvite(envelope, newerThan: owner.envelope) {
+                // Re-accepting a CKShare can expose a record that survived
+                // the previous removal. It is authenticated but belongs to
+                // the retired membership generation, so ignore it until
+                // that participant actually republishes after rejoining.
+                staleReinviteRecordNames.insert(envelope.provenance.recordName)
+                continue
             }
 
-            // Start a fresh membership generation for each reactivated person:
-            // retain only device IDs whose records are present and valid now.
-            // Otherwise clearing an old tombstone would immediately turn an
-            // absent pre-removal device into a missing-bound-record failure.
-            let reactivatedUsers = Set(reactivatedMemberIDs.compactMap { bindings[$0] })
-            if !reactivatedUsers.isEmpty {
-                bindings = bindings.filter { memberID, userRecordName in
-                    !reactivatedUsers.contains(userRecordName)
-                        || freshGenerationMemberIDsByUser[userRecordName]?.contains(memberID) == true
-                }
+            if let boundCreator = bindings[memberID] {
+                guard boundCreator == creator else { continue }
+            } else if !owner.isLegacyBindingMigration, owner.adminMemberIDs.contains(memberID) {
+                // On schema v5+ shares (where ownerMeta already publishes
+                // identity bindings), an unbound admin ID cannot be claimed
+                // by a non-owner participant. Only legacy v1-v4 migration
+                // may enroll an unbound admin ID for an approved participant.
+                continue
+            } else {
+                bindings[memberID] = creator
+            }
+
+            // A returning person may publish under the same device ID or a
+            // new one. Clear every tombstone authenticated to that CloudKit
+            // identity, but never restore their old admin designation.
+            reactivatedMemberIDs.formUnion(matchingTombstones)
+            if isLegacyRemovedID {
+                reactivatedMemberIDs.insert(memberID)
+            }
+            if !matchingTombstones.isEmpty || isLegacyRemovedID {
+                freshGenerationMemberIDsByUser[creator, default: []].insert(memberID)
             }
         }
 
-        let effectiveRemovedMemberIDs = removedMemberIDs.subtracting(reactivatedMemberIDs)
+        // Start a fresh membership generation for each reactivated person:
+        // retain only device IDs whose records are present and valid now.
+        // Otherwise clearing an old tombstone would immediately turn an
+        // absent pre-removal device into a missing-bound-record failure.
+        let reactivatedUsers = Set(reactivatedMemberIDs.compactMap { bindings[$0] })
+        if !reactivatedUsers.isEmpty {
+            bindings = bindings.filter { memberID, userRecordName in
+                !reactivatedUsers.contains(userRecordName)
+                    || freshGenerationMemberIDsByUser[userRecordName]?.contains(memberID) == true
+            }
+        }
+
+        return (reactivatedMemberIDs, staleReinviteRecordNames)
+    }
+
+    private static func authorizedAdminMemberIDs(
+        owner: OwnerTrust,
+        bindings: [String: String],
+        departedAdminMemberIDs: Set<String>,
+        effectiveRemovedMemberIDs: Set<String>
+    ) -> Set<String> {
         let effectiveRemovedUsers = Set(effectiveRemovedMemberIDs.compactMap { bindings[$0] })
-            .subtracting([ownerUserRecordName])
-        let directAuthorizedAdmins = ownerAdminMemberIDs
+            .subtracting([owner.userRecordName])
+        let directAuthorizedAdmins = owner.adminMemberIDs
             .subtracting(departedAdminMemberIDs)
             .filter { memberID in
                 !effectiveRemovedMemberIDs.contains(memberID)
                     && !(bindings[memberID].map(effectiveRemovedUsers.contains) ?? false)
             }
-            .union([creatorMemberID])
+            .union([owner.creatorMemberID])
         var authorizedAdminUsers = Set(directAuthorizedAdmins.compactMap { bindings[$0] })
-        authorizedAdminUsers.insert(ownerUserRecordName)
-        let authorizedAdmins = directAuthorizedAdmins.union(
+        authorizedAdminUsers.insert(owner.userRecordName)
+        return directAuthorizedAdmins.union(
             bindings.compactMap { memberID, userRecordName in
                 guard authorizedAdminUsers.contains(userRecordName),
                       !effectiveRemovedMemberIDs.contains(memberID),
@@ -301,11 +394,21 @@ enum MemberSnapshotAuthorization {
                 return memberID
             }
         )
-        let eligibleEnvelopes = activeEnvelopes.filter { envelope in
-            !effectiveRemovedMemberIDs.contains(envelope.snapshot.authorMemberID)
-                && !staleReinviteRecordNames.contains(envelope.provenance.recordName)
+    }
+
+    private static func partitionEnvelopes(
+        _ activeEnvelopes: [CheckedEnvelope],
+        bindings: [String: String],
+        ownerUserRecordName: String,
+        authorizedAdmins: Set<String>,
+        effectiveRemovedMemberIDs: Set<String>,
+        staleReinviteRecordNames: Set<String>
+    ) -> (accepted: [MemberShareSnapshot], rejected: [String], missingMemberIDs: Set<String>) {
+        let eligibleEnvelopes = activeEnvelopes.filter { checked in
+            !effectiveRemovedMemberIDs.contains(checked.envelope.snapshot.authorMemberID)
+                && !staleReinviteRecordNames.contains(checked.envelope.provenance.recordName)
         }
-        let eligibleStructurallyValid = eligibleEnvelopes.filter(isStructurallyValid)
+        let eligibleStructurallyValid = eligibleEnvelopes.filter(\.isStructurallyValid).map(\.envelope)
         let presentMemberIDs = Set(eligibleStructurallyValid.map { $0.snapshot.authorMemberID })
         let missingMemberIDs = Set(bindings.keys.filter {
             !effectiveRemovedMemberIDs.contains($0) && !presentMemberIDs.contains($0)
@@ -314,17 +417,17 @@ enum MemberSnapshotAuthorization {
 
         var accepted: [MemberShareSnapshot] = []
         var rejected: [String] = []
-        for envelope in eligibleEnvelopes {
+        for checked in eligibleEnvelopes {
+            let envelope = checked.envelope
             let snapshot = envelope.snapshot
             let creator = envelope.provenance.creatorUserRecordName
             let isBound = creator != nil && bindings[snapshot.authorMemberID] == creator
             let ownsMeta = snapshot.clubMeta == nil || creator == ownerUserRecordName
-            if isStructurallyValid(envelope), isBound, ownsMeta,
-               let authorizedSnapshot = authorizedSnapshot(
-                   snapshot,
-                   authorizedAdmins: authorizedAdmins
-               ) {
-                accepted.append(authorizedSnapshot)
+            if checked.isStructurallyValid, isBound, ownsMeta {
+                accepted.append(strippingUnauthorizedNameProposal(
+                    from: snapshot,
+                    authorizedAdmins: authorizedAdmins
+                ))
             } else {
                 rejected.append(envelope.provenance.recordName)
             }
@@ -332,16 +435,7 @@ enum MemberSnapshotAuthorization {
         rejected.append(contentsOf: collidingRecordNames)
         rejected = Array(Set(rejected)).sorted()
 
-        return MemberSnapshotAuthorizationResult(
-            snapshots: accepted,
-            bindings: bindings,
-            reactivatedMemberIDs: reactivatedMemberIDs,
-            retiredAdminMemberIDs: isShareOwner ? departedAdminMemberIDs : [],
-            missingMemberIDs: missingMemberIDs,
-            rejectedRecordNames: rejected,
-            bindingsChanged: bindings != existingBindings,
-            isTrustEstablished: true
-        )
+        return (accepted, rejected, missingMemberIDs)
     }
 
     private static func normalizeCurrentUserAliases(
@@ -382,11 +476,6 @@ enum MemberSnapshotAuthorization {
         return currentUserRecordName
     }
 
-    private static func metadataVersion(_ snapshot: MemberShareSnapshot) -> Date {
-        guard let meta = snapshot.clubMeta else { return .distantPast }
-        return meta.metadataUpdatedAt ?? snapshot.capturedAt
-    }
-
     /// Re-accepting a participant proves current share access, but an old record
     /// may have survived the prior removal. Require a server-side rewrite after
     /// the owner snapshot carrying the tombstone before treating that record as
@@ -400,7 +489,7 @@ enum MemberSnapshotAuthorization {
     ) -> Bool {
         let candidateDate = envelope.provenance.modificationDate ?? envelope.snapshot.capturedAt
         let ownerDate = ownerEnvelope.provenance.modificationDate
-            ?? metadataVersion(ownerEnvelope.snapshot)
+            ?? ownerEnvelope.snapshot.clubMetaVersion
         return candidateDate > ownerDate
     }
 
@@ -464,11 +553,10 @@ enum MemberSnapshotAuthorization {
     /// the rest of the self-authored payload, so strip it while retaining the
     /// verified contributions. The merge engine independently checks proposer
     /// authority before applying any rename.
-    private static func authorizedSnapshot(
-        _ snapshot: MemberShareSnapshot,
+    private static func strippingUnauthorizedNameProposal(
+        from snapshot: MemberShareSnapshot,
         authorizedAdmins: Set<String>
-    ) -> MemberShareSnapshot? {
-        guard hasSelfAttributedPayload(snapshot) else { return nil }
+    ) -> MemberShareSnapshot {
         guard snapshot.nameProposal != nil,
               !authorizedAdmins.contains(snapshot.authorMemberID) else {
             return snapshot

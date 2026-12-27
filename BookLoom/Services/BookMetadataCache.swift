@@ -16,11 +16,20 @@ actor BookMetadataCache {
         let candidates: [BookMetadataCandidate]
     }
 
+    private typealias GoodreadsResult = Result<BookMetadataCandidate, Error>
+
+    private struct GoodreadsRequest {
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<GoodreadsResult, Never>]
+    }
+
     private let fileManager: FileManager
     private let rootURL: URL
     private let timeToLive: TimeInterval
     private let expirationSweepInterval: TimeInterval = 60 * 60 * 24
     private var lastExpiredFileSweepAt: Date?
+    private var goodreadsRequests: [String: GoodreadsRequest] = [:]
+    private var goodreadsGeneration = 0
 
     init(
         rootURL: URL? = nil,
@@ -36,41 +45,118 @@ actor BookMetadataCache {
     }
 
     func cachedResults(title: String, author: String, now: Date = .now) -> [BookMetadataCandidate]? {
+        cachedCandidates(at: searchURL(title: title, author: author), now: now)
+    }
+
+    func store(_ candidates: [BookMetadataCandidate], title: String, author: String, now: Date = .now) {
+        storeCandidates(candidates, at: searchURL(title: title, author: author), now: now)
+    }
+
+    func cachedISBN(_ isbn: String, now: Date = .now) -> BookMetadataCandidate? {
+        cachedCandidates(at: isbnURL(isbn), now: now)?.first
+    }
+
+    func store(_ candidate: BookMetadataCandidate, isbn: String, now: Date = .now) {
+        storeCandidates([candidate], at: isbnURL(isbn), now: now)
+    }
+
+    func cachedGoodreads(bookID: String, now: Date = .now) -> BookMetadataCandidate? {
+        cachedCandidates(at: goodreadsURL(bookID), now: now)?.first
+    }
+
+    func store(_ candidate: BookMetadataCandidate, goodreadsBookID: String, now: Date = .now) {
+        storeCandidates([candidate], at: goodreadsURL(goodreadsBookID), now: now)
+    }
+
+    func loadGoodreads(
+        bookID: String,
+        fetch: @escaping @Sendable () async throws -> BookMetadataCandidate
+    ) async throws -> BookMetadataCandidate {
+        try Task.checkCancellation()
+        if goodreadsRequests[bookID] == nil, let candidate = cachedGoodreads(bookID: bookID) {
+            return candidate
+        }
+
+        let waiterID = UUID()
+        let result: GoodreadsResult = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: .failure(CancellationError()))
+                } else if goodreadsRequests[bookID] != nil {
+                    goodreadsRequests[bookID]?.waiters[waiterID] = continuation
+                } else {
+                    // The cache owns the scrape. Individual callers can cancel
+                    // their waits without interrupting the other callers.
+                    let generation = goodreadsGeneration
+                    let task = Task {
+                        let result: GoodreadsResult
+                        do {
+                            result = .success(try await fetch())
+                        } catch {
+                            result = .failure(error)
+                        }
+                        finishGoodreads(bookID: bookID, generation: generation, result: result)
+                    }
+                    goodreadsRequests[bookID] = GoodreadsRequest(task: task, waiters: [waiterID: continuation])
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelGoodreadsWaiter(bookID: bookID, waiterID: waiterID) }
+        }
+        try Task.checkCancellation()
+        return try result.get()
+    }
+
+    private func cancelGoodreadsWaiter(bookID: String, waiterID: UUID) {
+        goodreadsRequests[bookID]?.waiters.removeValue(forKey: waiterID)?
+            .resume(returning: .failure(CancellationError()))
+    }
+
+    private func finishGoodreads(bookID: String, generation: Int, result: GoodreadsResult) {
+        guard goodreadsGeneration == generation,
+              let request = goodreadsRequests.removeValue(forKey: bookID) else {
+            return
+        }
+        if case .success(let candidate) = result {
+            store(candidate, goodreadsBookID: bookID)
+        }
+        for waiter in request.waiters.values {
+            waiter.resume(returning: result)
+        }
+    }
+
+    // Exposes when callers have attached so the URL protocol tests can release
+    // a response while the two imports are guaranteed to overlap.
+    func goodreadsWaiterCount(bookID: String) -> Int {
+        goodreadsRequests[bookID]?.waiters.count ?? 0
+    }
+
+    func purgeAll() throws {
+        goodreadsGeneration += 1
+        for request in goodreadsRequests.values {
+            request.task.cancel()
+            for waiter in request.waiters.values {
+                waiter.resume(returning: .failure(CancellationError()))
+            }
+        }
+        goodreadsRequests.removeAll()
+        try removeIfPresent(rootURL)
+    }
+
+    private func cachedCandidates(at url: URL, now: Date) -> [BookMetadataCandidate]? {
         sweepExpiredFilesIfNeeded(now: now)
-        let url = searchURL(title: title, author: author)
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { return nil }
         guard !removeExpiredFile(at: url, payload: payload, now: now) else { return nil }
         return payload.candidates
     }
 
-    func store(_ candidates: [BookMetadataCandidate], title: String, author: String, now: Date = .now) {
+    private func storeCandidates(_ candidates: [BookMetadataCandidate], at url: URL, now: Date) {
         sweepExpiredFilesIfNeeded(now: now)
         let payload = SearchPayload(storedAt: now, candidates: candidates)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try? data.write(to: searchURL(title: title, author: author), options: [.atomic])
-    }
-
-    func cachedISBN(_ isbn: String, now: Date = .now) -> BookMetadataCandidate? {
-        sweepExpiredFilesIfNeeded(now: now)
-        let url = isbnURL(isbn)
-        guard let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { return nil }
-        guard !removeExpiredFile(at: url, payload: payload, now: now) else { return nil }
-        return payload.candidates.first
-    }
-
-    func store(_ candidate: BookMetadataCandidate, isbn: String, now: Date = .now) {
-        sweepExpiredFilesIfNeeded(now: now)
-        let payload = SearchPayload(storedAt: now, candidates: [candidate])
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
-        try? data.write(to: isbnURL(isbn), options: [.atomic])
-    }
-
-    func purgeAll() throws {
-        try removeIfPresent(rootURL)
+        try? data.write(to: url, options: [.atomic])
     }
 
     private func isExpired(_ payload: SearchPayload, now: Date) -> Bool {
@@ -116,12 +202,19 @@ actor BookMetadataCache {
     }
 
     private func searchURL(title: String, author: String) -> URL {
-        let key = ["search", normalized(title), normalized(author)].joined(separator: "|")
-        return rootURL.appendingPathComponent("\(sha256Hex(key)).json", isDirectory: false)
+        cacheURL(for: ["search", normalized(title), normalized(author)])
     }
 
     private func isbnURL(_ isbn: String) -> URL {
-        let key = ["isbn", normalized(isbn)].joined(separator: "|")
+        cacheURL(for: ["isbn", normalized(isbn)])
+    }
+
+    private func goodreadsURL(_ bookID: String) -> URL {
+        cacheURL(for: ["goodreads", bookID])
+    }
+
+    private func cacheURL(for components: [String]) -> URL {
+        let key = components.joined(separator: "|")
         return rootURL.appendingPathComponent("\(sha256Hex(key)).json", isDirectory: false)
     }
 
