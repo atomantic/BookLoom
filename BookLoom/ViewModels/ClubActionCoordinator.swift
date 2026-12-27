@@ -96,9 +96,6 @@ final class ClubActionCoordinator {
             let rating = Rating(memberID: localMemberID, memberName: localMemberName, stars: stars)
             rating.submission = submission
             context.insert(rating)
-            var ratings = submission.ratings ?? []
-            ratings.append(rating)
-            submission.ratings = ratings
         }
         return true
     }
