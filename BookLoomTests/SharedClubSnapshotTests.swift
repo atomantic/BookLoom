@@ -4811,7 +4811,9 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(club.lastSharedSnapshotAt, now)
 
-        let activityAt = now.addingTimeInterval(25)
+        // The first trustworthy snapshot can carry activity queued before
+        // the future-only refresh.
+        let activityAt = now.addingTimeInterval(-25)
         let activity = MemberShareSnapshot(
             capturedAt: activityAt,
             authorMemberID: "member-alex",

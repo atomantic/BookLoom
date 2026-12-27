@@ -353,13 +353,12 @@ extension MemberShareSnapshotStore {
             }
         }
 
-        let previousNotificationCursor = club.lastSharedSnapshotAt
+        let previousCaptureAt = club.lastSharedSnapshotAt
         var newRatings: [MemberShareSnapshot.RatingPayload] = []
         var newNotes: [MemberShareSnapshot.NotePayload] = []
-        if previousNotificationCursor != nil {
-            // A future cursor from an older client cannot tell us which
-            // activities we have seen. Use the existing rows so we can recover
-            // unseen activity and avoid repeats while the cursor catches up.
+        if previousCaptureAt != nil {
+            // A snapshot's capture date cannot tell us which activities we
+            // have seen. Compare the rows so delayed activity can notify once.
             var previousRatingDatesByKey: [String: Date] = [:]
             var previousNoteKeys = Set<String>()
             for submission in localSubmissions {
@@ -874,7 +873,7 @@ extension MemberShareSnapshotStore {
         // 12. Notification events (only after we have a baseline snapshot —
         //     never on first import or we'd flood the user).
         var notificationEvents: [BookLoomNotificationEvent]
-        if let baseline = previousNotificationCursor {
+        if previousCaptureAt != nil {
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
                 previousSubmissionIDs: previousSubmissionIDs,
@@ -891,7 +890,7 @@ extension MemberShareSnapshotStore {
                 canonicalMeetings: Array(canonicalMeetings.values),
                 localMemberID: localMemberID,
                 localMemberIDs: club.relatedMemberIDs(to: localMemberID),
-                sinceCapturedAt: baseline <= now ? baseline : nil
+                sinceCapturedAt: nil
             )
         } else {
             notificationEvents = []
@@ -909,9 +908,11 @@ extension MemberShareSnapshotStore {
             }
         }
 
-        // The notification cursor follows the latest trustworthy capture even
-        // when a different snapshot's clock is ahead.
-        club.lastSharedSnapshotAt = activeSnapshots.lazy.map(\.capturedAt).filter { $0 <= now }.max() ?? now
+        // Preserve the last trustworthy capture when all current snapshots
+        // come from clocks that are ahead.
+        let latestCaptureAt = activeSnapshots.lazy.map(\.capturedAt).filter { $0 <= now }.max()
+        let previousValidCaptureAt = previousCaptureAt.flatMap { $0 <= now ? $0 : nil }
+        club.lastSharedSnapshotAt = latestCaptureAt ?? previousValidCaptureAt ?? now
 
         let activePersonKeys = Set(activeSnapshots.map { memberKey($0.authorMemberID) })
             .union(preservedPersonKeys)
