@@ -76,6 +76,24 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertTrue(candidatesByID["shared"] === first)
     }
 
+    @MainActor
+    func test_selectionPollPromotionRequiresAvailableLeader() {
+        let winner = BookSubmission(title: "Winner")
+        let other = BookSubmission(title: "Other")
+        let club = BookClub(name: "Tuesday")
+        let poll = SelectionPoll(title: "Vote", candidates: [winner, other])
+        club.addSelectionPoll(poll)
+        let vote = BookVote(rankedSubmissionIDs: [winner.selectionID])
+        let tally = SelectionPollScorer.tally(votes: [vote], candidateIDs: poll.candidateIDs)
+
+        XCTAssertFalse(SelectionPollDetailView.canPromote(poll, tally: tally, candidatesByID: [:]))
+        XCTAssertTrue(SelectionPollDetailView.canPromote(
+            poll,
+            tally: tally,
+            candidatesByID: SelectionPollDetailView.indexCandidates([winner, other])
+        ))
+    }
+
     func test_duplicateCandidatesDoNotCrashScoringOrMultiplyVotes() {
         let vote = BookVote(rankedSubmissionIDs: ["b", "b", "c"])
         let tally = SelectionPollScorer.tally(votes: [vote], candidateIDs: ["d", "b", "a", "b", "c", "d"])
