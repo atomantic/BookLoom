@@ -737,12 +737,8 @@ enum SharedClubSync {
     static func clearLocalZoneSyncState(zoneName: String) {
         queuedPublishes.removeValue(forKey: zoneName)
         SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
-        StatusOverrideStore.clear(forZone: zoneName)
-        SubmissionDetailsOverrideStore.clear(forZone: zoneName)
-        SubmissionDeletionStore.clear(forZone: zoneName)
+        ZoneOverrideStores.clearAll(forZone: zoneName)
         PendingPublishStore.remove(zoneName)
-        PollOverrideStore.clear(forZone: zoneName)
-        MeetingOverrideStore.clear(forZone: zoneName)
     }
 
     static func pendingStoppedZones(defaults: UserDefaults = .standard) -> Set<String> {

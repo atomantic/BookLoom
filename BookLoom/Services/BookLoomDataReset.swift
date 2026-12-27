@@ -438,12 +438,9 @@ enum BookLoomDataReset {
         for key in ownedDefaultsKeys {
             defaults.removeObject(forKey: key)
         }
+        let prefixes = ZoneOverrideStores.allPrefixes
         for key in defaults.dictionaryRepresentation().keys
-            where key.hasPrefix(StatusOverrideStore.prefix)
-                || key.hasPrefix(SubmissionDetailsOverrideStore.prefix)
-                || key.hasPrefix(SubmissionDeletionStore.prefix)
-                || key.hasPrefix(PollOverrideStore.prefix)
-                || key.hasPrefix(MeetingOverrideStore.prefix) {
+            where prefixes.contains(where: key.hasPrefix) {
             defaults.removeObject(forKey: key)
         }
     }
