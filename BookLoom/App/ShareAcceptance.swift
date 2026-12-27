@@ -262,7 +262,8 @@ enum ShareAcceptance {
         _ info: AcceptedShareInfo,
         context: ModelContext,
         localMemberID: String,
-        localMemberName: String
+        localMemberName: String,
+        mayImport: () -> Bool
     ) async throws -> ShareAcceptanceOutcome {
         guard Features.cloudKitSharing else {
             throw SharingError.featureDisabled
@@ -271,7 +272,8 @@ enum ShareAcceptance {
             info,
             context: context,
             localMemberID: localMemberID,
-            localMemberName: localMemberName
+            localMemberName: localMemberName,
+            mayImport: mayImport
         )
     }
 
@@ -280,13 +282,15 @@ enum ShareAcceptance {
         _ info: AcceptedShareInfo,
         context: ModelContext,
         localMemberID: String,
-        localMemberName: String
+        localMemberName: String,
+        mayImport: () -> Bool = { true }
     ) async throws -> ShareAcceptanceOutcome {
 
         let zoneName = info.zoneName
         // A re-accept must not merge under an in-flight publish. Wait before
         // the lookup so a club deleted meanwhile is never held across it.
         await SharedClubSync.waitForPendingPublishes(zoneName: zoneName)
+        guard mayImport() else { throw CancellationError() }
         let descriptor = FetchDescriptor<BookClub>(
             predicate: #Predicate { $0.cloudZoneName == zoneName }
         )
