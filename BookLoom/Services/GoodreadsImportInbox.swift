@@ -35,6 +35,7 @@ final class GoodreadsImportInbox {
     private var skippedThisSession: Set<URL> = []
     private var prefetching: Set<URL> = []
     private var failedThisSession: Set<URL> = []
+    private var pendingPrefetchURLs: [URL] = []
     private var prefetchTask: Task<Void, Never>?
     private let defaults: UserDefaults?
     /// Lets removing an entry also remove a manual cover only it referenced.
@@ -148,26 +149,6 @@ final class GoodreadsImportInbox {
         refresh()
     }
 
-    /// Pull a club submission back to Imports. Removes the submission from
-    /// the club's SwiftData store and re-enqueues a `PendingImport` with the
-    /// submission's metadata pre-populated. The new entry's `enqueuedAt` is
-    /// set just outside the auto-present window so the move doesn't trigger
-    /// the import sheet — the user explicitly parked the book in Imports
-    /// rather than adding it. Returns `false` when the submission has no
-    /// reconstructable Goodreads URL (e.g. it was added by manual search via
-    /// Open Library) and an import entry can't be synthesized.
-    @discardableResult
-    func moveSubmissionToShelf(
-        _ submission: BookSubmission,
-        context: ModelContext,
-        now: Date = .now
-    ) -> Bool {
-        guard let staged = Self.stageSubmissionForShelf(submission) else { return false }
-        commitStagedShelfImport(staged, now: now)
-        context.delete(submission)
-        return true
-    }
-
     static func canMoveToShelf(_ submission: BookSubmission) -> Bool {
         goodreadsURL(for: submission) != nil
     }
@@ -227,16 +208,26 @@ final class GoodreadsImportInbox {
     /// the App-Group blob.
     func prefetchAll(metadataService: BookMetadataService = BookMetadataService()) {
         refresh()
-        let toFetch = pending.filter(shouldPrefetch)
-        guard !toFetch.isEmpty else { return }
-        for item in toFetch { prefetching.insert(item.url) }
-        let urls = toFetch.map(\.url)
-        prefetchTask = Task { [weak self] in
-            for url in urls {
-                guard !Task.isCancelled else { return }
-                await self?.runPrefetch(url, service: metadataService)
-            }
+        for item in pending where shouldPrefetch(item) {
+            pendingPrefetchURLs.append(item.url)
+            prefetching.insert(item.url)
         }
+        guard prefetchTask == nil, !pendingPrefetchURLs.isEmpty else { return }
+        prefetchTask = Task { [weak self] in
+            await self?.drainPrefetchQueue(service: metadataService)
+        }
+    }
+
+    private func drainPrefetchQueue(service: BookMetadataService) async {
+        while !Task.isCancelled, !pendingPrefetchURLs.isEmpty {
+            let url = pendingPrefetchURLs.removeFirst()
+            await runPrefetch(url, service: service)
+        }
+        if Task.isCancelled {
+            for url in pendingPrefetchURLs { prefetching.remove(url) }
+            pendingPrefetchURLs.removeAll()
+        }
+        prefetchTask = nil
     }
 
     private func shouldPrefetch(_ item: SharedImportInbox.PendingImport) -> Bool {
@@ -260,7 +251,9 @@ final class GoodreadsImportInbox {
                 spliceInPlace(resolved)
             }
         } catch {
-            failedThisSession.insert(url)
+            if !Task.isCancelled {
+                failedThisSession.insert(url)
+            }
             let nsError = error as NSError
             Self.logger.error("⚠️ Prefetch failed for \(url.absoluteString, privacy: .private) (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
         }
@@ -276,6 +269,7 @@ final class GoodreadsImportInbox {
     private func forget(_ url: URL) {
         skippedThisSession.remove(url)
         prefetching.remove(url)
+        pendingPrefetchURLs.removeAll { $0 == url }
         failedThisSession.remove(url)
     }
 }
