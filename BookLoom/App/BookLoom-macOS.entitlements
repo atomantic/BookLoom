@@ -5,6 +5,7 @@
   XcodeGen cannot generate per-SDK entitlements from project.yml, so this file
   is maintained by hand. It mirrors the CloudKit keys from BookLoom.entitlements
   and adds macOS-only App Sandbox keys required for Mac App Store / TestFlight.
+  User-selected read-only file access is required by ManualCoverPicker.
 
   When shared CloudKit capabilities change, update BOTH:
     - BookLoom/App/BookLoom.entitlements         (iOS, written by XcodeGen)
@@ -29,6 +30,8 @@
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-only</key>
 	<true/>
 </dict>
 </plist>
