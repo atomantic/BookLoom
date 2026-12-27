@@ -192,6 +192,53 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse(PendingPublishStore.contains(zoneName))
     }
 
+    func test_refreshIfNeeded_clearsPerZoneOverridesWhenZoneIsRemoved() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        let zoneName = club.cloudZoneName
+        let now = Date(timeIntervalSince1970: 1_000)
+        StatusOverrideStore.append(StatusOverrideEntry(
+            submissionSelectionID: "submission", statusRaw: "reading", pickedAt: now,
+            completedAt: nil, occurredAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        SubmissionDetailsOverrideStore.append(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: "submission", title: "Local title", author: "Local author",
+            isbn: "", bookDescription: "", publishedYear: nil, coverURL: "",
+            externalProvider: "", externalID: "", updatedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        SubmissionDeletionStore.append(SubmissionDeletionEntry(
+            submissionSelectionID: "deleted", deletedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        PollOverrideStore.append(PollOverrideEntry(
+            pollID: "poll", statusRaw: "open", winnerSubmissionID: "", updatedAt: now,
+            actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        MeetingOverrideStore.append(MeetingOverrideEntry(
+            meetingID: "meeting", title: "Local meeting", scheduledAt: now,
+            hostName: "Eve", location: "Home", meetingURL: "https://example.test",
+            reminderOffsetsRaw: "", agenda: "Agenda", completedAt: nil,
+            updatedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        for storeHasEntries in [
+            !StatusOverrideStore.entries(forZone: zoneName).isEmpty,
+            !SubmissionDetailsOverrideStore.entries(forZone: zoneName).isEmpty,
+            !SubmissionDeletionStore.entries(forZone: zoneName).isEmpty,
+            !PollOverrideStore.entries(forZone: zoneName).isEmpty,
+            !MeetingOverrideStore.entries(forZone: zoneName).isEmpty
+        ] {
+            XCTAssertTrue(storeHasEntries)
+        }
+
+        let isAvailable = await refresh(club, context: context, service: MissingZoneSnapshotService())
+
+        XCTAssertFalse(isAvailable)
+        XCTAssertTrue(StatusOverrideStore.entries(forZone: zoneName).isEmpty)
+        XCTAssertTrue(SubmissionDetailsOverrideStore.entries(forZone: zoneName).isEmpty)
+        XCTAssertTrue(SubmissionDeletionStore.entries(forZone: zoneName).isEmpty)
+        XCTAssertTrue(PollOverrideStore.entries(forZone: zoneName).isEmpty)
+        XCTAssertTrue(MeetingOverrideStore.entries(forZone: zoneName).isEmpty)
+    }
+
     func test_cleanupBeforeDelete_clearsPendingPublishMarker() async throws {
         let club = makeActiveSharedClub()
         PendingPublishStore.insert(club.cloudZoneName)
