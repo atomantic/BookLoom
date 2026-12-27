@@ -53,6 +53,27 @@ final class InviteLoadErrorTests: XCTestCase {
             InviteLoadError.from(SharingError.missingLocalMemberID),
             .other("Set your member name in Settings before sharing changes.")
         )
+        let cancelledRequest = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
+        XCTAssertEqual(InviteLoadError.from(cancelledRequest), .other(CloudKitErrorDescriber.describe(cancelledRequest)))
+    }
+
+    func testAuthErrorsTakePrecedenceInMixedPartialFailure() {
+        let firstID = CKRecord.ID(recordName: "Invite-Test-1")
+        let secondID = CKRecord.ID(recordName: "Invite-Test-2")
+        let authError = NSError(domain: CKErrorDomain, code: CKError.notAuthenticated.rawValue)
+        let networkError = NSError(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)
+        let errors = [
+            NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+                CKPartialErrorsByItemIDKey: [firstID: authError, secondID: networkError]
+            ]),
+            NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+                CKPartialErrorsByItemIDKey: [firstID: networkError, secondID: authError]
+            ])
+        ]
+
+        for error in errors {
+            XCTAssertEqual(InviteLoadError.from(error), .notSignedIntoICloud)
+        }
     }
 
     func test_usesMessageFallbacksForWrappedAuthErrors() {

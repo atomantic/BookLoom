@@ -315,22 +315,15 @@ enum InviteLoadError: Equatable {
         // CloudKit batch operations wrap the actionable cause in per-record
         // errors. Inspect those alongside the outer error before using text
         // heuristics or exposing an unknown diagnostic.
-        for candidate in expandedErrors(error) {
-            let ns = candidate as NSError
-            if ns.domain == NSURLErrorDomain {
-                return .networkUnavailable
-            }
-            guard ns.domain == CKErrorDomain else { continue }
-            switch ns.code {
-            case CKError.notAuthenticated.rawValue:
-                return .notSignedIntoICloud
-            case CKError.accountTemporarilyUnavailable.rawValue:
-                return .iCloudDriveOff
-            case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue:
-                return .networkUnavailable
-            default:
-                continue
-            }
+        let candidates = expandedErrors(error)
+        if candidates.contains(where: isNotAuthenticatedError) {
+            return .notSignedIntoICloud
+        }
+        if candidates.contains(where: isAccountTemporarilyUnavailableError) {
+            return .iCloudDriveOff
+        }
+        if candidates.contains(where: isNetworkFailure) {
+            return .networkUnavailable
         }
 
         if let sharingError = error as? SharingError, let description = sharingError.errorDescription {
@@ -352,6 +345,32 @@ enum InviteLoadError: Equatable {
         let nested = (nsError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error])?
             .values.flatMap { expandedErrors($0) } ?? []
         return [error] + nested
+    }
+
+    private static func isNotAuthenticatedError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.notAuthenticated.rawValue
+    }
+
+    private static func isAccountTemporarilyUnavailableError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.accountTemporarilyUnavailable.rawValue
+    }
+
+    private static func isNetworkFailure(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == CKErrorDomain {
+            return nsError.code == CKError.networkUnavailable.rawValue || nsError.code == CKError.networkFailure.rawValue
+        }
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        return [
+            NSURLErrorNotConnectedToInternet,
+            NSURLErrorNetworkConnectionLost,
+            NSURLErrorCannotFindHost,
+            NSURLErrorCannotConnectToHost,
+            NSURLErrorDNSLookupFailed,
+            NSURLErrorTimedOut
+        ].contains(nsError.code)
     }
 
     static let productionSchemaMarker = "cannot create new type cloudkit.share in production schema"

@@ -198,29 +198,18 @@ enum ShareAcceptance {
             return sharingError.errorDescription ?? genericFailureMessage
         }
 
-        for candidate in expandedErrors(error) {
-            let nsError = candidate as NSError
-            if nsError.domain == NSURLErrorDomain {
-                return networkFailureMessage
-            }
-            guard nsError.domain == CKErrorDomain else { continue }
-            switch nsError.code {
-            case CKError.notAuthenticated.rawValue:
-                return "Sign in to iCloud in Settings, then try joining the book club again."
-            case CKError.accountTemporarilyUnavailable.rawValue:
-                return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
-            case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue:
-                return networkFailureMessage
-            case CKError.permissionFailure.rawValue,
-                 CKError.unknownItem.rawValue,
-                 CKError.zoneNotFound.rawValue,
-                 CKError.userDeletedZone.rawValue:
-                return expiredInvitationMessage
-            default:
-                continue
-            }
+        switch classify(error) {
+        case .notAuthenticated:
+            return "Sign in to iCloud in Settings, then try joining the book club again."
+        case .accountTemporarilyUnavailable:
+            return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
+        case .networkUnavailable:
+            return networkFailureMessage
+        case .invitationExpired:
+            return expiredInvitationMessage
+        case .unknown:
+            return genericFailureMessage
         }
-        return genericFailureMessage
     }
 
     static func isRetryable(_ error: Error) -> Bool {
@@ -232,16 +221,63 @@ enum ShareAcceptance {
                 break
             }
         }
-        return !expandedErrors(error).contains { candidate in
-            let nsError = candidate as NSError
-            guard nsError.domain == CKErrorDomain else { return false }
-            return [
-                CKError.permissionFailure.rawValue,
-                CKError.unknownItem.rawValue,
-                CKError.zoneNotFound.rawValue,
-                CKError.userDeletedZone.rawValue
-            ].contains(nsError.code)
+        return classify(error) != .invitationExpired
+    }
+
+    private enum FailureKind: Equatable {
+        case notAuthenticated
+        case accountTemporarilyUnavailable
+        case networkUnavailable
+        case invitationExpired
+        case unknown
+    }
+
+    /// Explicit precedence keeps a mixed batch failure's message consistent
+    /// with its retryability, regardless of dictionary iteration order.
+    private static func classify(_ error: Error) -> FailureKind {
+        let candidates = expandedErrors(error)
+        if candidates.contains(where: isExpiredInvitationError) { return .invitationExpired }
+        if candidates.contains(where: isNotAuthenticatedError) { return .notAuthenticated }
+        if candidates.contains(where: isAccountTemporarilyUnavailableError) { return .accountTemporarilyUnavailable }
+        if candidates.contains(where: isNetworkFailure) { return .networkUnavailable }
+        return .unknown
+    }
+
+    private static func isExpiredInvitationError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        guard nsError.domain == CKErrorDomain else { return false }
+        return [
+            CKError.permissionFailure.rawValue,
+            CKError.unknownItem.rawValue,
+            CKError.zoneNotFound.rawValue,
+            CKError.userDeletedZone.rawValue
+        ].contains(nsError.code)
+    }
+
+    private static func isNotAuthenticatedError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.notAuthenticated.rawValue
+    }
+
+    private static func isAccountTemporarilyUnavailableError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.accountTemporarilyUnavailable.rawValue
+    }
+
+    private static func isNetworkFailure(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == CKErrorDomain {
+            return nsError.code == CKError.networkUnavailable.rawValue || nsError.code == CKError.networkFailure.rawValue
         }
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        return [
+            NSURLErrorNotConnectedToInternet,
+            NSURLErrorNetworkConnectionLost,
+            NSURLErrorCannotFindHost,
+            NSURLErrorCannotConnectToHost,
+            NSURLErrorDNSLookupFailed,
+            NSURLErrorTimedOut
+        ].contains(nsError.code)
     }
 
     private static let networkFailureMessage =
