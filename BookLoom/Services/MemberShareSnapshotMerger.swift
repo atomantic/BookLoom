@@ -952,7 +952,7 @@ extension MemberShareSnapshotStore {
         // merge. A missing remote parent establishes deletion only when every
         // bound participant's snapshot is accounted for and the parent is not
         // pending publication in the local snapshot.
-        if !activeRemoteSnapshots.isEmpty {
+        if !activeRemoteSnapshots.isEmpty || preservingMemberIDs.isEmpty {
             club.reconcileConvergedOverrides(
                 remoteSnapshots: activeRemoteSnapshots,
                 localSnapshot: localSnapshot,

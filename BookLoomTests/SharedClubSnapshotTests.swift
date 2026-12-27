@@ -2594,12 +2594,12 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(club.pollOverrideLog.count, 1)
         XCTAssertEqual(club.meetingOverrideLog.count, 1)
 
-        // A stale snapshot from the removed author and Lena's own remote echo
-        // must neither keep the overrides alive nor bring them back.
+        // Filtering the sole remote snapshot leaves no active snapshots.
+        // A later remote echo from Lena must not bring the overrides back.
         club.removedMemberIDs = ["member-alex"]
-        for _ in 0..<2 {
+        for snapshots in [[alex], [alex, lena]] {
             try MemberShareSnapshotStore.merge(
-                snapshots: [alex, lena], localSnapshot: lena, into: club, context: context,
+                snapshots: snapshots, localSnapshot: lena, into: club, context: context,
                 localMemberID: "member-lena", updateMeetingReminders: { _, _ in }
             )
             XCTAssertEqual(try context.fetchCount(FetchDescriptor<SelectionPoll>()), 0)
