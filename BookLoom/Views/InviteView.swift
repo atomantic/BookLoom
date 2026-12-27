@@ -306,9 +306,21 @@ enum InviteLoadError: Equatable {
     case other(String)
 
     static func from(_ error: Error) -> InviteLoadError {
-        // CKError surfaces are wrapped in NSError; bridge to inspect the code.
-        let ns = error as NSError
-        if ns.domain == CKErrorDomain {
+        let diagnostic = CloudKitErrorDescriber.describe(error)
+        let message = diagnostic.lowercased()
+        if message.contains(productionSchemaMarker) {
+            return .productionSchemaMissing
+        }
+
+        // CloudKit batch operations wrap the actionable cause in per-record
+        // errors. Inspect those alongside the outer error before using text
+        // heuristics or exposing an unknown diagnostic.
+        for candidate in expandedErrors(error) {
+            let ns = candidate as NSError
+            if ns.domain == NSURLErrorDomain {
+                return .networkUnavailable
+            }
+            guard ns.domain == CKErrorDomain else { continue }
             switch ns.code {
             case CKError.notAuthenticated.rawValue:
                 return .notSignedIntoICloud
@@ -317,16 +329,15 @@ enum InviteLoadError: Equatable {
             case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue:
                 return .networkUnavailable
             default:
-                break
+                continue
             }
+        }
+
+        if let sharingError = error as? SharingError, let description = sharingError.errorDescription {
+            return .other(description)
         }
         // Heuristic fallback: the wording "auth token" / "temporarily unavailable"
         // shows up in messages even when the code path doesn't expose CKErrorDomain.
-        let diagnostic = CloudKitErrorDescriber.describe(error)
-        let message = diagnostic.lowercased()
-        if message.contains(productionSchemaMarker) {
-            return .productionSchemaMissing
-        }
         if message.contains("auth token") || message.contains("temporarily unavailable") {
             return .iCloudDriveOff
         }
@@ -334,6 +345,13 @@ enum InviteLoadError: Equatable {
             return .notSignedIntoICloud
         }
         return .other(diagnostic)
+    }
+
+    private static func expandedErrors(_ error: Error) -> [Error] {
+        let nsError = error as NSError
+        let nested = (nsError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error])?
+            .values.flatMap { expandedErrors($0) } ?? []
+        return [error] + nested
     }
 
     static let productionSchemaMarker = "cannot create new type cloudkit.share in production schema"

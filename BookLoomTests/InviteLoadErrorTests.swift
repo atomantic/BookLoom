@@ -22,6 +22,39 @@ final class InviteLoadErrorTests: XCTestCase {
         )
     }
 
+    func test_mapsNestedPartialCloudKitAuthAndNetworkErrors() {
+        let recordID = CKRecord.ID(recordName: "Invite-Test")
+        let cases: [(CKError.Code, InviteLoadError)] = [
+            (.notAuthenticated, .notSignedIntoICloud),
+            (.accountTemporarilyUnavailable, .iCloudDriveOff),
+            (.networkUnavailable, .networkUnavailable),
+            (.networkFailure, .networkUnavailable)
+        ]
+
+        for (code, expected) in cases {
+            let nested = NSError(domain: CKErrorDomain, code: code.rawValue)
+            let error = NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+                CKPartialErrorsByItemIDKey: [recordID: nested]
+            ])
+            XCTAssertEqual(InviteLoadError.from(error), expected, "Unexpected mapping for \(code)")
+        }
+    }
+
+    func test_mapsUrlNetworkErrorsAndPreservesSharingErrorDescriptions() {
+        XCTAssertEqual(
+            InviteLoadError.from(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)),
+            .networkUnavailable
+        )
+        XCTAssertEqual(
+            InviteLoadError.from(SharingError.snapshotTooLarge),
+            .other("The shared club is too large to publish right now.")
+        )
+        XCTAssertEqual(
+            InviteLoadError.from(SharingError.missingLocalMemberID),
+            .other("Set your member name in Settings before sharing changes.")
+        )
+    }
+
     func test_usesMessageFallbacksForWrappedAuthErrors() {
         XCTAssertEqual(
             InviteLoadError.from(NSError(domain: "Wrapped", code: 1, userInfo: [

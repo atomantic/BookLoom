@@ -125,6 +125,36 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertFalse(ShareAcceptance.isRetryable(removedShare))
     }
 
+    func testPartialCloudKitFailuresUseNestedCauseForMessageAndRetryability() {
+        let recordID = CKRecord.ID(recordName: "Share-Test")
+        let wrappedPermissionFailure = NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+            CKPartialErrorsByItemIDKey: [
+                recordID: NSError(domain: CKErrorDomain, code: CKError.permissionFailure.rawValue)
+            ]
+        ])
+        XCTAssertTrue(ShareAcceptance.failureMessage(for: wrappedPermissionFailure).contains("new invitation"))
+        XCTAssertFalse(ShareAcceptance.isRetryable(wrappedPermissionFailure))
+
+        let wrappedNetworkFailure = NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+            CKPartialErrorsByItemIDKey: [
+                recordID: NSError(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)
+            ]
+        ])
+        XCTAssertTrue(ShareAcceptance.failureMessage(for: wrappedNetworkFailure).contains("internet connection"))
+        XCTAssertTrue(ShareAcceptance.isRetryable(wrappedNetworkFailure))
+
+        let urlFailure = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        XCTAssertTrue(ShareAcceptance.failureMessage(for: urlFailure).contains("internet connection"))
+    }
+
+    func testDeletedAndRevokedShareErrorsAreNotRetryable() {
+        for code in [CKError.unknownItem, .zoneNotFound, .userDeletedZone] {
+            let error = NSError(domain: CKErrorDomain, code: code.rawValue)
+            XCTAssertTrue(ShareAcceptance.failureMessage(for: error).contains("new invitation"))
+            XCTAssertFalse(ShareAcceptance.isRetryable(error), "\(code) should not be retried")
+        }
+    }
+
     func testEnqueuedBeforeConfigurationStartsWhenConfigured() async {
         let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
         XCTAssertTrue(queue.enqueue("early-share"))

@@ -198,20 +198,29 @@ enum ShareAcceptance {
             return sharingError.errorDescription ?? genericFailureMessage
         }
 
-        let nsError = error as NSError
-        guard nsError.domain == CKErrorDomain else { return genericFailureMessage }
-        switch nsError.code {
-        case CKError.notAuthenticated.rawValue:
-            return "Sign in to iCloud in Settings, then try joining the book club again."
-        case CKError.accountTemporarilyUnavailable.rawValue:
-            return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
-        case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue:
-            return "BookLoom couldn’t reach iCloud. Check your internet connection, then try again."
-        case CKError.permissionFailure.rawValue:
-            return "This invitation no longer grants access to the book club. Ask its owner for a new invitation."
-        default:
-            return genericFailureMessage
+        for candidate in expandedErrors(error) {
+            let nsError = candidate as NSError
+            if nsError.domain == NSURLErrorDomain {
+                return networkFailureMessage
+            }
+            guard nsError.domain == CKErrorDomain else { continue }
+            switch nsError.code {
+            case CKError.notAuthenticated.rawValue:
+                return "Sign in to iCloud in Settings, then try joining the book club again."
+            case CKError.accountTemporarilyUnavailable.rawValue:
+                return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
+            case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue:
+                return networkFailureMessage
+            case CKError.permissionFailure.rawValue,
+                 CKError.unknownItem.rawValue,
+                 CKError.zoneNotFound.rawValue,
+                 CKError.userDeletedZone.rawValue:
+                return expiredInvitationMessage
+            default:
+                continue
+            }
         }
+        return genericFailureMessage
     }
 
     static func isRetryable(_ error: Error) -> Bool {
@@ -223,8 +232,30 @@ enum ShareAcceptance {
                 break
             }
         }
+        return !expandedErrors(error).contains { candidate in
+            let nsError = candidate as NSError
+            guard nsError.domain == CKErrorDomain else { return false }
+            return [
+                CKError.permissionFailure.rawValue,
+                CKError.unknownItem.rawValue,
+                CKError.zoneNotFound.rawValue,
+                CKError.userDeletedZone.rawValue
+            ].contains(nsError.code)
+        }
+    }
+
+    private static let networkFailureMessage =
+        "BookLoom couldn’t reach iCloud. Check your internet connection, then try again."
+    private static let expiredInvitationMessage =
+        "This invitation no longer grants access to the book club. Ask its owner for a new invitation."
+
+    /// CloudKit batch failures wrap item errors in `CKPartialErrorsByItemIDKey`.
+    /// Keep the outer error first, then inspect nested item errors in turn.
+    private static func expandedErrors(_ error: Error) -> [Error] {
         let nsError = error as NSError
-        return !(nsError.domain == CKErrorDomain && nsError.code == CKError.permissionFailure.rawValue)
+        let nested = (nsError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error])?
+            .values.flatMap { expandedErrors($0) } ?? []
+        return [error] + nested
     }
 
     private static let genericFailureMessage =
