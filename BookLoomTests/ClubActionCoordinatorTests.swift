@@ -341,7 +341,7 @@ final class ClubActionCoordinatorTests: XCTestCase {
         await SharedClubSync.waitForPendingPublishes(zoneName: zone)
         let snapshot = try XCTUnwrap(service.snapshots.first)
         XCTAssertTrue(snapshot.submissions.isEmpty)
-        XCTAssertEqual(snapshot.submissionDeletions?.map(\.submissionSelectionID), [selectionID])
+        XCTAssertEqual(snapshot.deletedSubmissions?.map(\.submissionSelectionID), [selectionID])
     }
 
     func test_moveSubmissionToImportsDoesNotRecordTombstoneForNonGoodreadsSubmission() throws {

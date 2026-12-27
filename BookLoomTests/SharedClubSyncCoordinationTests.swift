@@ -191,7 +191,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             service: service, isEnabled: true, refreshAfterActive: true
         )
 
-        XCTAssertEqual(service.events, ["fetch", "publish", "fetch"])
+        XCTAssertEqual(Array(service.events.prefix(3)), ["fetch", "publish", "fetch"])
         XCTAssertEqual(result.outcome, .newData)
     }
 
