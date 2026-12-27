@@ -10,8 +10,8 @@ extension MemberShareSnapshotStore {
     /// `localSnapshot` is this device's current state. It is merged last but
     /// never counts as acknowledgement of a pending override or deletion.
     static func merge(
-        snapshots remoteSnapshots: [MemberShareSnapshot],
-        localSnapshot: MemberShareSnapshot? = nil,
+        snapshots incomingRemoteSnapshots: [MemberShareSnapshot],
+        localSnapshot incomingLocalSnapshot: MemberShareSnapshot? = nil,
         into club: BookClub,
         context: ModelContext,
         localMemberID: String,
@@ -24,6 +24,8 @@ extension MemberShareSnapshotStore {
         },
         updateMeetingReminders: @MainActor ([MeetingReminderChange], String) -> Void = MeetingReminderScheduler.updateAfterMerge
     ) throws {
+        let remoteSnapshots = incomingRemoteSnapshots.map { $0.droppingObjectsWithBlankIDs() }
+        let localSnapshot = incomingLocalSnapshot?.droppingObjectsWithBlankIDs()
         let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
 
         // 1. Apply club meta from the snapshot that carries it (the owner's).

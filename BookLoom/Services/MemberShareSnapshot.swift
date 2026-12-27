@@ -77,6 +77,49 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         self.rsvps = rsvps
     }
 
+    var hasValidStableObjectIDs: Bool {
+        submissions.allSatisfy { $0.selectionID.trimmedOrNil != nil }
+            && statusOverrides.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && (detailsOverrides ?? []).allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && (deletedSubmissions ?? []).allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && ratings.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && notes.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && prompts.allSatisfy(\.hasValidStableObjectIDs)
+            && polls.allSatisfy { $0.pollID.trimmedOrNil != nil }
+            && (pollOverrides ?? []).allSatisfy { $0.pollID.trimmedOrNil != nil }
+            && votes.allSatisfy { $0.pollID.trimmedOrNil != nil }
+            && meetings.allSatisfy(\.hasValidStableObjectIDs)
+            && (meetingOverrides ?? []).allSatisfy { $0.meetingID.trimmedOrNil != nil }
+            && rsvps.allSatisfy { $0.meetingID.trimmedOrNil != nil }
+    }
+
+    /// Keep valid contributions when merge is called without batch authorization.
+    /// Preserve the exact spelling of nonblank IDs for existing rows and references.
+    func droppingObjectsWithBlankIDs() -> Self {
+        guard !hasValidStableObjectIDs else { return self }
+        return Self(
+            schemaVersion: schemaVersion,
+            capturedAt: capturedAt,
+            authorMemberID: authorMemberID,
+            authorName: authorName,
+            clubMeta: clubMeta,
+            nameProposal: nameProposal,
+            submissions: submissions.filter { $0.selectionID.trimmedOrNil != nil },
+            statusOverrides: statusOverrides.filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            detailsOverrides: (detailsOverrides ?? []).filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            deletedSubmissions: (deletedSubmissions ?? []).filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            ratings: ratings.filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            notes: notes.filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            prompts: prompts.filter(\.hasValidStableObjectIDs),
+            polls: polls.filter { $0.pollID.trimmedOrNil != nil },
+            pollOverrides: (pollOverrides ?? []).filter { $0.pollID.trimmedOrNil != nil },
+            votes: votes.filter { $0.pollID.trimmedOrNil != nil },
+            meetings: meetings.filter(\.hasValidStableObjectIDs),
+            meetingOverrides: (meetingOverrides ?? []).filter { $0.meetingID.trimmedOrNil != nil },
+            rsvps: rsvps.filter { $0.meetingID.trimmedOrNil != nil }
+        )
+    }
+
     struct ClubMeta: Codable, Equatable, Sendable {
         let name: String
         let createdAt: Date
@@ -248,6 +291,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let sourceRaw: String
         let createdAt: Date
         let isArchived: Bool
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            promptID.trimmedOrNil != nil && submissionSelectionID.trimmedOrNil != nil
+        }
     }
 
     struct PollPayload: Codable, Equatable, Sendable {
@@ -323,6 +370,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let detailsUpdatedByMemberID: String?
         let completionUpdatedAt: Date?
         let completionUpdatedByMemberID: String?
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            meetingID.trimmedOrNil != nil && (submissionSelectionID?.trimmed.isEmpty != true)
+        }
 
         init(
             meetingID: String,
