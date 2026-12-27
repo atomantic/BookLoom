@@ -27,6 +27,66 @@ final class SyncedDraftTests: XCTestCase {
         XCTAssertEqual(note.value, "pie")
     }
 
+    func test_submissionDetailsLoadFromModelAndFollowSyncWhenUntouched() {
+        let submission = BookSubmission(title: "Dune", author: "Frank Herbert", isbn: "9780441172719")
+        var draft = SyncedDraft(SubmissionDetailsDraft())
+        draft.load(SubmissionDetailsDraft(submission: submission))
+
+        XCTAssertEqual(draft.value.title, "Dune")
+        XCTAssertEqual(draft.value.author, "Frank Herbert")
+        XCTAssertEqual(draft.value.isbn, "9780441172719")
+
+        submission.title = "Dune Messiah"
+        submission.isbn = "9780593098233"
+        draft.load(SubmissionDetailsDraft(submission: submission))
+
+        XCTAssertEqual(draft.value.title, "Dune Messiah")
+        XCTAssertEqual(draft.value.isbn, "9780593098233")
+    }
+
+    func test_submissionDetailsKeepLocalEditsAcrossExternalChanges() {
+        let submission = BookSubmission(title: "Dune", author: "Frank Herbert", isbn: "9780441172719")
+        var draft = SyncedDraft(SubmissionDetailsDraft(submission: submission))
+        draft.value.title = ""
+        draft.value.author = "Local author"
+        draft.value.isbn = "Local ISBN"
+
+        XCTAssertEqual(submission.title, "Dune")
+        XCTAssertEqual(submission.author, "Frank Herbert")
+        XCTAssertEqual(submission.isbn, "9780441172719")
+
+        submission.title = "Dune Messiah"
+        submission.author = "Synced author"
+        submission.isbn = "9780593098233"
+        draft.load(SubmissionDetailsDraft(submission: submission))
+
+        XCTAssertEqual(draft.value.title, "")
+        XCTAssertEqual(draft.value.author, "Local author")
+        XCTAssertEqual(draft.value.isbn, "Local ISBN")
+    }
+
+    func test_submissionDetailsResetToSavedValuesAndResumeSyncing() {
+        let submission = BookSubmission(title: "Dune")
+        var draft = SyncedDraft(SubmissionDetailsDraft(submission: submission))
+        draft.value.title = " Dune Messiah "
+        draft.value.author = " Frank Herbert "
+        draft.value.isbn = " 9780593098233 "
+
+        submission.title = "Dune Messiah"
+        submission.author = "Frank Herbert"
+        submission.isbn = "9780593098233"
+        draft.reset(SubmissionDetailsDraft(submission: submission))
+
+        XCTAssertEqual(draft.value.title, "Dune Messiah")
+        XCTAssertEqual(draft.value.author, "Frank Herbert")
+        XCTAssertEqual(draft.value.isbn, "9780593098233")
+
+        submission.title = "Children of Dune"
+        draft.load(SubmissionDetailsDraft(submission: submission))
+
+        XCTAssertEqual(draft.value.title, "Children of Dune")
+    }
+
     func test_ballotSyncedAfterFirstLoadFillsPickersAndTracksChangesAndRemoval() {
         let books = [BookSubmission(title: "A"), BookSubmission(title: "B")]
         let ids = books.map(\.selectionID)
