@@ -315,7 +315,8 @@ struct BookLoomApp: App {
 
     @MainActor
     private func restoreAcceptedShares() async {
-        guard Features.cloudKitSharing else { return }
+        guard Features.cloudKitSharing, memberIdentity.isConfigured else { return }
+        let localMemberID = memberIdentity.memberID
         do {
             // Clubs already in the store are synchronized by `SharedClubSync`.
             let localClubs = (try? sharedModelContainer.mainContext.fetch(FetchDescriptor<BookClub>())) ?? []
@@ -331,9 +332,23 @@ struct BookLoomApp: App {
                     _ = try await ShareAcceptance.restoreAcceptedShare(
                         info,
                         context: sharedModelContainer.mainContext,
-                        localMemberID: memberIdentity.memberID,
-                        localMemberName: memberIdentity.name
+                        localMemberID: localMemberID,
+                        localMemberName: memberIdentity.name,
+                        mayImport: {
+                            // A reset can commit while discovery or a publish is in flight.
+                            guard memberIdentity.isConfigured, memberIdentity.memberID == localMemberID,
+                                  !UserDefaults.standard.bool(forKey: BookLoomDataReset.pendingLocalCleanupKey)
+                            else { return false }
+                            let pendingKeys = CloudKitSharingService.restorationSkipKeys(
+                                for: [],
+                                pendingCleanups: BookLoomDataReset.loadPendingCleanups()
+                            )
+                            let zoneID = CKRecordZone.ID(zoneName: info.zoneName, ownerName: info.ownerUserRecordName)
+                            return CloudKitSharingService.shouldRestore(zoneID, skippingZoneKeys: pendingKeys)
+                        }
                     )
+                } catch is CancellationError {
+                    continue
                 } catch {
                     appLogger.error("⚠️ Restoring shared club \(info.zoneName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 }

@@ -441,6 +441,48 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertEqual(club.shareParticipantCount, 3)
     }
 
+    func testRestorationChecksWhetherImportIsStillAllowedAfterPendingPublish() async throws {
+        let context = try makeContext()
+        let (club, _) = try makeJoinedClub(in: context)
+        let service = GatedPublishService()
+        defer { service.gate.continuation.finish() }
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: service,
+            isEnabled: true
+        )
+        let info = joinedInfo(zoneName: club.cloudZoneName, snapshots: [], participantCount: 3)
+
+        var restorationStarted = false
+        var mayImport = true
+        let restoration = Task { @MainActor in
+            restorationStarted = true
+            return try await ShareAcceptance.importAcceptedShare(
+                info,
+                context: context,
+                localMemberID: "member-eve",
+                localMemberName: "Eve",
+                mayImport: { mayImport }
+            )
+        }
+        for _ in 0..<200 where !restorationStarted {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(restorationStarted)
+        mayImport = false
+        service.gate.continuation.finish()
+
+        do {
+            _ = try await restoration.value
+            XCTFail("Restoration must stop when its import is cancelled during the publish")
+        } catch is CancellationError {
+            XCTAssertEqual(club.shareParticipantCount, 2)
+        }
+    }
+
     func testRestorationSkipsOnlyZonesWithAnActiveLocalJoinedClub() {
         func club(zone: String, owner: String?, active: Bool = true) -> BookClub {
             let club = BookClub(name: zone)
