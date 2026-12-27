@@ -205,6 +205,7 @@ enum BookLoomUserNotifications {
     }
 
     static func requestAuthorizationIfNeeded() async -> Bool {
+        guard !Features.isRunningTests else { return false }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         switch settings.authorizationStatus {
@@ -224,6 +225,7 @@ enum BookLoomUserNotifications {
     }
 
     static func schedule(_ events: [BookLoomNotificationEvent]) async {
+        guard !Features.isRunningTests else { return }
         let eligible = events.filter { BookLoomNotificationPreferences.isEnabled($0.kind) }
         guard !eligible.isEmpty else { return }
         guard await notificationsCanBeDelivered() else { return }
