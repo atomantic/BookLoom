@@ -51,6 +51,16 @@ final class ManualCoverProcessingTests: XCTestCase {
         XCTAssertLessThanOrEqual(CGFloat(image.height), maxPixelSize)
     }
 
+    func test_decodeThumbnail_refusesSourceAbovePixelLimitWithoutDecoding() throws {
+        // 5100 × 5100 = 26.01 MP, above the 25 MP limit. A solid fill compresses
+        // to a small file, like a crafted cover.
+        let bytes = try makeTestCoverPNG(pixelSize: 5100)
+        XCTAssertLessThan(bytes.count, ManualCoverProcessing.maxOutputBytes,
+                          "Synthetic PNG should be small so only its dimensions are over the limit")
+
+        XCTAssertNil(ManualCoverProcessing.decodeThumbnail(bytes, maxPixelSize: 400))
+    }
+
     func test_decodeThumbnail_returnsNilForInvalidData() {
         XCTAssertNil(ManualCoverProcessing.decodeThumbnail(Data("not an image".utf8)))
     }
