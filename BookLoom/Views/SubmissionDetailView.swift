@@ -356,7 +356,10 @@ struct SubmissionDetailView: View {
 
     private func bindingForOwnRating() -> Binding<Int> {
         Binding(
-            get: { ownRating()?.stars ?? 0 },
+            get: {
+                guard let stars = ownRating()?.stars, Rating.validStars.contains(stars) else { return 0 }
+                return stars
+            },
             set: { newValue in
                 let coordinator = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
                 guard coordinator.setRating(newValue, for: submission) else { return }

@@ -50,6 +50,9 @@ final class RatingMutationTests: XCTestCase {
         XCTAssertEqual(submission.ratings?.count, 1)
         XCTAssertEqual(submission.ratings?.first?.stars, 3)
 
+        XCTAssertFalse(coordinator.setRating(3, for: submission))
+        XCTAssertFalse(context.hasChanges, "Setting the existing value should not schedule a save")
+
         XCTAssertTrue(coordinator.setRating(0, for: submission))
         try context.save()
         XCTAssertEqual(submission.ratings?.count ?? 0, 0)

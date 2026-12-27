@@ -91,6 +91,7 @@ final class ClubActionCoordinator {
         }
 
         if let existing {
+            guard existing.stars != stars else { return false }
             existing.stars = stars
         } else {
             let rating = Rating(memberID: localMemberID, memberName: localMemberName, stars: stars)
