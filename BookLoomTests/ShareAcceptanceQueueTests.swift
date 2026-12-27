@@ -28,7 +28,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         queue.configure { _ in ShareAcceptanceOutcome(clubName: "The Readers") }
 
         queue.enqueue("share-1")
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         XCTAssertEqual(queue.state, .succeeded(clubName: "The Readers", awaitingInitialSync: false))
         XCTAssertEqual(queue.state.alertMessage, "You’re now a member of The Readers.")
@@ -42,7 +42,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         }
 
         queue.enqueue("share-syncing")
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         XCTAssertEqual(queue.state, .succeeded(clubName: "Cloud Readers", awaitingInitialSync: true))
         XCTAssertTrue(queue.state.alertMessage.contains("Cloud Readers"))
@@ -60,7 +60,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         }
 
         queue.enqueue("share-2")
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
         guard case .failed(_, let retryable) = queue.state else {
             return XCTFail("Expected the first attempt to fail")
         }
@@ -68,7 +68,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertEqual(queue.pendingCount, 1)
 
         queue.retry()
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         XCTAssertEqual(attempts, 2)
         XCTAssertEqual(queue.state, .succeeded(clubName: "Retry Club", awaitingInitialSync: false))
@@ -84,7 +84,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         }
 
         queue.enqueue("share-3")
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         guard case .failed(let message, let retryable) = queue.state else {
             return XCTFail("Expected a visible failure")
@@ -104,19 +104,63 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertEqual(queue.pendingCount, 0)
     }
 
+    @MainActor
+    private final class AcceptanceGate {
+        let started = AsyncStream<Void>.makeStream()
+        var release: CheckedContinuation<Void, Never>?
+
+        func pause() async {
+            await withCheckedContinuation { continuation in
+                release = continuation
+                started.continuation.finish()
+            }
+        }
+    }
+
+    func testWaitForActiveOperationReturnsWhenIdleAndWaitsForAcceptance() async {
+        let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
+        await queue.waitForActiveOperation()
+        XCTAssertEqual(queue.state, .idle)
+
+        let gate = AcceptanceGate()
+        queue.configure { name in
+            await gate.pause()
+            return ShareAcceptanceOutcome(clubName: name)
+        }
+        queue.enqueue("Club")
+        for await _ in gate.started.stream {}
+
+        let started = AsyncStream<Void>.makeStream()
+        var returned = false
+        let waiter = Task { @MainActor in
+            started.continuation.finish()
+            await queue.waitForActiveOperation()
+            returned = true
+            XCTAssertEqual(queue.state, .succeeded(clubName: "Club", awaitingInitialSync: false))
+        }
+        for await _ in started.stream {}
+        XCTAssertFalse(returned)
+        gate.release?.resume()
+        await waiter.value
+        XCTAssertTrue(returned)
+    }
+
     func testDuplicateDeliveryAndOverlappingRetryImportOnce() async {
         let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
+        let gate = AcceptanceGate()
         var attempts = 0
         queue.configure { _ in
             attempts += 1
-            try await Task.sleep(for: .milliseconds(30))
+            if attempts == 1 { await gate.pause() }
             return ShareAcceptanceOutcome(clubName: "Only Once")
         }
 
         XCTAssertTrue(queue.enqueue("share-4"))
+        for await _ in gate.started.stream {}
         XCTAssertFalse(queue.enqueue("share-4"))
         queue.retry()
-        await waitUntilSettled(queue)
+        gate.release?.resume()
+        await queue.waitForActiveOperation()
 
         XCTAssertEqual(attempts, 1)
         XCTAssertEqual(queue.state, .succeeded(clubName: "Only Once", awaitingInitialSync: false))
@@ -222,7 +266,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertEqual(queue.state, .idle)
 
         queue.configure { _ in ShareAcceptanceOutcome(clubName: "Early Club") }
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         XCTAssertEqual(queue.state, .succeeded(clubName: "Early Club", awaitingInitialSync: false))
     }
@@ -270,12 +314,12 @@ final class ShareAcceptanceQueueTests: XCTestCase {
 
         queue.enqueue("first")
         queue.enqueue("second")
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
         XCTAssertEqual(accepted, ["first"])
         XCTAssertEqual(queue.pendingCount, 1)
 
         queue.dismiss()
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
         XCTAssertEqual(accepted, ["first", "second"])
     }
 
@@ -288,12 +332,12 @@ final class ShareAcceptanceQueueTests: XCTestCase {
             return ShareAcceptanceOutcome(clubName: "Recovered Club")
         }
         queue.enqueue("share")
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         let failedState = queue.state
         queue.retry()
         queue.dismissAlert(ifUnchangedFrom: failedState)
-        await waitUntilSettled(queue)
+        await queue.waitForActiveOperation()
 
         XCTAssertEqual(queue.state, .succeeded(clubName: "Recovered Club", awaitingInitialSync: false))
         XCTAssertEqual(attempts, 2)
@@ -578,9 +622,9 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         )
         let info = joinedInfo(zoneName: club.cloudZoneName, snapshots: [], participantCount: 3)
 
-        var reacceptStarted = false
+        let reacceptStarted = AsyncStream<Void>.makeStream()
         let reaccept = Task { @MainActor in
-            reacceptStarted = true
+            reacceptStarted.continuation.finish()
             return try await ShareAcceptance.importAcceptedShare(
                 info,
                 context: context,
@@ -588,12 +632,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
                 localMemberName: "Eve"
             )
         }
-        for _ in 0..<200 where !reacceptStarted {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        // Everything here shares the main actor, so a started re-accept has
-        // already run up to its first suspension.
-        XCTAssertTrue(reacceptStarted)
+        for await _ in reacceptStarted.stream {}
         XCTAssertEqual(club.shareParticipantCount, 2, "Re-accept must not mutate during a publish")
 
         service.gate.continuation.finish()
@@ -616,10 +655,10 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         )
         let info = joinedInfo(zoneName: club.cloudZoneName, snapshots: [], participantCount: 3)
 
-        var restorationStarted = false
+        let restorationStarted = AsyncStream<Void>.makeStream()
         var mayImport = true
         let restoration = Task { @MainActor in
-            restorationStarted = true
+            restorationStarted.continuation.finish()
             return try await ShareAcceptance.importAcceptedShare(
                 info,
                 context: context,
@@ -628,10 +667,7 @@ final class ShareAcceptanceQueueTests: XCTestCase {
                 mayImport: { mayImport }
             )
         }
-        for _ in 0..<200 where !restorationStarted {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertTrue(restorationStarted)
+        for await _ in restorationStarted.stream {}
         mayImport = false
         service.gate.continuation.finish()
 
@@ -924,14 +960,6 @@ final class ShareAcceptanceQueueTests: XCTestCase {
             ]
         )
         XCTAssertFalse(CKZoneAvailability.confirmsRemoval(mixed), "A transient partial failure must keep destructive cleanup fail-closed")
-    }
-
-    private func waitUntilSettled(_ queue: ShareAcceptanceQueue<String>) async {
-        for _ in 0..<100 {
-            guard queue.state == .accepting else { return }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        XCTFail("Share acceptance did not settle before the test timeout")
     }
 
     private func makeContext() throws -> ModelContext {

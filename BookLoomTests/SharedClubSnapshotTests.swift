@@ -2175,6 +2175,44 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertNil(submission.coverData)
     }
 
+    func test_snapshotBackfillsLegacyIDsBeforeExport() throws {
+        let context = try makeContext()
+        let club = BookClub(name: "Club")
+        let submission = BookSubmission(title: "Legacy", submittedByMemberID: "alex")
+        let prompt = DiscussionPrompt(question: "Why?")
+        prompt.createdByMemberID = "alex"
+        let meeting = ClubMeeting(title: "Discussion", hostMemberID: "alex")
+        let poll = SelectionPoll(title: "Pick", candidates: [submission])
+        poll.createdByMemberID = "alex"
+        submission.selectionID = ""
+        prompt.promptID = ""
+        meeting.meetingID = ""
+        poll.pollID = ""
+        context.insert(club)
+        context.insert(submission)
+        context.insert(prompt)
+        context.insert(meeting)
+        context.insert(poll)
+        submission.bookClub = club
+        prompt.submission = submission
+        meeting.bookClub = club
+        poll.bookClub = club
+        try context.save()
+
+        let slice = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "alex", authorName: "Alex", includeClubMeta: true
+        )
+
+        let ids = [submission.selectionID, prompt.promptID, meeting.meetingID, poll.pollID]
+        XCTAssertFalse(ids.contains(""))
+        XCTAssertEqual(Set(ids).count, 4)
+        XCTAssertEqual(slice.submissions.map(\.selectionID), [submission.selectionID])
+        XCTAssertEqual(slice.prompts.map(\.promptID), [prompt.promptID])
+        XCTAssertEqual(slice.prompts.map(\.submissionSelectionID), [submission.selectionID])
+        XCTAssertEqual(slice.meetings.map(\.meetingID), [meeting.meetingID])
+        XCTAssertEqual(slice.polls.map(\.pollID), [poll.pollID])
+    }
+
     func test_perAuthorSnapshotIncludesPersistedClubChildrenViaContext() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")
