@@ -492,6 +492,41 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(submissions.first?.bookClub?.name, "Tuesday")
     }
 
+    func test_addToClubPublishesCommittedSubmissionAndSubsequentRenameFromLiveContext() async throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let club = BookClub(name: "Tuesday")
+        club.shareIsActive = true
+        context.insert(club)
+        try context.save()
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertNotNil(club.persistentModelID.storeIdentifier)
+        XCTAssertTrue((club.submissions ?? []).isEmpty)
+
+        let zone = club.cloudZoneName
+        defer { PendingPublishStore.remove(zone) }
+        let service = ClubMutationSnapshotService()
+        let book = LibraryBook(title: "Piranesi", author: "Susanna Clarke")
+        try LibraryMutationService.addToClub(book, club: club, memberID: "member-1", memberName: "Alex", context: context) {
+            queuedClub, queuedContext, memberID, memberName in
+            XCTAssertTrue(queuedClub === club)
+            XCTAssertTrue(queuedContext === context)
+            SharedClubSync.publishIfNeeded(
+                queuedClub, context: queuedContext, localMemberID: memberID, localMemberName: memberName,
+                service: service, isEnabled: true
+            )
+        }
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.title), ["Piranesi"])
+        club.name = "Wednesday"
+        try context.save()
+
+        let published = await SharedClubSync.waitForPendingPublishes(zoneName: zone)
+        XCTAssertTrue(published)
+        XCTAssertEqual(service.snapshots.count, 1)
+        XCTAssertEqual(service.snapshots.first?.clubMeta?.name, "Wednesday")
+        XCTAssertEqual(service.snapshots.first?.submissions.map(\.title), ["Piranesi"])
+    }
+
     // MARK: - Failed saves
 
     func test_failedLibraryAddRollsBackTheBook() throws {
@@ -1303,5 +1338,27 @@ final class LibraryMutationServiceTests: XCTestCase {
 
         XCTAssertTrue(try persisted(LibraryBook.self, in: container).isEmpty)
         XCTAssertTrue(try persisted(BookSubmission.self, in: container).isEmpty)
+    }
+}
+
+@MainActor
+final class ClubMutationSnapshotService: MemberSnapshotSyncing {
+    private(set) var snapshots: [MemberShareSnapshot] = []
+
+    func publishMemberSnapshot(
+        _ snapshot: MemberShareSnapshot,
+        target: MemberSnapshotSyncTarget,
+        localMemberID: String
+    ) async throws {
+        snapshots.append(snapshot)
+    }
+
+    func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
+        XCTFail("A club mutation should only publish a snapshot")
+        return MemberSnapshotBatch(ownerUserRecordName: "owner", approvedParticipantUserRecordNames: [], snapshots: [])
+    }
+
+    func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int {
+        target.participantCount
     }
 }

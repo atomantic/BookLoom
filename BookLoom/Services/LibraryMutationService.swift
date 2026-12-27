@@ -168,44 +168,37 @@ enum LibraryMutationService {
         context: ModelContext,
         now: Date = .now
     ) throws -> LibraryBook? {
-        if let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: destinationClubs) {
-            let operation = destinationClubs.isEmpty ? "save this import to your Shelf" : "save this import"
-            var isolatedClubs: [BookClub] = []
-            isolatedClubs.reserveCapacity(destinationClubs.count)
-            for club in destinationClubs {
-                guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
-                    throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
-                }
-                isolatedClubs.append(isolatedClub)
-            }
-            let saved = try performSaveGoodreadsImport(
-                pendingItem: pendingItem,
-                candidate: candidate,
-                saveToShelf: saveToShelf,
-                destinationClubs: isolatedClubs,
-                asRead: asRead,
-                memberID: memberID,
-                memberName: memberName,
-                context: isolated,
-                now: now
-            )
-            guard let saved else { return nil }
-            return (try? fetchModel(LibraryBook.self, id: saved.persistentModelID, in: context)) ?? saved
+        let operation = destinationClubs.isEmpty ? "save this import to your Shelf" : "save this import"
+        let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: destinationClubs)
+        let saveContext = isolated ?? context
+        let saveClubs = try destinationClubs.map { club in
+            try clubForSave(club, isolated: isolated, operation: operation)
         }
-        return try performSaveGoodreadsImport(
+        let (savedBook, pendingStatusOverrides) = try applyGoodreadsImport(
             pendingItem: pendingItem,
             candidate: candidate,
             saveToShelf: saveToShelf,
-            destinationClubs: destinationClubs,
+            destinationClubs: saveClubs,
             asRead: asRead,
             memberID: memberID,
             memberName: memberName,
-            context: context,
+            context: saveContext,
             now: now
         )
+        try commitClubs(operation, clubs: saveClubs, context: saveContext)
+
+        for (index, entry) in pendingStatusOverrides {
+            destinationClubs[index].recordStatusOverride(entry)
+        }
+        for club in destinationClubs {
+            publishClub(club, context: context, memberID: memberID, memberName: memberName)
+        }
+
+        guard let savedBook, isolated != nil else { return savedBook }
+        return (try? fetchModel(LibraryBook.self, id: savedBook.persistentModelID, in: context)) ?? savedBook
     }
 
-    private static func performSaveGoodreadsImport(
+    private static func applyGoodreadsImport(
         pendingItem: SharedImportInbox.PendingImport,
         candidate: BookMetadataCandidate,
         saveToShelf: Bool,
@@ -215,7 +208,7 @@ enum LibraryMutationService {
         memberName: String,
         context: ModelContext,
         now: Date
-    ) throws -> LibraryBook? {
+    ) throws -> (LibraryBook?, [(Int, StatusOverrideEntry)]) {
         let candidateProvider = candidate.provider.rawValue
         let resolvedExternalID = effectiveExternalID(for: pendingItem, candidate: candidate)
         let normalizedExternalID = resolvedExternalID ?? ""
@@ -262,9 +255,9 @@ enum LibraryMutationService {
             }
         }
 
-        var pendingStatusOverrides: [(club: BookClub, entry: StatusOverrideEntry)] = []
+        var pendingStatusOverrides: [(Int, StatusOverrideEntry)] = []
 
-        for club in destinationClubs {
+        for (index, club) in destinationClubs.enumerated() {
             let matchingSubmissions = (club.submissions ?? []).filter { submission in
                 submission.matchesLibraryBook(candidateBook)
                     || (existingShelfBook.map { submission.matchesLibraryBook($0) } ?? false)
@@ -278,8 +271,8 @@ enum LibraryMutationService {
                     target.completedAt = completedAt
                     pendingStatusOverrides.append(
                         (
-                            club: club,
-                            entry: StatusOverrideEntry(
+                            index,
+                            StatusOverrideEntry(
                                 submissionSelectionID: target.selectionID,
                                 statusRaw: BookSubmissionStatus.completed.rawValue,
                                 pickedAt: target.pickedAt,
@@ -314,24 +307,7 @@ enum LibraryMutationService {
             context.insert(submission)
         }
 
-        if destinationClubs.isEmpty {
-            try commit("save this import to your Shelf", context: context)
-        } else {
-            try commitClubs(
-                "save this import",
-                clubs: destinationClubs,
-                memberID: memberID,
-                memberName: memberName,
-                context: context,
-                afterCommit: {
-                    for item in pendingStatusOverrides {
-                        item.club.recordStatusOverride(item.entry)
-                    }
-                }
-            )
-        }
-
-        return savedBook
+        return (savedBook, pendingStatusOverrides)
     }
 
     static func savePendingImport(
@@ -399,13 +375,7 @@ enum LibraryMutationService {
         let operation = club == nil ? "save this book" : "save this book and update the club"
         let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: club.map { [$0] } ?? [])
         let saveContext = isolated ?? context
-        var destination = club
-        if let isolated, let club {
-            guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
-                throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
-            }
-            destination = isolatedClub
-        }
+        let destination = try club.map { try clubForSave($0, isolated: isolated, operation: operation) }
 
         let existing = try existingShelfBook(matching: draft, context: saveContext)
         let book: LibraryBook
@@ -437,13 +407,14 @@ enum LibraryMutationService {
             let submission = draft.makeSubmission(memberID: memberID, memberName: memberName, status: status)
             destination.addSubmission(submission)
             saveContext.insert(submission)
-            try commitClub(operation, club: destination, memberID: memberID, memberName: memberName, context: saveContext)
-        } else {
-            try commit(operation, context: saveContext)
         }
+        try commitClubs(operation, clubs: destination.map { [$0] } ?? [], context: saveContext)
 
+        if let club {
+            publishClub(club, context: context, memberID: memberID, memberName: memberName)
+        }
         if let previousCoverURL, previousCoverURL != book.coverURL {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: saveContext)
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
         }
         if isolated != nil {
             return (try? fetchModel(LibraryBook.self, id: book.persistentModelID, in: context)) ?? book
@@ -456,45 +427,29 @@ enum LibraryMutationService {
         club: BookClub,
         memberID: String,
         memberName: String,
-        context: ModelContext
+        context: ModelContext,
+        publish: (BookClub, ModelContext, String, String) -> Void = publishClub
     ) throws {
-        let makeSubmission = {
-            BookSubmission(
-                title: book.title,
-                author: book.author,
-                isbn: book.isbn,
-                bookDescription: book.bookDescription,
-                publishedYear: book.publishedYear,
-                coverURL: book.coverURL,
-                externalProvider: book.externalProvider,
-                externalID: book.externalID,
-                submittedBy: memberName,
-                submittedByMemberID: memberID
-            )
-        }
-        if let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: [club]) {
-            let operation = "add this book to the club"
-            guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
-                throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
-            }
-            let submission = makeSubmission()
-            isolatedClub.addSubmission(submission)
-            isolated.insert(submission)
-            CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
-            try commit(operation, context: isolated)
-            SharedClubSync.publishIfNeeded(
-                isolatedClub,
-                context: isolated,
-                localMemberID: memberID,
-                localMemberName: memberName
-            )
-            return
-        }
-
-        let submission = makeSubmission()
-        club.addSubmission(submission)
-        context.insert(submission)
-        try commitClub("add this book to the club", club: club, memberID: memberID, memberName: memberName, context: context)
+        let operation = "add this book to the club"
+        let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: [club])
+        let saveContext = isolated ?? context
+        let destination = try clubForSave(club, isolated: isolated, operation: operation)
+        let submission = BookSubmission(
+            title: book.title,
+            author: book.author,
+            isbn: book.isbn,
+            bookDescription: book.bookDescription,
+            publishedYear: book.publishedYear,
+            coverURL: book.coverURL,
+            externalProvider: book.externalProvider,
+            externalID: book.externalID,
+            submittedBy: memberName,
+            submittedByMemberID: memberID
+        )
+        destination.addSubmission(submission)
+        saveContext.insert(submission)
+        try commitClubs(operation, clubs: [destination], context: saveContext)
+        publish(club, context, memberID, memberName)
     }
 
     static func savePersonalLibraryChanges(context: ModelContext) throws {
@@ -507,7 +462,8 @@ enum LibraryMutationService {
         memberName: String,
         context: ModelContext
     ) throws {
-        try commitClub("save the club changes", club: club, memberID: memberID, memberName: memberName, context: context)
+        try commitClubs("save the club changes", clubs: [club], context: context)
+        publishClub(club, context: context, memberID: memberID, memberName: memberName)
     }
 
     /// Creates an isolated `ModelContext` on the same container when the
@@ -550,42 +506,40 @@ enum LibraryMutationService {
         }
     }
 
-    private static func commitClub(
-        _ operation: String,
-        club: BookClub,
-        memberID: String,
-        memberName: String,
-        context: ModelContext
-    ) throws {
-        try commitClubs(
-            operation,
-            clubs: [club],
-            memberID: memberID,
-            memberName: memberName,
-            context: context
-        )
+    private static func clubForSave(
+        _ club: BookClub,
+        isolated: ModelContext?,
+        operation: String
+    ) throws -> BookClub {
+        guard let isolated else { return club }
+        guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
+            throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
+        }
+        return isolatedClub
     }
 
     private static func commitClubs(
         _ operation: String,
         clubs: [BookClub],
-        memberID: String,
-        memberName: String,
-        context: ModelContext,
-        afterCommit: () -> Void = {}
+        context: ModelContext
     ) throws {
         for club in clubs {
             CoverDataCleanup.clearPersistedCoverData(in: club)
         }
         try commit(operation, context: context)
-        afterCommit()
-        for club in clubs {
-            SharedClubSync.publishIfNeeded(
-                club,
-                context: context,
-                localMemberID: memberID,
-                localMemberName: memberName
-            )
-        }
+    }
+
+    static func publishClub(
+        _ club: BookClub,
+        context: ModelContext,
+        memberID: String,
+        memberName: String
+    ) {
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: memberID,
+            localMemberName: memberName
+        )
     }
 }
