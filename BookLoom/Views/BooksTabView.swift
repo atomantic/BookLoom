@@ -685,8 +685,7 @@ private struct BooksTabRow: View {
     }
 
     private var ownRating: Rating? {
-        (submission.ratings ?? [])
-            .first { $0.matches(memberID: memberIdentity.memberID, memberName: memberIdentity.name) }
+        submission.rating(for: memberIdentity.memberID, memberName: memberIdentity.name)
     }
 
     private var metadataLayout: AnyLayout {

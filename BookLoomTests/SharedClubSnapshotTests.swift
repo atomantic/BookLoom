@@ -4569,6 +4569,149 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(meeting.rsvps?.first?.bringingNote, "Snacks")
     }
 
+    private func phoneContributions(at date: Date) -> MemberShareSnapshot {
+        let phone = "member-alex"
+        return MemberShareSnapshot(
+            capturedAt: date, authorMemberID: phone, authorName: "Alex",
+            submissions: [ownerSubmissionPayload(selectionID: "book")],
+            ratings: [.init(submissionSelectionID: "book", memberID: phone, memberName: "Alex", stars: 3, createdAt: date)],
+            notes: [.init(submissionSelectionID: "book", memberID: phone, memberName: "Alex", text: "Good ending", createdAt: date)],
+            polls: [.init(
+                pollID: "poll", createdByMemberID: phone, title: "Next book", createdAt: date, closesAt: nil,
+                statusRaw: SelectionPollStatus.open.rawValue, isAnonymousResults: false, candidateIDsRaw: "book", winnerSubmissionID: ""
+            )],
+            votes: [.init(pollID: "poll", memberID: phone, memberName: "Alex", rankedSubmissionIDsRaw: "book", updatedAt: date)],
+            meetings: [emptyMeetingPayload()],
+            rsvps: [.init(
+                meetingID: "meeting-1", memberID: phone, memberName: "Alex", statusRaw: MeetingRSVPStatus.maybe.rawValue,
+                bringingNote: "", updatedAt: date
+            )]
+        )
+    }
+
+    func test_siblingMergePreservesPhoneExportUntilMacExplicitlyEdits() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-SiblingExport", in: context)
+        let date = Date(timeIntervalSince1970: 5_000)
+        let phone = phoneContributions(at: date)
+        let mac = MemberIdentity()
+        let previousID = mac.memberID
+        mac.memberID = "member-mac"
+        defer { mac.memberID = previousID }
+        club.memberIdentityBindings = [phone.authorMemberID: "cloud-alex", mac.memberID: "cloud-alex"]
+        func merge(_ snapshot: MemberShareSnapshot) throws {
+            try MemberShareSnapshotStore.merge(
+                snapshots: [snapshot], into: club, context: context, localMemberID: mac.memberID,
+                notify: { _ in }, updateMeetingReminders: { _, _ in }
+            )
+        }
+        func snapshot(for author: String) -> MemberShareSnapshot {
+            MemberShareSnapshotStore.snapshot(
+                from: club, context: context, authorMemberID: author, authorName: "Alex", includeClubMeta: false
+            )
+        }
+        // Exercise both the initial inserts and upserts on rows already in the private store.
+        try merge(phone)
+        try merge(phone)
+        let phoneExport = snapshot(for: phone.authorMemberID)
+        XCTAssertEqual(phoneExport.ratings, phone.ratings)
+        XCTAssertEqual(phoneExport.notes, phone.notes)
+        XCTAssertEqual(phoneExport.votes, phone.votes)
+        XCTAssertEqual(phoneExport.rsvps, phone.rsvps)
+
+        let submission = try XCTUnwrap(club.submissions?.first)
+        let poll = try XCTUnwrap(club.selectionPolls?.first)
+        let meeting = try XCTUnwrap(club.meetings?.first)
+        let rating = try XCTUnwrap(submission.rating(for: mac.memberID, memberName: mac.name))
+        let vote = try XCTUnwrap(poll.vote(for: mac.memberID, memberName: mac.name))
+        let rsvp = try XCTUnwrap(meeting.rsvp(for: mac.memberID, memberName: mac.name))
+        XCTAssertNil(submission.rating(for: "unrelated", memberName: "Alex"))
+        XCTAssertNil(poll.vote(for: "unrelated", memberName: "Alex"))
+        XCTAssertNil(meeting.rsvp(for: "unrelated", memberName: "Alex"))
+
+        let coordinator = ClubActionCoordinator(context: context, memberIdentity: mac)
+        XCTAssertTrue(coordinator.setRating(5, for: submission))
+        XCTAssertTrue(poll.replaceVote(memberID: mac.memberID, memberName: mac.name, rankedSubmissionIDs: []) === vote)
+        XCTAssertTrue(meeting.upsertRSVP(memberID: mac.memberID, memberName: mac.name, status: .attending) === rsvp)
+        XCTAssertEqual(rating.memberID, mac.memberID)
+        XCTAssertGreaterThan(rating.createdAt, date)
+        XCTAssertGreaterThan(vote.updatedAt, date)
+        XCTAssertGreaterThan(rsvp.updatedAt, date)
+        try context.save()
+        try merge(phone)
+        let macExport = snapshot(for: mac.memberID)
+        XCTAssertEqual(macExport.ratings.map(\.stars), [5])
+        XCTAssertEqual(macExport.votes.map(\.rankedSubmissionIDsRaw), [""])
+        XCTAssertEqual(macExport.rsvps.map(\.statusRaw), [MeetingRSVPStatus.attending.rawValue])
+        let remaining = snapshot(for: phone.authorMemberID)
+        XCTAssertEqual(remaining.notes, phone.notes)
+        XCTAssertTrue(remaining.ratings.isEmpty && remaining.votes.isEmpty && remaining.rsvps.isEmpty)
+
+        // Phone edits again after the Mac. The same rows now belong in the phone export.
+        let nextDate = max(rating.createdAt, vote.updatedAt, rsvp.updatedAt).addingTimeInterval(1)
+        let updatedPhone = phoneContributions(at: nextDate)
+        try merge(updatedPhone)
+        let updatedExport = snapshot(for: phone.authorMemberID)
+        XCTAssertEqual(updatedExport.ratings, updatedPhone.ratings)
+        XCTAssertEqual(updatedExport.votes, updatedPhone.votes)
+        XCTAssertEqual(updatedExport.rsvps, updatedPhone.rsvps)
+    }
+
+    func test_privateSyncDuplicatesKeepNewestRowAndPreferLocalOnEqualTimestamps() throws {
+        let published = Date(timeIntervalSince1970: 5_000)
+        let phone = phoneContributions(at: published)
+        let mac = "member-mac"
+        for tied in [false, true] {
+            let context = try makeContext()
+            let club = try makeJoinedClub(zone: "BookClub-PrivateDuplicates", in: context)
+            club.memberIdentityBindings = [phone.authorMemberID: "cloud-alex", mac: "cloud-alex"]
+            func merge() throws {
+                try MemberShareSnapshotStore.merge(
+                    snapshots: [phone], into: club, context: context, localMemberID: mac,
+                    notify: { _ in }, updateMeetingReminders: { _, _ in }
+                )
+            }
+            try merge()
+            let submission = try XCTUnwrap(club.submissions?.first)
+            let poll = try XCTUnwrap(club.selectionPolls?.first)
+            let meeting = try XCTUnwrap(club.meetings?.first)
+            let phoneRating = try XCTUnwrap(submission.ratings?.first)
+            let phoneVote = try XCTUnwrap(poll.votes?.first)
+            let phoneRSVP = try XCTUnwrap(meeting.rsvps?.first)
+            let newest = published.addingTimeInterval(10)
+            phoneRating.createdAt = newest
+            phoneVote.updatedAt = newest
+            phoneRSVP.updatedAt = newest
+            let macDate = tied ? newest : published
+            let macRating = Rating(memberID: mac, stars: 4, createdAt: macDate)
+            macRating.submission = submission
+            context.insert(macRating)
+            let macVote = BookVote(memberID: mac, rankedSubmissionIDs: [], updatedAt: macDate)
+            macVote.poll = poll
+            context.insert(macVote)
+            let macRSVP = MeetingRSVP(memberID: mac, status: .attending, updatedAt: macDate)
+            macRSVP.meeting = meeting
+            context.insert(macRSVP)
+            try context.save()
+
+            // The fetched phone snapshot still predates its privately replicated edit.
+            try merge()
+            XCTAssertEqual(try context.fetch(FetchDescriptor<Rating>()).map(\.persistentModelID),
+                           [(tied ? macRating : phoneRating).persistentModelID])
+            XCTAssertEqual(try context.fetch(FetchDescriptor<BookVote>()).map(\.persistentModelID),
+                           [(tied ? macVote : phoneVote).persistentModelID])
+            XCTAssertEqual(try context.fetch(FetchDescriptor<MeetingRSVP>()).map(\.persistentModelID),
+                           [(tied ? macRSVP : phoneRSVP).persistentModelID])
+            let winner = tied ? mac : phone.authorMemberID
+            let snapshot = MemberShareSnapshotStore.snapshot(
+                from: club, context: context, authorMemberID: winner, authorName: "Alex", includeClubMeta: false
+            )
+            XCTAssertEqual(snapshot.ratings.map(\.createdAt), [newest])
+            XCTAssertEqual(snapshot.votes.map(\.updatedAt), [newest])
+            XCTAssertEqual(snapshot.rsvps.map(\.updatedAt), [newest])
+        }
+    }
+
     func test_mergePreservesCachedContributionsWhenBoundSnapshotIsTemporarilyMissing() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")
