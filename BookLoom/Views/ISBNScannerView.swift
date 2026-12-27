@@ -1,9 +1,114 @@
 #if os(iOS)
+import AVFoundation
 import SwiftUI
 import Vision
 import VisionKit
 
-struct ISBNScannerView: UIViewControllerRepresentable {
+/// Gatekeeper for the ISBN camera scanner. Camera access is settled first
+/// (prompting on `.notDetermined`), and the VisionKit scanner is only created
+/// once access is `.ready`. Re-checks status when the app becomes active so
+/// access changed in Settings is picked up without reopening the sheet.
+struct ISBNScannerView: View {
+    let onScan: (String) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var access: CameraAccess = .checking
+
+    var body: some View {
+        Group {
+            switch access {
+            case .checking, .notDetermined:
+                Color(uiColor: .systemBackground)
+            case .ready:
+                ISBNDataScannerRepresentable(onScan: onScan, onCancel: onCancel)
+            case .denied:
+                messageScreen("Camera access for BookLoom is off. Turn it on in Settings to scan an ISBN.") {
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    cancelButton
+                }
+            case .restricted:
+                messageScreen("Camera use is restricted on this device, so ISBN scanning is unavailable. You can type the ISBN instead.") {
+                    cancelButton
+                }
+            case .unsupported:
+                messageScreen("ISBN scanning requires a device with a supported camera.") {
+                    cancelButton
+                }
+            }
+        }
+        .task { await resolveAccess() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, access != .checking, access != .notDetermined else { return }
+            access = CameraAccess.current()
+        }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", action: onCancel)
+            .buttonStyle(.bordered)
+    }
+
+    private func messageScreen<Actions: View>(
+        _ text: String,
+        @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        VStack(spacing: 16) {
+            Text(text)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            actions()
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    private func resolveAccess() async {
+        if CameraAccess.current() == .notDetermined {
+            await requestCameraAccess()
+        }
+        access = CameraAccess.current()
+    }
+
+    private func requestCameraAccess() async {
+        await withCheckedContinuation { continuation in
+            AVCaptureDevice.requestAccess(for: .video) { _ in
+                continuation.resume()
+            }
+        }
+    }
+}
+
+private enum CameraAccess: Equatable {
+    case checking
+    case notDetermined
+    case ready
+    case denied
+    case restricted
+    case unsupported
+
+    @MainActor
+    static func current() -> CameraAccess {
+        guard DataScannerViewController.isSupported else { return .unsupported }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return .ready
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .restricted: return .restricted
+        @unknown default: return .denied
+        }
+    }
+}
+
+private struct ISBNDataScannerRepresentable: UIViewControllerRepresentable {
     let onScan: (String) -> Void
     let onCancel: () -> Void
 
@@ -14,13 +119,15 @@ struct ISBNScannerView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
         guard DataScannerViewController.isSupported else {
             return ISBNScannerUnavailableViewController(
-                message: "ISBN scanning requires a device with a supported camera."
+                message: "ISBN scanning requires a device with a supported camera.",
+                onCancel: onCancel
             )
         }
 
         guard DataScannerViewController.isAvailable else {
             return ISBNScannerUnavailableViewController(
-                message: "Camera access is needed to scan an ISBN."
+                message: "Couldn't start the camera scanner.",
+                onCancel: onCancel
             )
         }
 
@@ -44,7 +151,8 @@ struct ISBNScannerView: UIViewControllerRepresentable {
             try scanner.startScanning()
         } catch {
             return ISBNScannerUnavailableViewController(
-                message: "Couldn't start the camera scanner."
+                message: "Couldn't start the camera scanner.",
+                onCancel: onCancel
             )
         }
 
@@ -230,9 +338,11 @@ enum ISBNScannerParser {
 
 private final class ISBNScannerUnavailableViewController: UIViewController {
     private let message: String
+    private let onCancel: () -> Void
 
-    init(message: String) {
+    init(message: String, onCancel: @escaping () -> Void) {
         self.message = message
+        self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .formSheet
     }
@@ -254,11 +364,21 @@ private final class ISBNScannerUnavailableViewController: UIViewController {
         label.textAlignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
 
+        let cancel = UIButton(type: .system)
+        var configuration = UIButton.Configuration.bordered()
+        configuration.title = "Cancel"
+        cancel.configuration = configuration
+        cancel.translatesAutoresizingMaskIntoConstraints = false
+        cancel.addAction(UIAction { [onCancel] _ in onCancel() }, for: .touchUpInside)
+
         view.addSubview(label)
+        view.addSubview(cancel)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
             label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
+            cancel.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 20),
+            cancel.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         ])
     }
 }
