@@ -24,6 +24,12 @@ struct MeetingRow: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if let host = meeting.hostName.trimmedOrNil {
+                    Text("Hosted by \(host)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 if !meeting.location.trimmed.isEmpty {
                     Label(meeting.location.trimmed, systemImage: "mappin.and.ellipse")
                         .font(.caption)
@@ -314,6 +320,10 @@ struct MeetingDetailView: View {
                         .font(.headline.bold())
                         .foregroundStyle(BookLoomStyle.ink)
                     Label(meeting.scheduledAt.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
+                    if let host = meeting.hostName.trimmedOrNil {
+                        Label("Hosted by \(host)", systemImage: "person.fill")
+                            .lineLimit(3)
+                    }
                     if let directionsURL = MeetingDirections.directionsURL(for: meeting.location) {
                         Button {
                             openURL(directionsURL)
