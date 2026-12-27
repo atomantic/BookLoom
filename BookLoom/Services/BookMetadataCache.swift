@@ -18,6 +18,7 @@ actor BookMetadataCache {
     private let fileManager: FileManager
     private let rootURL: URL
     private let timeToLive: TimeInterval
+    private var didSweepExpiredFiles = false
 
     init(
         rootURL: URL? = nil,
@@ -33,16 +34,19 @@ actor BookMetadataCache {
     }
 
     func cachedResults(title: String, author: String, now: Date = .now) -> [BookMetadataCandidate]? {
+        sweepExpiredFilesIfNeeded(now: now)
         let url = searchURL(title: title, author: author)
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-              now.timeIntervalSince(payload.storedAt) <= timeToLive else {
+              !isExpired(payload, now: now) else {
+            removeExpiredFile(at: url, now: now)
             return nil
         }
         return payload.candidates
     }
 
     func store(_ candidates: [BookMetadataCandidate], title: String, author: String, now: Date = .now) {
+        sweepExpiredFilesIfNeeded(now: now)
         let payload = SearchPayload(storedAt: now, candidates: candidates)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
@@ -50,24 +54,58 @@ actor BookMetadataCache {
     }
 
     func cachedISBN(_ isbn: String, now: Date = .now) -> BookMetadataCandidate? {
+        sweepExpiredFilesIfNeeded(now: now)
         let url = isbnURL(isbn)
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-              now.timeIntervalSince(payload.storedAt) <= timeToLive else {
+              !isExpired(payload, now: now) else {
+            removeExpiredFile(at: url, now: now)
             return nil
         }
         return payload.candidates.first
     }
 
     func store(_ candidate: BookMetadataCandidate, isbn: String, now: Date = .now) {
+        sweepExpiredFilesIfNeeded(now: now)
         let payload = SearchPayload(storedAt: now, candidates: [candidate])
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         try? data.write(to: isbnURL(isbn), options: [.atomic])
     }
 
-    func purgeAll() {
-        try? fileManager.removeItem(at: rootURL)
+    func purgeAll() throws {
+        try removeIfPresent(rootURL)
+    }
+
+    private func isExpired(_ payload: SearchPayload, now: Date) -> Bool {
+        now.timeIntervalSince(payload.storedAt) > timeToLive
+    }
+
+    private func removeExpiredFile(at url: URL, now: Date) {
+        guard let data = try? Data(contentsOf: url),
+              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
+              isExpired(payload, now: now) else { return }
+        try? fileManager.removeItem(at: url)
+    }
+
+    private func sweepExpiredFilesIfNeeded(now: Date) {
+        guard !didSweepExpiredFiles else { return }
+        didSweepExpiredFiles = true
+        guard let files = try? fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) else { return }
+        for file in files where file.pathExtension == "json" {
+            removeExpiredFile(at: file, now: now)
+        }
+    }
+
+    private func removeIfPresent(_ url: URL) throws {
+        do {
+            try fileManager.removeItem(at: url)
+        } catch {
+            let nsError = error as NSError
+            guard nsError.domain == NSCocoaErrorDomain, nsError.code == CocoaError.fileNoSuchFile.rawValue else {
+                throw error
+            }
+        }
     }
 
     private func searchURL(title: String, author: String) -> URL {
@@ -275,9 +313,27 @@ actor BookCoverCache {
         try? FileManager.default.removeItem(at: Self.manualFileURL(identifier: trimmedID, in: manualRootURL))
     }
 
-    func purgeAll() {
-        try? fileManager.removeItem(at: rootURL)
-        try? fileManager.removeItem(at: manualRootURL)
+    func purgeAll() throws {
+        var firstError: Error?
+        for url in [rootURL, manualRootURL] {
+            do {
+                try removeIfPresent(url)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
+    }
+
+    private func removeIfPresent(_ url: URL) throws {
+        do {
+            try fileManager.removeItem(at: url)
+        } catch {
+            let nsError = error as NSError
+            guard nsError.domain == NSCocoaErrorDomain, nsError.code == CocoaError.fileNoSuchFile.rawValue else {
+                throw error
+            }
+        }
     }
 
     /// Seed the on-disk cache synchronously. MUST be called before any

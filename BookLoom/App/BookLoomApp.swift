@@ -179,7 +179,7 @@ struct BookLoomApp: App {
                             memberIdentity: memberIdentity,
                             onLocalErasureComplete: {
                                 activeClubStore.clearActiveClub()
-                                goodreadsInbox.refresh()
+                                goodreadsInbox.reset()
                             }
                         )
                     }

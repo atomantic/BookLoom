@@ -38,6 +38,7 @@ final class GoodreadsImportInbox {
     private var pendingPrefetchURLs: [URL] = []
     private var prefetchServicesByURL: [URL: BookMetadataService] = [:]
     private var prefetchTask: Task<Void, Never>?
+    private var prefetchGeneration = 0
     private let defaults: UserDefaults?
     /// Lets removing an entry also remove a manual cover only it referenced.
     @ObservationIgnored var modelContext: ModelContext?
@@ -55,6 +56,19 @@ final class GoodreadsImportInbox {
         } else {
             Self.logger.debug("Imports refresh saw \(next.count, privacy: .public) pending import(s)")
         }
+    }
+
+    func reset() {
+        prefetchGeneration &+= 1
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        pending = []
+        presentedItem = nil
+        skippedThisSession.removeAll()
+        prefetching.removeAll()
+        failedThisSession.removeAll()
+        pendingPrefetchURLs.removeAll()
+        prefetchServicesByURL.removeAll()
     }
 
     func presentNextIfNeeded(now: Date = .now) {
@@ -215,12 +229,14 @@ final class GoodreadsImportInbox {
             prefetching.insert(item.url)
         }
         guard prefetchTask == nil, !pendingPrefetchURLs.isEmpty else { return }
+        let generation = prefetchGeneration
         prefetchTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let work = self?.takeNextPrefetch() else { break }
-                await self?.runPrefetch(work.url, service: work.service)
+                guard let self, self.prefetchGeneration == generation,
+                      let work = self.takeNextPrefetch() else { break }
+                await self.runPrefetch(work.url, service: work.service, generation: generation)
             }
-            self?.finishPrefetchQueue(cancelled: Task.isCancelled)
+            self?.finishPrefetchQueue(cancelled: Task.isCancelled, generation: generation)
         }
     }
 
@@ -241,7 +257,8 @@ final class GoodreadsImportInbox {
         return nil
     }
 
-    private func finishPrefetchQueue(cancelled: Bool) {
+    private func finishPrefetchQueue(cancelled: Bool, generation: Int) {
+        guard prefetchGeneration == generation else { return }
         if cancelled {
             for url in pendingPrefetchURLs {
                 prefetching.remove(url)
@@ -259,10 +276,13 @@ final class GoodreadsImportInbox {
         return true
     }
 
-    private func runPrefetch(_ url: URL, service: BookMetadataService) async {
-        defer { prefetching.remove(url) }
+    private func runPrefetch(_ url: URL, service: BookMetadataService, generation: Int) async {
+        defer {
+            if prefetchGeneration == generation { prefetching.remove(url) }
+        }
         do {
             let candidate = try await service.importFromGoodreads(url: url)
+            guard !Task.isCancelled, prefetchGeneration == generation else { return }
             var resolved: SharedImportInbox.PendingImport?
             let written = SharedImportInbox.update(url, defaults: defaults) { entry in
                 entry.apply(candidate)
@@ -273,7 +293,7 @@ final class GoodreadsImportInbox {
                 spliceInPlace(resolved)
             }
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, prefetchGeneration == generation {
                 failedThisSession.insert(url)
             }
             let nsError = error as NSError
