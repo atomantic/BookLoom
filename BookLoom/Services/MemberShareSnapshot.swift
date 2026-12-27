@@ -77,6 +77,11 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         self.rsvps = rsvps
     }
 
+    var clubMetaVersion: Date {
+        guard let clubMeta else { return .distantPast }
+        return clubMeta.metadataUpdatedAt ?? capturedAt
+    }
+
     var hasValidStableObjectIDs: Bool {
         submissions.allSatisfy { $0.selectionID.trimmedOrNil != nil }
             && statusOverrides.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
