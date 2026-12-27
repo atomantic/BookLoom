@@ -15,7 +15,7 @@ BookLoom should feel like a quiet operating surface for a reading group: fast to
 
 ## Current Pass
 
-- Tightened shared card/list primitives in `BookLoomDesign.swift`.
+- Tightened shared card/list primitives in `BookLoom/Views/BookLoomColors.swift` and `BookLoom/Views/BookLoomViewModifiers.swift`.
 - Reworked club list and club home dashboards into compact summary bands.
 - Reduced proposal/current row height by shrinking covers, card padding, spacing, and metric tiles.
 - Collapsed Submission Detail from separate Book, Description, Your Rating, Group Ratings, Add Note, and Notes blocks into Details, Ratings, and Notes.
@@ -49,5 +49,5 @@ Settings should remain utilitarian. Keep profile, appearance, welcome replay, sy
 - Add lightweight SwiftUI previews or snapshot-friendly fixtures for Clubs, Club Home, Submission Detail, and Add Book in populated and empty states.
 - Add meeting date and reminder UI as compact metadata on the current read, not a new top-level screen.
 - Add member list and sharing health as a small club-home surface, with full invite management behind the existing Invite action.
-- Review macOS navigation after the content model stabilizes. A sidebar may make sense once clubs, members, and meetings become deeper than the current two-tab app.
+- Review macOS navigation after the content model stabilizes. macOS currently uses a sidebar with Shelf, Club, Polls, Discussions, Schedule, and Settings; regular-width iPad uses the same sidebar without Polls, and iPhone has Shelf, Club, Discussions, Schedule, and Settings tabs.
 - Capture App Store screenshots only after the density pass and meeting/reminder surfaces are stable.
