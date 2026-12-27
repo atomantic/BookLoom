@@ -125,6 +125,58 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertFalse(ShareAcceptance.isRetryable(removedShare))
     }
 
+    func testPartialCloudKitFailuresUseNestedCauseForMessageAndRetryability() {
+        let recordID = CKRecord.ID(recordName: "Share-Test")
+        let wrappedPermissionFailure = NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+            CKPartialErrorsByItemIDKey: [
+                recordID: NSError(domain: CKErrorDomain, code: CKError.permissionFailure.rawValue)
+            ]
+        ])
+        XCTAssertTrue(ShareAcceptance.failureMessage(for: wrappedPermissionFailure).contains("new invitation"))
+        XCTAssertFalse(ShareAcceptance.isRetryable(wrappedPermissionFailure))
+
+        let wrappedNetworkFailure = NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+            CKPartialErrorsByItemIDKey: [
+                recordID: NSError(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)
+            ]
+        ])
+        XCTAssertTrue(ShareAcceptance.failureMessage(for: wrappedNetworkFailure).contains("internet connection"))
+        XCTAssertTrue(ShareAcceptance.isRetryable(wrappedNetworkFailure))
+
+        let urlFailure = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        XCTAssertTrue(ShareAcceptance.failureMessage(for: urlFailure).contains("internet connection"))
+        let cancelledRequest = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
+        XCTAssertFalse(ShareAcceptance.failureMessage(for: cancelledRequest).contains("internet connection"))
+    }
+
+    func testNetworkFailureRemainsRetryableWhenAnotherPartialItemIsTerminal() {
+        let firstID = CKRecord.ID(recordName: "Share-Test-1")
+        let secondID = CKRecord.ID(recordName: "Share-Test-2")
+        let terminalFailure = NSError(domain: CKErrorDomain, code: CKError.unknownItem.rawValue)
+        let networkFailure = NSError(domain: CKErrorDomain, code: CKError.networkFailure.rawValue)
+        let errors = [
+            NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+                CKPartialErrorsByItemIDKey: [firstID: terminalFailure, secondID: networkFailure]
+            ]),
+            NSError(domain: CKErrorDomain, code: CKError.partialFailure.rawValue, userInfo: [
+                CKPartialErrorsByItemIDKey: [firstID: networkFailure, secondID: terminalFailure]
+            ])
+        ]
+
+        for error in errors {
+            XCTAssertTrue(ShareAcceptance.failureMessage(for: error).contains("internet connection"))
+            XCTAssertTrue(ShareAcceptance.isRetryable(error))
+        }
+    }
+
+    func testDeletedAndRevokedShareErrorsAreNotRetryable() {
+        for code in [CKError.unknownItem, .zoneNotFound, .userDeletedZone] {
+            let error = NSError(domain: CKErrorDomain, code: code.rawValue)
+            XCTAssertTrue(ShareAcceptance.failureMessage(for: error).contains("new invitation"))
+            XCTAssertFalse(ShareAcceptance.isRetryable(error), "\(code) should not be retried")
+        }
+    }
+
     func testEnqueuedBeforeConfigurationStartsWhenConfigured() async {
         let queue = ShareAcceptanceQueue<String>(identifier: { $0 })
         XCTAssertTrue(queue.enqueue("early-share"))

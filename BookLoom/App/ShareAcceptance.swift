@@ -198,18 +198,16 @@ enum ShareAcceptance {
             return sharingError.errorDescription ?? genericFailureMessage
         }
 
-        let nsError = error as NSError
-        guard nsError.domain == CKErrorDomain else { return genericFailureMessage }
-        switch nsError.code {
-        case CKError.notAuthenticated.rawValue:
+        switch classify(error) {
+        case .notAuthenticated:
             return "Sign in to iCloud in Settings, then try joining the book club again."
-        case CKError.accountTemporarilyUnavailable.rawValue:
+        case .accountTemporarilyUnavailable:
             return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
-        case CKError.networkUnavailable.rawValue, CKError.networkFailure.rawValue:
-            return "BookLoom couldn’t reach iCloud. Check your internet connection, then try again."
-        case CKError.permissionFailure.rawValue:
-            return "This invitation no longer grants access to the book club. Ask its owner for a new invitation."
-        default:
+        case .networkUnavailable:
+            return networkFailureMessage
+        case .invitationExpired:
+            return expiredInvitationMessage
+        case .unknown:
             return genericFailureMessage
         }
     }
@@ -223,8 +221,79 @@ enum ShareAcceptance {
                 break
             }
         }
+        return classify(error) != .invitationExpired
+    }
+
+    private enum FailureKind: Equatable {
+        case notAuthenticated
+        case accountTemporarilyUnavailable
+        case networkUnavailable
+        case invitationExpired
+        case unknown
+    }
+
+    /// Explicit precedence keeps a mixed batch failure's message consistent
+    /// with its retryability, regardless of dictionary iteration order. A
+    /// transient item error takes priority over a terminal error from another
+    /// item, so retrying the invitation is not blocked by an unrelated record.
+    private static func classify(_ error: Error) -> FailureKind {
+        let candidates = expandedErrors(error)
+        if candidates.contains(where: isNotAuthenticatedError) { return .notAuthenticated }
+        if candidates.contains(where: isAccountTemporarilyUnavailableError) { return .accountTemporarilyUnavailable }
+        if candidates.contains(where: isNetworkFailure) { return .networkUnavailable }
+        if candidates.contains(where: isExpiredInvitationError) { return .invitationExpired }
+        return .unknown
+    }
+
+    private static func isExpiredInvitationError(_ error: Error) -> Bool {
         let nsError = error as NSError
-        return !(nsError.domain == CKErrorDomain && nsError.code == CKError.permissionFailure.rawValue)
+        guard nsError.domain == CKErrorDomain else { return false }
+        return [
+            CKError.permissionFailure.rawValue,
+            CKError.unknownItem.rawValue,
+            CKError.zoneNotFound.rawValue,
+            CKError.userDeletedZone.rawValue
+        ].contains(nsError.code)
+    }
+
+    private static func isNotAuthenticatedError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.notAuthenticated.rawValue
+    }
+
+    private static func isAccountTemporarilyUnavailableError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == CKErrorDomain && nsError.code == CKError.accountTemporarilyUnavailable.rawValue
+    }
+
+    private static func isNetworkFailure(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == CKErrorDomain {
+            return nsError.code == CKError.networkUnavailable.rawValue || nsError.code == CKError.networkFailure.rawValue
+        }
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        return [
+            NSURLErrorNotConnectedToInternet,
+            NSURLErrorNetworkConnectionLost,
+            NSURLErrorCannotFindHost,
+            NSURLErrorCannotConnectToHost,
+            NSURLErrorDNSLookupFailed,
+            NSURLErrorTimedOut
+        ].contains(nsError.code)
+    }
+
+    private static let networkFailureMessage =
+        "BookLoom couldn’t reach iCloud. Check your internet connection, then try again."
+    private static let expiredInvitationMessage =
+        "This invitation no longer grants access to the book club. Ask its owner for a new invitation."
+
+    /// CloudKit batch failures wrap item errors in `CKPartialErrorsByItemIDKey`.
+    /// Keep the outer error first, then inspect nested item errors in turn.
+    private static func expandedErrors(_ error: Error) -> [Error] {
+        let nsError = error as NSError
+        let nested = (nsError.userInfo[CKPartialErrorsByItemIDKey] as? [AnyHashable: Error])?
+            .values.flatMap { expandedErrors($0) } ?? []
+        return [error] + nested
     }
 
     private static let genericFailureMessage =
