@@ -353,6 +353,32 @@ extension MemberShareSnapshotStore {
             }
         }
 
+        let previousNotificationCursor = club.lastSharedSnapshotAt
+        var newRatings: [MemberShareSnapshot.RatingPayload] = []
+        var newNotes: [MemberShareSnapshot.NotePayload] = []
+        if previousNotificationCursor != nil {
+            // A future cursor from an older client cannot tell us which
+            // activities we have seen. Use the existing rows so we can recover
+            // unseen activity and avoid repeats while the cursor catches up.
+            var previousRatingDatesByKey: [String: Date] = [:]
+            var previousNoteKeys = Set<String>()
+            for submission in localSubmissions {
+                for rating in submission.ratings ?? [] {
+                    let key = "\(submission.selectionID)|\(memberKey(rating.memberID))"
+                    previousRatingDatesByKey[key] = max(previousRatingDatesByKey[key] ?? .distantPast, rating.createdAt)
+                }
+                for note in submission.notes ?? [] {
+                    let key = "\(submission.selectionID)|\(memberKey(note.memberID))|\(note.createdAt.timeIntervalSince1970)"
+                    previousNoteKeys.insert(key)
+                }
+            }
+            newRatings = ratingsByKey.compactMap { key, rating in
+                if let previousDate = previousRatingDatesByKey[key], previousDate >= rating.createdAt { return nil }
+                return rating
+            }
+            newNotes = notesByKey.compactMap { key, note in previousNoteKeys.contains(key) ? nil : note }
+        }
+
         let deletedSubmissionIDs = Set(deletionsByID.keys)
         var deletedCoverURLs: [String] = []
         for selectionID in deletedSubmissionIDs {
@@ -848,7 +874,7 @@ extension MemberShareSnapshotStore {
         // 12. Notification events (only after we have a baseline snapshot —
         //     never on first import or we'd flood the user).
         var notificationEvents: [BookLoomNotificationEvent]
-        if let baseline = club.lastSharedSnapshotAt {
+        if let baseline = previousNotificationCursor {
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
                 previousSubmissionIDs: previousSubmissionIDs,
@@ -858,14 +884,14 @@ extension MemberShareSnapshotStore {
                 previousMeetingIDs: preMergeMeetingIDs,
                 canonicalSubmissions: Array(canonicalSubmissions.values),
                 canonicalStatusOverrides: Array(latestStatusOverridesByID.values),
-                canonicalRatings: Array(ratingsByKey.values),
-                canonicalNotes: Array(notesByKey.values),
+                canonicalRatings: newRatings,
+                canonicalNotes: newNotes,
                 canonicalPrompts: Array(canonicalPrompts.values),
                 canonicalPolls: Array(canonicalPolls.values),
                 canonicalMeetings: Array(canonicalMeetings.values),
                 localMemberID: localMemberID,
                 localMemberIDs: club.relatedMemberIDs(to: localMemberID),
-                sinceCapturedAt: min(baseline, now)
+                sinceCapturedAt: baseline <= now ? baseline : nil
             )
         } else {
             notificationEvents = []

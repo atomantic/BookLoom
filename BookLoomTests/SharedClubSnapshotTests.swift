@@ -4693,6 +4693,13 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(submission.title, "Revised title")
         XCTAssertEqual(submission.coverURL, "https://example.com/member-eve.jpg")
         XCTAssertTrue(events.contains { $0.kind == .selection })
+
+        events.removeAll()
+        try MemberShareSnapshotStore.merge(
+            snapshots: [owner, future, valid], into: club, context: context, localMemberID: "member-eve", now: now,
+            notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertFalse(events.contains { $0.kind == .selection })
     }
 
     func test_futureSubmissionOverridesCannotReplaceOrPrunePendingLocalOverrides() throws {
@@ -4832,6 +4839,32 @@ final class SharedClubSnapshotTests: XCTestCase {
             "Rated Book has new ratings or notes.",
             "Noted Book has new ratings or notes."
         ])
+
+        // Simulate a cursor persisted by a client before it bounded capture time.
+        club.lastSharedSnapshotAt = .distantFuture
+        let recovered = MemberShareSnapshot(
+            capturedAt: .distantFuture,
+            authorMemberID: "member-bob",
+            authorName: "Bob",
+            notes: [MemberShareSnapshot.NotePayload(
+                submissionSelectionID: "book-rated", memberID: "member-bob", memberName: "Bob",
+                text: "I read it too", createdAt: activityAt.addingTimeInterval(10)
+            )]
+        )
+        events.removeAll()
+        try MemberShareSnapshotStore.merge(
+            snapshots: [recovered, activity], into: club, context: context, localMemberID: "member-eve",
+            now: now.addingTimeInterval(50), notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertEqual(club.lastSharedSnapshotAt, activityAt)
+        XCTAssertEqual(events.filter { $0.kind == .discussion }.map(\.body), ["Rated Book has new ratings or notes."])
+
+        events.removeAll()
+        try MemberShareSnapshotStore.merge(
+            snapshots: [recovered, activity], into: club, context: context, localMemberID: "member-eve",
+            now: now.addingTimeInterval(50), notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertFalse(events.contains { $0.kind == .discussion })
     }
 
     private func submissionOverrideSnapshot(
