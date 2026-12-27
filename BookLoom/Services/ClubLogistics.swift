@@ -513,15 +513,25 @@ struct ClubMemberDigest: Identifiable, Equatable {
 }
 
 enum ClubMemberCollector {
+    private struct Accumulator {
+        var representativeID: String
+        var memberIDs: Set<String>
+        var rosterName: String?
+        var activityName: String?
+        var activityCount: Int
+    }
+
     static func collect(from club: BookClub) -> [ClubMemberDigest] {
-        var members: [String: (representativeID: String, memberIDs: Set<String>, name: String, activityCount: Int)] = [:]
+        var members: [String: Accumulator] = [:]
         let removedPersonKeys = Set(club.removedMemberIDs.map(club.canonicalMemberKey))
 
-        func insert(memberID: String, memberName: String, activity: Int = 1) {
-            let trimmedName = memberName.trimmedOrNil ?? "Unknown member"
+        /// `memberName` is nil when the row's name belongs to someone else (a meeting's typed host).
+        /// Such rows still count as activity for `memberID`, but never supply its name.
+        func insert(memberID: String, memberName: String?, activity: Int = 1, isRoster: Bool = false) {
+            let trimmedName = memberName?.trimmedOrNil
             let resolvedMemberID = memberID.trimmedOrNil
             let key = resolvedMemberID.map(club.canonicalMemberKey)
-                ?? "\(ClubMemberDigest.nameOnlyPrefix)\(trimmedName.lowercased())"
+                ?? "\(ClubMemberDigest.nameOnlyPrefix)\((trimmedName ?? "Unknown member").lowercased())"
             guard !removedPersonKeys.contains(key) else { return }
             let existing = members[key]
             var memberIDs = existing?.memberIDs ?? []
@@ -536,10 +546,11 @@ enum ClubMemberCollector {
                     ?? resolvedMemberID
                     ?? key
             }
-            members[key] = (
+            members[key] = Accumulator(
                 representativeID: representativeID,
                 memberIDs: memberIDs,
-                name: existing?.name.trimmedOrNil ?? trimmedName,
+                rosterName: isRoster ? (existing?.rosterName ?? trimmedName) : existing?.rosterName,
+                activityName: isRoster ? existing?.activityName : (existing?.activityName ?? trimmedName),
                 activityCount: (existing?.activityCount ?? 0) + activity
             )
         }
@@ -555,7 +566,9 @@ enum ClubMemberCollector {
         }
 
         for meeting in club.allMeetings {
-            insert(memberID: meeting.hostMemberID, memberName: meeting.hostName)
+            // The typed host name is free text. Only the scheduler's ID identifies a person.
+            let hasHostID = meeting.hostMemberID.trimmedOrNil != nil
+            insert(memberID: meeting.hostMemberID, memberName: hasHostID ? nil : meeting.hostName)
             for rsvp in meeting.rsvps ?? [] {
                 insert(memberID: rsvp.memberID, memberName: rsvp.memberName)
             }
@@ -568,7 +581,7 @@ enum ClubMemberCollector {
         }
 
         for (memberID, name) in club.knownMemberRoster {
-            insert(memberID: memberID, memberName: name, activity: 0)
+            insert(memberID: memberID, memberName: name, activity: 0, isRoster: true)
         }
 
         return members
@@ -576,7 +589,7 @@ enum ClubMemberCollector {
                 ClubMemberDigest(
                     id: $0.value.representativeID,
                     memberIDs: $0.value.memberIDs,
-                    name: $0.value.name,
+                    name: $0.value.rosterName ?? $0.value.activityName ?? "Unknown member",
                     activityCount: $0.value.activityCount
                 )
             }
