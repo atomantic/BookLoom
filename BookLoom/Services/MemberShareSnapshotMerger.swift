@@ -354,11 +354,12 @@ extension MemberShareSnapshotStore {
         }
 
         let previousCaptureAt = club.lastSharedSnapshotAt
+        let previousValidCaptureAt = previousCaptureAt.flatMap { $0 <= now ? $0 : nil }
         var newRatings: [MemberShareSnapshot.RatingPayload] = []
         var newNotes: [MemberShareSnapshot.NotePayload] = []
         if previousCaptureAt != nil {
-            // A snapshot's capture date cannot tell us which activities we
-            // have seen. Compare the rows so delayed activity can notify once.
+            // Existing rows suppress repeat alerts while recovering from a
+            // previously persisted future capture that cannot serve as a cutoff.
             var previousRatingDatesByKey: [String: Date] = [:]
             var previousNoteKeys = Set<String>()
             for submission in localSubmissions {
@@ -891,7 +892,7 @@ extension MemberShareSnapshotStore {
                 canonicalMeetings: Array(canonicalMeetings.values),
                 localMemberID: localMemberID,
                 localMemberIDs: club.relatedMemberIDs(to: localMemberID),
-                sinceCapturedAt: nil
+                sinceCapturedAt: previousValidCaptureAt
             )
         } else {
             notificationEvents = []
@@ -909,11 +910,14 @@ extension MemberShareSnapshotStore {
             }
         }
 
-        // Preserve the last trustworthy capture when all current snapshots
-        // come from clocks that are ahead.
+        // Keep a trustworthy cutoff when snapshots arrive out of order or
+        // omit activity. Replaying an older snapshot should not notify again.
         let latestCaptureAt = activeSnapshots.lazy.map(\.capturedAt).filter { $0 <= now }.max()
-        let previousValidCaptureAt = previousCaptureAt.flatMap { $0 <= now ? $0 : nil }
-        club.lastSharedSnapshotAt = latestCaptureAt ?? previousValidCaptureAt ?? now
+        if let previousValidCaptureAt, let latestCaptureAt {
+            club.lastSharedSnapshotAt = max(previousValidCaptureAt, latestCaptureAt)
+        } else {
+            club.lastSharedSnapshotAt = previousValidCaptureAt ?? latestCaptureAt ?? now
+        }
 
         let activePersonKeys = Set(activeSnapshots.map { memberKey($0.authorMemberID) })
             .union(preservedPersonKeys)

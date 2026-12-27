@@ -4819,9 +4819,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(club.lastSharedSnapshotAt, now)
 
-        // The first trustworthy snapshot can carry activity queued before
-        // the future-only refresh.
-        let activityAt = now.addingTimeInterval(-25)
+        // A future-only refresh must leave a cutoff that subsequent activity can pass.
+        let activityAt = now.addingTimeInterval(25)
         let activity = MemberShareSnapshot(
             capturedAt: activityAt,
             authorMemberID: "member-alex",
@@ -4872,6 +4871,27 @@ final class SharedClubSnapshotTests: XCTestCase {
         events.removeAll()
         try MemberShareSnapshotStore.merge(
             snapshots: [recovered, activity], into: club, context: context, localMemberID: "member-eve",
+            now: now.addingTimeInterval(50), notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertFalse(events.contains { $0.kind == .discussion })
+
+        // An older snapshot can temporarily remove Alex's activity. Its replay
+        // should still be quiet when the later copy brings those rows back.
+        let older = MemberShareSnapshot(
+            capturedAt: now,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: activity.submissions
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [older, recovered], into: club, context: context, localMemberID: "member-eve",
+            now: now.addingTimeInterval(50), notify: { _ in }
+        )
+        XCTAssertEqual(club.lastSharedSnapshotAt, activityAt)
+        XCTAssertTrue(club.submissions?.first { $0.selectionID == "book-rated" }?.ratings?.isEmpty == true)
+        XCTAssertTrue(club.submissions?.first { $0.selectionID == "book-noted" }?.notes?.isEmpty == true)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [activity, recovered], into: club, context: context, localMemberID: "member-eve",
             now: now.addingTimeInterval(50), notify: { events.append(contentsOf: $0) }
         )
         XCTAssertFalse(events.contains { $0.kind == .discussion })
