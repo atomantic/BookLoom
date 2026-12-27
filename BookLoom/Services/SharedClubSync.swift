@@ -488,6 +488,7 @@ enum SharedClubSync {
                 )
                 context.delete(club)
                 if saveOrLog(context, club: club, what: "orphan-club delete") {
+                    clearPerZoneOverrideStores(forZone: zoneName)
                     PendingPublishStore.remove(zoneName)
                     MeetingReminderScheduler.removeClubReminders(zoneName: zoneName, matching: reminderMarkers)
                     BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
@@ -737,10 +738,14 @@ enum SharedClubSync {
     static func clearLocalZoneSyncState(zoneName: String) {
         queuedPublishes.removeValue(forKey: zoneName)
         SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
+        clearPerZoneOverrideStores(forZone: zoneName)
+        PendingPublishStore.remove(zoneName)
+    }
+
+    private static func clearPerZoneOverrideStores(forZone zoneName: String) {
         StatusOverrideStore.clear(forZone: zoneName)
         SubmissionDetailsOverrideStore.clear(forZone: zoneName)
         SubmissionDeletionStore.clear(forZone: zoneName)
-        PendingPublishStore.remove(zoneName)
         PollOverrideStore.clear(forZone: zoneName)
         MeetingOverrideStore.clear(forZone: zoneName)
     }
