@@ -64,9 +64,14 @@ extension BookCoverCache {
         do {
             // The clean context still sees what a pending edit would roll back to.
             var references = SharedImportInbox.peekAll(defaults: importDefaults).compactMap(\.coverURLString)
+            let manualCoverMarker = "\(manualCoverHost)/"
             for store in [context, ModelContext(context.container)] {
-                references += try store.fetch(FetchDescriptor<LibraryBook>()).map(\.coverURL)
-                references += try store.fetch(FetchDescriptor<BookSubmission>()).map(\.coverURL)
+                references += try store.fetch(FetchDescriptor<LibraryBook>(
+                    predicate: #Predicate { $0.coverURL.localizedStandardContains(manualCoverMarker) }
+                )).map(\.coverURL)
+                references += try store.fetch(FetchDescriptor<BookSubmission>(
+                    predicate: #Predicate { $0.coverURL.localizedStandardContains(manualCoverMarker) }
+                )).map(\.coverURL)
             }
             orphans.subtract(references.compactMap(manualCoverIdentifier(from:)))
         } catch {

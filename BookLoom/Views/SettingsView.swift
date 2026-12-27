@@ -92,7 +92,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes every club, proposal, rating, note, meeting, and poll on this device. Owned clubs are deleted from iCloud; clubs you joined are left. This can't be undone.")
+            Text("Deletes clubs and their proposals, ratings, notes, discussion prompts, meetings, and polls; your Personal Shelf books; pending Imports; and preferences across this device and iCloud. Owned shared clubs are deleted for everyone. Clubs you joined are left, but your shared contributions are removed. This can't be undone.")
         }
         .alert(resetAlertTitle, isPresented: Binding(
             get: { resetErrorMessage != nil },
@@ -374,7 +374,7 @@ private struct DataResetCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Delete all of your local clubs and remove the matching iCloud data. The app returns to first-launch state.")
+            Text("Reset deletes all clubs, your Personal Shelf, pending Imports, and settings from this device and iCloud. BookLoom returns to first-launch state.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

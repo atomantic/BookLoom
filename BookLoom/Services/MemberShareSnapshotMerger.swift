@@ -1173,20 +1173,20 @@ extension MemberShareSnapshotStore {
         existingChildren: (Parent) -> [Existing],
         existingKey: (Existing) -> String,
         existingMemberID: (Existing) -> String,
+        existingTimestamp: (Existing) -> Date,
+        canonicalTimestamp: (Payload) -> Date,
         canonicalKey: (Payload) -> String,
         canonicalMemberID: (Payload) -> String,
         localMemberID: String,
         isPreservedAuthor: (String) -> Bool,
-        memberKey: (String) -> String,
         context: ModelContext,
-        update: (Existing, Payload, String) -> Void,
-        insert: (Parent, Payload, String) -> Void
+        update: (Existing, Payload) -> Void,
+        insert: (Parent, Payload) -> Void
     ) {
         var canonicalByParent: [String: [Payload]] = [:]
         for payload in canonical.values {
             canonicalByParent[canonicalParentKey(payload), default: []].append(payload)
         }
-        let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
         for parent in parents {
             let canonicalForParent = canonicalByParent[parentKey(parent)] ?? []
             let canonicalByKey = Dictionary(
@@ -1197,8 +1197,11 @@ extension MemberShareSnapshotStore {
             let existingByKey = Dictionary(grouping: existing, by: existingKey)
 
             for (key, duplicates) in existingByKey {
-                let keeper = duplicates.first(where: { existingMemberID($0) == localMemberID })
-                    ?? duplicates.last!
+                guard let keeper = duplicates.max(by: { lhs, rhs in
+                    let left = existingTimestamp(lhs), right = existingTimestamp(rhs)
+                    if left != right { return left < right }
+                    return existingMemberID(lhs) != localMemberID && existingMemberID(rhs) == localMemberID
+                }) else { continue }
                 for duplicate in duplicates where duplicate.persistentModelID != keeper.persistentModelID {
                     context.delete(duplicate)
                 }
@@ -1211,23 +1214,19 @@ extension MemberShareSnapshotStore {
                     }
                     continue
                 }
-                let payloadMemberID = canonicalMemberID(payload)
-                let storedMemberID = memberKey(payloadMemberID) == localPersonKey
-                    ? localMemberID
-                    : payloadMemberID
-                if payloadMemberID == localMemberID,
-                   existingMemberID(keeper) == localMemberID {
-                    continue
+                let keeperID = existingMemberID(keeper)
+                if keeperID == localMemberID, canonicalMemberID(payload) == localMemberID { continue }
+                // A private-sync edit on a bound device may be newer than its
+                // published snapshot. Keep that row and its author until publication.
+                if isPreservedAuthor(keeperID) {
+                    let stored = existingTimestamp(keeper), published = canonicalTimestamp(payload)
+                    if stored > published || (stored == published && keeperID == localMemberID) { continue }
                 }
-                update(keeper, payload, storedMemberID)
+                update(keeper, payload)
             }
 
             for payload in canonicalForParent where existingByKey[canonicalKey(payload)] == nil {
-                let payloadMemberID = canonicalMemberID(payload)
-                let storedMemberID = memberKey(payloadMemberID) == localPersonKey
-                    ? localMemberID
-                    : payloadMemberID
-                insert(parent, payload, storedMemberID)
+                insert(parent, payload)
             }
         }
     }
@@ -1248,21 +1247,22 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.ratings ?? [] },
             existingKey: { memberKey($0.memberID) },
             existingMemberID: \.memberID,
+            existingTimestamp: \.createdAt,
+            canonicalTimestamp: \.createdAt,
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
             isPreservedAuthor: isPreservedAuthor,
-            memberKey: memberKey,
             context: context,
-            update: { rating, payload, storedMemberID in
-                rating.memberID = storedMemberID
+            update: { rating, payload in
+                rating.memberID = payload.memberID
                 rating.memberName = payload.memberName
                 rating.stars = payload.stars
                 rating.createdAt = payload.createdAt
             },
-            insert: { submission, payload, storedMemberID in
+            insert: { submission, payload in
                 let rating = Rating(
-                    memberID: storedMemberID,
+                    memberID: payload.memberID,
                     memberName: payload.memberName,
                     stars: payload.stars,
                     createdAt: payload.createdAt
@@ -1295,20 +1295,21 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.notes ?? [] },
             existingKey: { noteKey(memberKey($0.memberID), $0.createdAt) },
             existingMemberID: \.memberID,
+            existingTimestamp: \.createdAt,
+            canonicalTimestamp: \.createdAt,
             canonicalKey: { noteKey(memberKey($0.memberID), $0.createdAt) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
             isPreservedAuthor: isPreservedAuthor,
-            memberKey: memberKey,
             context: context,
-            update: { note, payload, storedMemberID in
-                note.memberID = storedMemberID
+            update: { note, payload in
+                note.memberID = payload.memberID
                 note.memberName = payload.memberName
                 note.text = payload.text
             },
-            insert: { submission, payload, storedMemberID in
+            insert: { submission, payload in
                 let note = BookNote(
-                    memberID: storedMemberID,
+                    memberID: payload.memberID,
                     memberName: payload.memberName,
                     text: payload.text,
                     createdAt: payload.createdAt
@@ -1338,21 +1339,22 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.votes ?? [] },
             existingKey: { memberKey($0.memberID) },
             existingMemberID: \.memberID,
+            existingTimestamp: \.updatedAt,
+            canonicalTimestamp: \.updatedAt,
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
             isPreservedAuthor: isPreservedAuthor,
-            memberKey: memberKey,
             context: context,
-            update: { vote, payload, storedMemberID in
-                vote.memberID = storedMemberID
+            update: { vote, payload in
+                vote.memberID = payload.memberID
                 vote.memberName = payload.memberName
                 vote.rankedSubmissionIDsRaw = payload.rankedSubmissionIDsRaw
                 vote.updatedAt = payload.updatedAt
             },
-            insert: { poll, payload, storedMemberID in
+            insert: { poll, payload in
                 let vote = BookVote(
-                    memberID: storedMemberID,
+                    memberID: payload.memberID,
                     memberName: payload.memberName,
                     rankedSubmissionIDs: SelectionPoll.decodeIDs(payload.rankedSubmissionIDsRaw),
                     updatedAt: payload.updatedAt
@@ -1382,22 +1384,23 @@ extension MemberShareSnapshotStore {
             existingChildren: { $0.rsvps ?? [] },
             existingKey: { memberKey($0.memberID) },
             existingMemberID: \.memberID,
+            existingTimestamp: \.updatedAt,
+            canonicalTimestamp: \.updatedAt,
             canonicalKey: { memberKey($0.memberID) },
             canonicalMemberID: \.memberID,
             localMemberID: localMemberID,
             isPreservedAuthor: isPreservedAuthor,
-            memberKey: memberKey,
             context: context,
-            update: { rsvp, payload, storedMemberID in
-                rsvp.memberID = storedMemberID
+            update: { rsvp, payload in
+                rsvp.memberID = payload.memberID
                 rsvp.memberName = payload.memberName
                 rsvp.statusRaw = payload.statusRaw
                 rsvp.bringingNote = payload.bringingNote
                 rsvp.updatedAt = payload.updatedAt
             },
-            insert: { meeting, payload, storedMemberID in
+            insert: { meeting, payload in
                 let rsvp = MeetingRSVP(
-                    memberID: storedMemberID,
+                    memberID: payload.memberID,
                     memberName: payload.memberName,
                     status: MeetingRSVPStatus(rawValue: payload.statusRaw) ?? .attending,
                     bringingNote: payload.bringingNote,

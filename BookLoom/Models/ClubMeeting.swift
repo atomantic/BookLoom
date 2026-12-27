@@ -115,12 +115,12 @@ final class ClubMeeting {
     @discardableResult
     func upsertRSVP(memberID: String, memberName: String, status: MeetingRSVPStatus, bringingNote: String = "") -> MeetingRSVP {
         let normalizedID = memberID.trimmedOrNil ?? memberName.trimmed
-        if let existing = (rsvps ?? []).first(where: { $0.matches(memberID: normalizedID, memberName: memberName) }) {
+        if let existing = rsvp(for: memberID, memberName: memberName) {
             existing.memberID = normalizedID
             existing.memberName = memberName
             existing.status = status
             existing.bringingNote = bringingNote.trimmed
-            existing.updatedAt = .now
+            existing.updatedAt = max(.now, existing.updatedAt.addingTimeInterval(0.001))
             return existing
         }
 
@@ -139,7 +139,9 @@ final class ClubMeeting {
 
     func rsvp(for memberID: String, memberName: String) -> MeetingRSVP? {
         let normalizedID = memberID.trimmedOrNil ?? memberName.trimmed
-        return (rsvps ?? []).first { $0.matches(memberID: normalizedID, memberName: memberName) }
+        return MemberIdentityMatch.newest(
+            in: rsvps, club: bookClub, memberID: normalizedID, memberName: memberName, timestamp: \.updatedAt
+        )
     }
 
     private static let allowedReminderOffsets = Set(MeetingReminderOffset.allCases.map(\.rawValue))
@@ -164,7 +166,7 @@ final class ClubMeeting {
 }
 
 @Model
-final class MeetingRSVP {
+final class MeetingRSVP: MemberContribution {
     var memberID: String = ""
     var memberName: String = ""
     var statusRaw: String = MeetingRSVPStatus.attending.rawValue
@@ -190,14 +192,5 @@ final class MeetingRSVP {
     var status: MeetingRSVPStatus {
         get { MeetingRSVPStatus(rawValue: statusRaw) ?? .attending }
         set { statusRaw = newValue.rawValue }
-    }
-
-    func matches(memberID: String, memberName: String) -> Bool {
-        MemberIdentityMatch.matches(
-            storedMemberID: self.memberID,
-            storedMemberName: self.memberName,
-            memberID: memberID,
-            memberName: memberName
-        )
     }
 }

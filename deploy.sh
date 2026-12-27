@@ -16,6 +16,47 @@ set -euo pipefail
 # Build number is auto-incremented in project.yml; XcodeGen regenerates the
 # Xcode project before each build.
 
+usage() {
+    cat <<'EOF'
+Usage: ./deploy.sh [--skip-tests] [--ios] [--macos] [--all]
+       ./deploy.sh --help | -h
+
+With no platform flag, deploy both iOS and macOS to TestFlight.
+--ios / --macos  Select a platform.
+--all            Select both platforms.
+--skip-tests     Skip the selected platforms' unit tests.
+EOF
+}
+
+SHOW_HELP=false
+SKIP_TESTS=false
+BUILD_IOS=false
+BUILD_MACOS=false
+for arg in "$@"; do
+    case "$arg" in
+        --help|-h)    SHOW_HELP=true ;;
+        --skip-tests) SKIP_TESTS=true ;;
+        --ios)        BUILD_IOS=true ;;
+        --macos)      BUILD_MACOS=true ;;
+        --all)        BUILD_IOS=true; BUILD_MACOS=true ;;
+        *)
+            printf 'Unknown argument: %s\n' "$arg" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if $SHOW_HELP; then
+    usage
+    exit 0
+fi
+
+if ! $BUILD_IOS && ! $BUILD_MACOS; then
+    BUILD_IOS=true
+    BUILD_MACOS=true
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -24,9 +65,16 @@ if [ -f .env ]; then
     source .env
     set +a
 else
-    echo "❌ .env file not found. Copy .env.example to .env and fill in values."
+    echo "❌ .env file not found. Copy .env.example to .env and fill in values." >&2
     exit 1
 fi
+
+for name in TEAM_ID APPSTORE_API_KEY_ID APPSTORE_ISSUER_ID APPSTORE_API_PRIVATE_KEY_PATH; do
+    if [ -z "${!name:-}" ]; then
+        echo "❌ Required variable $name is missing or empty. Set it in .env." >&2
+        exit 1
+    fi
+done
 
 # Expand ~ in the key path.
 KEY_PATH="${APPSTORE_API_PRIVATE_KEY_PATH/#\~/$HOME}"
@@ -58,42 +106,15 @@ APP_NAME="BookLoom"
 SCHEME_IOS="BookLoom_iOS"
 SCHEME_MACOS="BookLoom_macOS"
 TEST_BUNDLE_IOS="BookLoomTests_iOS"
+TEST_BUNDLE_MACOS="BookLoomTests_macOS"
 IOS_BUNDLE_ID="net.shadowpuppet.PlotLoom"
 ICLOUD_CONTAINER="iCloud.${IOS_BUNDLE_ID}"
 APP_GROUP_ID="group.net.shadowpuppet.PlotLoom"
-
-SKIP_TESTS=false
-EXPLICIT_IOS=false
-EXPLICIT_MACOS=false
-FAN_OUT=false
-for arg in "$@"; do
-    case "$arg" in
-        --skip-tests) SKIP_TESTS=true ;;
-        --ios)        EXPLICIT_IOS=true ;;
-        --macos)      EXPLICIT_MACOS=true ;;
-        --all)        FAN_OUT=true ;;
-    esac
-done
-
-BUILD_IOS=false
-BUILD_MACOS=false
-if ! $EXPLICIT_IOS && ! $EXPLICIT_MACOS && ! $FAN_OUT; then
-    FAN_OUT=true
-fi
-if $FAN_OUT;        then BUILD_IOS=true; BUILD_MACOS=true; fi
-if $EXPLICIT_IOS;   then BUILD_IOS=true; fi
-if $EXPLICIT_MACOS; then BUILD_MACOS=true; fi
 
 MSG="🎯 Deploying to:"
 $BUILD_IOS   && MSG="$MSG iOS"
 $BUILD_MACOS && MSG="$MSG macOS"
 echo "$MSG"
-
-# Auto-bump build number in project.yml (XcodeGen rewrites .xcodeproj on every
-# generate, so the .yml is the source of truth). Snapshot first so we can roll
-# back on failure.
-ORIG_PROJECT_YML=$(mktemp)
-cp project.yml "$ORIG_PROJECT_YML"
 
 # Query App Store Connect for the highest existing build number for $1
 # (bundle ID). Echos the integer, or 0 on any failure so the caller can
@@ -163,25 +184,33 @@ else
     CURRENT_BUILD=$LOCAL_BUILD
 fi
 NEW_BUILD=$((CURRENT_BUILD + 1))
-echo "📦 Build number: $CURRENT_BUILD → $NEW_BUILD"
-/usr/bin/sed -i '' "s/CURRENT_PROJECT_VERSION: ${LOCAL_BUILD}/CURRENT_PROJECT_VERSION: ${NEW_BUILD}/" project.yml
-
+# Snapshot the build number before updating XcodeGen's source of truth.
+ORIG_PROJECT_YML=$(mktemp)
+cp project.yml "$ORIG_PROJECT_YML"
 DEPLOY_SUCCESS=false
+UPLOADED_ONE=false
 rollback_build_bump() {
-    if [ "$DEPLOY_SUCCESS" = "false" ]; then
-        echo "↩️  Rolling back build number bump (deploy did not complete)..."
-        cp "$ORIG_PROJECT_YML" project.yml 2>/dev/null || true
-        xcodegen generate >/dev/null 2>&1 || true
+    if ! $DEPLOY_SUCCESS; then
+        if $UPLOADED_ONE; then
+            echo "⚠️  Preserving build number $NEW_BUILD in project.yml because an upload already succeeded." >&2
+        else
+            echo "↩️  Rolling back build number bump (no upload succeeded)..."
+            cp "$ORIG_PROJECT_YML" project.yml
+            xcodegen generate >/dev/null 2>&1 || true
+        fi
     fi
     rm -f "$ORIG_PROJECT_YML"
 }
 trap rollback_build_bump EXIT
 
+echo "📦 Build number: $CURRENT_BUILD → $NEW_BUILD"
+/usr/bin/sed -i '' "s/CURRENT_PROJECT_VERSION: ${LOCAL_BUILD}/CURRENT_PROJECT_VERSION: ${NEW_BUILD}/" project.yml
+
 echo "⚙️  Regenerating Xcode project..."
 xcodegen generate >/dev/null
 
-if ! $SKIP_TESTS; then
-    echo "🧪 Running tests..."
+if ! $SKIP_TESTS && $BUILD_IOS; then
+    echo "🧪 Running iOS tests..."
     DESTINATION=$(
         SIMINFO=$(xcrun simctl list devices available -j | python3 -c "
 import json, sys
@@ -219,7 +248,20 @@ for rt in runtimes:
         -configuration Debug \
         CODE_SIGNING_ALLOWED=NO \
         -quiet
-    echo "✅ Tests passed"
+    echo "✅ iOS tests passed"
+fi
+
+if ! $SKIP_TESTS && $BUILD_MACOS; then
+    echo "🧪 Running macOS tests..."
+    xcodebuild test \
+        -project "$PROJECT" \
+        -scheme "$SCHEME_MACOS" \
+        -only-testing:"$TEST_BUNDLE_MACOS" \
+        -destination 'platform=macOS' \
+        -configuration Debug \
+        CODE_SIGNING_ALLOWED=NO \
+        -quiet
+    echo "✅ macOS tests passed"
 fi
 
 rm -rf "$BUILD_DIR"
@@ -243,12 +285,53 @@ EOF
 # Do NOT grep plain "ERROR:" — altool logs transient retry events that recover.
 FAIL_MARKERS="UPLOAD FAILED|Validation failed \(|ERROR ITMS-|product-errors"
 
-UPLOADED_ONE=false
 inter_upload_delay() {
     if $UPLOADED_ONE; then
         echo "⏳ Waiting 60s before next upload to avoid Apple CDN contention..."
         sleep 60
     fi
+}
+
+verify_app_entitlements() {
+    local platform="$1" app_path="$2"
+    codesign -d --entitlements :- "$app_path" | python3 -c '
+import plistlib
+import sys
+from xml.parsers.expat import ExpatError
+
+platform, container, app_group = sys.argv[1:]
+try:
+    entitlements = plistlib.loads(sys.stdin.buffer.read())
+except (plistlib.InvalidFileException, ExpatError):
+    sys.exit(f"❌ Could not read {platform} app entitlements")
+if not isinstance(entitlements, dict):
+    sys.exit(f"❌ Invalid entitlement dictionary in {platform} app")
+
+required = {
+    "com.apple.developer.icloud-container-identifiers": container,
+}
+if platform == "macOS":
+    required.update({
+        "com.apple.security.app-sandbox": True,
+        "com.apple.security.network.client": True,
+        "com.apple.security.files.user-selected.read-only": True,
+    })
+    aps_key = "com.apple.developer.aps-environment"
+else:
+    required["com.apple.security.application-groups"] = app_group
+    aps_key = "aps-environment"
+
+for key, expected in required.items():
+    actual = entitlements.get(key)
+    if expected is True:
+        if actual is not True:
+            sys.exit(f"❌ {platform} app entitlement {key} must be true")
+    elif not isinstance(actual, list) or expected not in actual:
+        sys.exit(f"❌ {platform} app entitlement {key} must contain {expected}")
+
+if entitlements.get(aps_key) not in ("development", "production"):
+    sys.exit(f"❌ {platform} app entitlement {aps_key} must be development or production")
+' "$platform" "$ICLOUD_CONTAINER" "$APP_GROUP_ID"
 }
 
 # --- iOS ---
@@ -298,41 +381,24 @@ if $BUILD_IOS; then
         exit 1
     fi
 
-    if ! codesign -d --entitlements :- "$VERIFY_APP" 2>/dev/null \
-        | grep -q "com.apple.developer.icloud-container-identifiers"; then
-        echo "❌ Exported IPA is missing CloudKit entitlements in the iOS app — aborting"
-        codesign -d --entitlements :- "$VERIFY_APP" 2>&1 | head
-        exit 1
-    fi
-    if ! codesign -d --entitlements :- "$VERIFY_APP" 2>/dev/null \
-        | grep -q "$ICLOUD_CONTAINER"; then
-        echo "❌ Exported IPA is missing the production CloudKit container in the iOS app — aborting"
-        codesign -d --entitlements :- "$VERIFY_APP" 2>&1 | head
-        exit 1
-    fi
-    if ! codesign -d --entitlements :- "$VERIFY_APP" 2>/dev/null \
-        | grep -q "$APP_GROUP_ID"; then
-        echo "❌ Exported IPA is missing App Group entitlements in the iOS app — aborting"
-        codesign -d --entitlements :- "$VERIFY_APP" 2>&1 | head
-        exit 1
-    fi
+    verify_app_entitlements iOS "$VERIFY_APP"
     if ! codesign -d --entitlements :- "$VERIFY_SHARE_EXTENSION" 2>/dev/null \
-        | grep -q "$APP_GROUP_ID"; then
+        | grep -F "$APP_GROUP_ID" >/dev/null; then
         echo "❌ Exported IPA is missing App Group entitlements in the share extension — aborting"
         codesign -d --entitlements :- "$VERIFY_SHARE_EXTENSION" 2>&1 | head
         exit 1
     fi
     if ! security cms -D -i "$VERIFY_APP/embedded.mobileprovision" 2>/dev/null \
-        | grep -q "$APP_GROUP_ID"; then
+        | grep -F "$APP_GROUP_ID" >/dev/null; then
         echo "❌ Exported IPA provisioning profile is missing App Group entitlements in the iOS app — aborting"
         exit 1
     fi
     if ! security cms -D -i "$VERIFY_SHARE_EXTENSION/embedded.mobileprovision" 2>/dev/null \
-        | grep -q "$APP_GROUP_ID"; then
+        | grep -F "$APP_GROUP_ID" >/dev/null; then
         echo "❌ Exported IPA provisioning profile is missing App Group entitlements in the share extension — aborting"
         exit 1
     fi
-    echo "✅ Exported iOS IPA; CloudKit and App Group entitlements verified in signatures and profiles"
+    echo "✅ Exported iOS IPA; CloudKit, App Group and APNs entitlements verified"
 
     inter_upload_delay
     echo "🚀 Uploading iOS to TestFlight..."
@@ -348,8 +414,8 @@ if $BUILD_IOS; then
         echo "❌ iOS upload failed — see errors above"
         exit 1
     fi
-    echo "✅ iOS upload complete!"
     UPLOADED_ONE=true
+    echo "✅ iOS upload complete!"
 fi
 
 # --- macOS ---
@@ -370,6 +436,9 @@ if $BUILD_MACOS; then
         -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID" \
         -quiet
     echo "✅ macOS archive complete"
+
+    verify_app_entitlements macOS "$ARCHIVE_MACOS/Products/Applications/${APP_NAME}.app"
+    echo "✅ macOS archive sandbox, file access, CloudKit and APNs entitlements verified"
 
     echo "📤 Exporting macOS pkg..."
     xcodebuild -exportArchive \
@@ -408,8 +477,8 @@ if $BUILD_MACOS; then
         echo "❌ macOS upload failed — see errors above"
         exit 1
     fi
-    echo "✅ macOS upload complete!"
     UPLOADED_ONE=true
+    echo "✅ macOS upload complete!"
 fi
 
 DEPLOY_SUCCESS=true
