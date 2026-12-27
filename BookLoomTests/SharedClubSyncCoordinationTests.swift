@@ -206,6 +206,60 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertTrue(PendingPublishStore.contains("another-zone"))
     }
 
+    func test_cleanupBeforeDelete_drainsActivePublishAndDropsFollowUps() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        let target = ClubCleanupTarget(club, localMemberID: "member-eve")
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        let publishStarted = AsyncStream<Void>.makeStream()
+        let releasePublish = AsyncStream<Void>.makeStream()
+        service.duringPublish = {
+            publishStarted.continuation.finish()
+            for await _ in releasePublish.stream {}
+            service.events.append("publish finished")
+        }
+
+        func queuePublish() {
+            SharedClubSync.publishIfNeeded(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true
+            )
+        }
+
+        queuePublish()
+        for await _ in publishStarted.stream {}
+        queuePublish()
+
+        let cleanupStarted = AsyncStream<Void>.makeStream()
+        let cleanup = Task { @MainActor in
+            cleanupStarted.continuation.finish()
+            try await SharedClubSync.cleanupBeforeDeleteThrowing(target, localMemberID: "member-eve") { _, _ in
+                service.events.append("cleanup")
+                XCTAssertTrue(PendingPublishStore.contains(target.zoneName))
+                queuePublish()
+                await SharedClubSync.waitForPendingPublishes(zoneName: target.zoneName)
+                throw CKError(.networkUnavailable)
+            }
+        }
+        for await _ in cleanupStarted.stream {}
+        XCTAssertEqual(service.events, ["publish"])
+        releasePublish.continuation.finish()
+
+        do {
+            try await cleanup.value
+            XCTFail("Expected the injected CloudKit failure")
+        } catch let error as CKError {
+            XCTAssertEqual(error.code, .networkUnavailable)
+        }
+
+        XCTAssertEqual(service.events, ["publish", "publish finished", "cleanup"])
+        XCTAssertTrue(PendingPublishStore.contains(target.zoneName))
+        await publish(club, context: context, service: service)
+        XCTAssertEqual(service.events, ["publish", "publish finished", "cleanup", "publish"])
+        XCTAssertFalse(PendingPublishStore.contains(target.zoneName))
+    }
+
     func test_clearOwnedDefaults_removesPendingPublishMarkers() {
         // The hosted app shares this defaults domain: put everything back.
         let defaults = UserDefaults.standard
@@ -993,6 +1047,7 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
     var fetchError: Error?
     var events: [String] = []
     var duringFetch: (() async -> Void)?
+    var duringPublish: (() async -> Void)?
     private var accepted: [ProvenancedMemberSnapshot] = []
 
     func publishMemberSnapshot(
@@ -1001,6 +1056,9 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
         localMemberID: String
     ) async throws {
         events.append("publish")
+        let hook = duringPublish
+        duringPublish = nil
+        await hook?()
         if let publishError { throw publishError }
         accept(snapshot)
     }

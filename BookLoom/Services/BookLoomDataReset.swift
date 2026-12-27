@@ -231,6 +231,10 @@ enum BookLoomDataReset {
             throw error
         }
 
+        // Drop requests for every deleted club before any async cleanup can
+        // suspend or defer because CloudKit is offline.
+        SharedClubSync.cancelQueuedPublishes(for: cleanupTargets)
+
         // The save above is the commit point. Persist separate checkpoints for
         // cache purge and identity/settings erasure so a cache-only retry on
         // next launch never wipes newly created settings, inbox items, or
