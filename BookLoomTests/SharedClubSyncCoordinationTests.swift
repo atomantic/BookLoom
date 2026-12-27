@@ -485,6 +485,62 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club), "A short-circuited publish must not record a failure")
     }
 
+    func test_publishIfNeeded_noOpsForDeletedClub() throws {
+        let (context, club) = try makeStoredSharedClub()
+        let zoneName = club.cloudZoneName
+        context.delete(club)
+        try context.save()
+        XCTAssertNil(club.modelContext)
+
+        SharedClubSync.publishIfNeeded(
+            club,
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve",
+            service: FlakyPublishSnapshotService(),
+            isEnabled: true
+        )
+
+        XCTAssertFalse(PendingPublishStore.contains(zoneName))
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+    }
+
+    func test_refreshIfNeeded_doesNotPublishOrRecordFailureWhenClubDeletedDuringParticipantCountFetch() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.creatorMemberID = "member-owner"
+        try context.save()
+        let zoneName = club.cloudZoneName
+        let service = SuspendedParticipantCountSnapshotService(
+            batch: ownerBatch(for: club)
+        )
+        let refreshTask = Task { @MainActor in
+            await SharedClubSync.refreshIfNeeded(
+                club,
+                context: context,
+                localMemberID: "member-owner",
+                localMemberName: "Owner",
+                service: service,
+                isEnabled: true
+            )
+        }
+
+        guard await XCTWaiter.fulfillment(of: [service.participantCountRequested], timeout: 5) == .completed else {
+            XCTFail("Refresh did not reach the suspended participant-count fetch")
+            service.releaseParticipantCount()
+            _ = await refreshTask.value
+            return
+        }
+
+        context.delete(club)
+        try context.save()
+        XCTAssertNil(club.modelContext)
+        service.releaseParticipantCount()
+        _ = await refreshTask.value
+
+        XCTAssertFalse(PendingPublishStore.contains(zoneName))
+        XCTAssertNil(SharedClubSyncStatus.shared.issue(for: club))
+    }
+
     /// `refreshIfNeeded` is `async`; with sharing disabled it must return
     /// immediately without fetching, deleting the club, or recording a failure.
     func test_refreshIfNeeded_noOpsWhenSharingDisabled() async throws {
@@ -1241,6 +1297,32 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             )
         )
     }
+
+    private func ownerBatch(for club: BookClub) -> MemberSnapshotBatch {
+        let ownerSnapshot = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 5_000),
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            clubMeta: .init(
+                name: club.name,
+                createdAt: club.createdAt,
+                cloudZoneName: club.cloudZoneName,
+                shareParticipantCount: club.shareParticipantCount,
+                creatorMemberID: "member-owner",
+                adminMemberIDs: [],
+                removedMemberIDs: [],
+                memberIdentityBindings: [.init(memberID: "member-owner", cloudKitUserRecordName: "owner-user")],
+                metadataUpdatedAt: Date(timeIntervalSince1970: 5_000),
+                inviteURLString: nil,
+                nameUpdatedAt: Date(timeIntervalSince1970: 5_000)
+            )
+        )
+        return MemberSnapshotBatch(
+            ownerUserRecordName: "owner-user",
+            approvedParticipantUserRecordNames: ["owner-user"],
+            snapshots: [envelope(ownerSnapshot, creator: "owner-user")]
+        )
+    }
 }
 
 private final class UntrustedBatchSnapshotService: MemberSnapshotSyncing {
@@ -1340,4 +1422,35 @@ private final class CapturingAuthorizedBatchSnapshotService: MemberSnapshotSynci
     }
 
     func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 2 }
+}
+
+@MainActor
+private final class SuspendedParticipantCountSnapshotService: MemberSnapshotSyncing {
+    let batch: MemberSnapshotBatch
+    let participantCountRequested = XCTestExpectation(description: "Participant count fetch started")
+    private let releaseCount = AsyncStream<Void>.makeStream()
+
+    init(batch: MemberSnapshotBatch) {
+        self.batch = batch
+    }
+
+    func releaseParticipantCount() {
+        releaseCount.continuation.finish()
+    }
+
+    func publishMemberSnapshot(
+        _ snapshot: MemberShareSnapshot,
+        target: MemberSnapshotSyncTarget,
+        localMemberID: String
+    ) async throws {}
+
+    func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
+        batch
+    }
+
+    func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int {
+        participantCountRequested.fulfill()
+        for await _ in releaseCount.stream {}
+        return 2
+    }
 }
