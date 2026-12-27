@@ -485,7 +485,12 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     func deleteSharedZone(zoneName: String) async throws {
         guard Features.cloudKitSharing else { return }
         let zoneID = CKRecordZone.ID(zoneName: zoneName)
-        _ = try await privateDB.modifyRecordZones(saving: [], deleting: [zoneID])
+        let result = try await privateDB.modifyRecordZones(saving: [], deleting: [zoneID])
+        try CloudKitModifyResultValidator.validate(
+            result.deleteResults,
+            for: zoneID,
+            acceptingFailure: CKZoneAvailability.confirmsRemoval
+        )
         Self.logger.info("🗑 Deleted shared zone \(zoneName, privacy: .public)")
     }
 
@@ -755,7 +760,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         if existing.contains(where: { $0.zoneID.zoneName == zone.zoneID.zoneName }) {
             return
         }
-        _ = try await privateDB.modifyRecordZones(saving: [zone], deleting: [])
+        let result = try await privateDB.modifyRecordZones(saving: [zone], deleting: [])
+        try CloudKitModifyResultValidator.validate(result.saveResults, for: zone.zoneID)
     }
 
     private func existingShare(for rootRecord: CKRecord) async throws -> CKShare? {
@@ -1025,7 +1031,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     }
 
     private func saveRootRecord(_ rootRecord: CKRecord, in database: CKDatabase) async throws {
-        _ = try await database.modifyRecords(saving: [rootRecord], deleting: [])
+        let result = try await database.modifyRecords(saving: [rootRecord], deleting: [])
+        try CloudKitModifyResultValidator.validate(result.saveResults, for: rootRecord.recordID)
     }
 
     /// A publish can race a write from another device. Reapply the local
@@ -1228,6 +1235,24 @@ enum CloudKitErrorDescriber {
             parts.append("partialErrors=[\(details.joined(separator: "; "))]")
         }
         return parts.joined(separator: " ")
+    }
+}
+
+/// CloudKit modify requests can succeed while reporting failures for individual items.
+enum CloudKitModifyResultValidator {
+    static func validate<ID: Hashable, Value>(
+        _ results: [ID: Result<Value, Error>],
+        for requestedID: ID,
+        acceptingFailure: (Error) -> Bool = { _ in false }
+    ) throws {
+        if case .failure(let error)? = results[requestedID], !acceptingFailure(error) {
+            throw error
+        }
+        for (id, result) in results where id != requestedID {
+            if case .failure(let error) = result, !acceptingFailure(error) {
+                throw error
+            }
+        }
     }
 }
 
