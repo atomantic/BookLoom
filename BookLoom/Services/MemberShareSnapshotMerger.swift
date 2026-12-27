@@ -325,7 +325,7 @@ extension MemberShareSnapshotStore {
             for override in snap.meetingOverrides ?? [] {
                 meetingOverridesByID[override.meetingID, default: []].append(override)
             }
-            for rating in snap.ratings {
+            for rating in snap.ratings where Rating.validStars.contains(rating.stars) {
                 let key = "\(rating.submissionSelectionID)|\(memberKey(rating.memberID))"
                 if let existing = ratingsByKey[key], existing.createdAt >= rating.createdAt { continue }
                 ratingsByKey[key] = rating
@@ -662,6 +662,7 @@ extension MemberShareSnapshotStore {
             meeting.meetingID = payload.meetingID
             meeting.hostMemberID = payload.hostMemberID
             meeting.createdAt = payload.createdAt
+            let reminderOffsetsRaw = ClubMeeting.sanitizedReminderOffsetsRaw(payload.reminderOffsetsRaw)
             let shouldApplyCanonicalDetails: Bool = {
                 guard !payloadHasFutureDetails else { return false }
                 guard let existingDetailsRevision else { return true }
@@ -675,7 +676,7 @@ extension MemberShareSnapshotStore {
                     hostName: payload.hostName,
                     location: payload.location,
                     meetingURL: ClubMeeting.sanitizedMeetingURLString(payload.meetingURL),
-                    reminderOffsetsRaw: payload.reminderOffsetsRaw,
+                    reminderOffsetsRaw: reminderOffsetsRaw,
                     agenda: payload.agenda
                 )
                 return payloadKey >= Self.meetingDetailsTieBreaker(meeting)
@@ -686,7 +687,7 @@ extension MemberShareSnapshotStore {
                 meeting.hostName = payload.hostName
                 meeting.location = payload.location
                 meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
-                meeting.reminderOffsetsRaw = payload.reminderOffsetsRaw
+                meeting.reminderOffsetsRaw = reminderOffsetsRaw
                 meeting.agenda = payload.agenda
                 meeting.detailsUpdatedAt = payloadDetailsRevision?.updatedAt
                 meeting.detailsUpdatedByMemberID = payloadDetailsRevision?.actorMemberID
@@ -760,7 +761,7 @@ extension MemberShareSnapshotStore {
                     meeting.hostName = override.hostName
                     meeting.location = override.location
                     meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(override.meetingURL)
-                    meeting.reminderOffsetsRaw = override.reminderOffsetsRaw
+                    meeting.reminderOffsetsRaw = ClubMeeting.sanitizedReminderOffsetsRaw(override.reminderOffsetsRaw)
                     meeting.agenda = override.agenda
                     meeting.detailsUpdatedAt = latestDetails.1.updatedAt
                     meeting.detailsUpdatedByMemberID = latestDetails.1.actorMemberID

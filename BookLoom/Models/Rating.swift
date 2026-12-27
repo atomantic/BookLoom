@@ -3,6 +3,8 @@ import SwiftData
 
 @Model
 final class Rating {
+    static let validStars = 1...5
+
     var memberID: String = ""
     var memberName: String = ""
     var stars: Int = 0

@@ -111,13 +111,14 @@ struct RatingSummary: Equatable {
     let average: Double?
 
     init(ratings: [Rating]) {
-        count = ratings.count
-        guard !ratings.isEmpty else {
+        let validRatings = ratings.filter { Rating.validStars.contains($0.stars) }
+        count = validRatings.count
+        guard count > 0 else {
             average = nil
             return
         }
-        let total = ratings.reduce(0) { $0 + $1.stars }
-        average = Double(total) / Double(ratings.count)
+        let total = validRatings.reduce(0.0) { $0 + Double($1.stars) }
+        average = total / Double(count)
     }
 
     var displayValue: String {

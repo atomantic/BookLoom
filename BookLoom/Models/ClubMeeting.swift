@@ -142,20 +142,24 @@ final class ClubMeeting {
         return (rsvps ?? []).first { $0.matches(memberID: normalizedID, memberName: memberName) }
     }
 
-    private static func encodeReminderOffsets(_ offsets: [Int]) -> String {
-        offsets
-            .filter { $0 >= 0 }
-            .sorted(by: >)
-            .map(String.init)
-            .joined(separator: ",")
+    private static let allowedReminderOffsets = Set(MeetingReminderOffset.allCases.map(\.rawValue))
+
+    static func sanitizedReminderOffsetsRaw(_ raw: String) -> String {
+        decodeReminderOffsets(raw).map(String.init).joined(separator: ",")
     }
 
-    private static func decodeReminderOffsets(_ rawValue: String) -> [Int] {
-        rawValue
-            .split(separator: ",")
-            .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-            .filter { $0 >= 0 }
-            .sorted(by: >)
+    private static func encodeReminderOffsets(_ offsets: [Int]) -> String {
+        validReminderOffsets(offsets).map(String.init).joined(separator: ",")
+    }
+
+    static func decodeReminderOffsets(_ rawValue: String) -> [Int] {
+        validReminderOffsets(
+            rawValue.split(separator: ",").lazy.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        )
+    }
+
+    private static func validReminderOffsets(_ offsets: some Sequence<Int>) -> [Int] {
+        Set(offsets.lazy.filter { allowedReminderOffsets.contains($0) }).sorted(by: >)
     }
 }
 
