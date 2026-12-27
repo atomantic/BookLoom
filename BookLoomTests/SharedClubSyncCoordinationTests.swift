@@ -280,6 +280,46 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
     }
 
+    /// The owner may have stopped sharing on another device before SwiftData
+    /// delivered that change here, so a missing zone must not delete the club.
+    func test_refreshResult_keepsOwnerClubWhenZoneIsMissing() async throws {
+        for errorCode in [CKError.Code.zoneNotFound, .unknownItem] {
+            for hasUnsentEdit in [false, true] {
+                let (context, club) = try makeStoredSharedClub()
+                club.addSubmission(BookSubmission(
+                    title: "Piranesi", submittedBy: "Eve", submittedByMemberID: "member-eve"
+                ))
+                club.addMeeting(ClubMeeting(title: "Monthly", hostName: "Eve"))
+                try context.save()
+                let zoneName = club.cloudZoneName
+                seedPerZoneOverrides(zoneName: zoneName)
+                defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+                if hasUnsentEdit { PendingPublishStore.insert(zoneName) }
+                let service = FlakyPublishSnapshotService()
+                service.publishError = CKError(errorCode)
+                service.fetchError = CKError(errorCode)
+
+                let result = await SharedClubSync.refreshResult(
+                    club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                    service: service, isEnabled: true
+                )
+
+                guard case .skipped = result else {
+                    XCTFail("The owner's club must be left alone, got \(result)")
+                    return
+                }
+                XCTAssertEqual(service.events, hasUnsentEdit ? ["publish", "fetch"] : ["fetch"])
+                XCTAssertTrue(club.shareIsActive)
+                XCTAssertFalse(context.hasChanges)
+                XCTAssertTrue(club.isAttachedToContext)
+                XCTAssertEqual(club.submissions?.map(\.title), ["Piranesi"])
+                XCTAssertEqual(club.meetings?.count, 1)
+                XCTAssertEqual(PendingPublishStore.contains(zoneName), hasUnsentEdit)
+                XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+            }
+        }
+    }
+
     func test_refreshResultDiscardsAnUnsavedOrphanBeforeCallerAutosaves() async throws {
         let context = try makeContext()
         let club = makeActiveSharedClub()
