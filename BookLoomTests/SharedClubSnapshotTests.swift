@@ -2410,6 +2410,7 @@ final class SharedClubSnapshotTests: XCTestCase {
                 )
             ]
         )
+        XCTAssertEqual(remoteOverrideSnapshot.meetingOverrides?.first?.reminderOffsetsRaw, "0,30, 60,60")
         try MemberShareSnapshotStore.merge(
             snapshots: [alexInitialSnapshot, remoteOverrideSnapshot],
             into: peerClub,
