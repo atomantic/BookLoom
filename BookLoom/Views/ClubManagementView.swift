@@ -112,6 +112,7 @@ struct ClubManagementView: View {
                 ClubDeleteCard(
                     canDelete: canDelete,
                     clubName: club.name,
+                    shareIsActive: club.shareIsActive,
                     isDeleting: isDeleting,
                     onTapDelete: { showingDeleteConfirmation = true }
                 )
@@ -141,7 +142,9 @@ struct ClubManagementView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if canDelete {
-                Text("This removes the club and its proposals, meetings, votes, ratings, and notes from this device, and from anyone you've shared it with.")
+                Text(club.shareIsActive
+                    ? "This removes the club and its proposals, meetings, votes, ratings, and notes from your devices via iCloud, and from everyone you've shared it with."
+                    : "This removes the club and its proposals, meetings, votes, ratings, and notes from this device and your other iCloud devices.")
             } else {
                 Text(ClubLeaveWarning.message())
             }
@@ -161,7 +164,7 @@ struct ClubManagementView: View {
                 Button("Cancel", role: .cancel) {}
             },
             message: { _ in
-                Text("Their books, ratings, notes, votes, and RSVPs will be cleared from the club for everyone, and their iCloud sharing access will be revoked.")
+                Text("Removing this member revokes their iCloud access and clears their books, meetings, polls, custom prompts, ratings, notes, votes, and RSVPs for everyone. It also removes group activity attached to items they created.")
             }
         )
         .alert(
@@ -220,7 +223,7 @@ struct ClubManagementView: View {
                     localMemberName: memberIdentity.name
                 )
             } catch {
-                adminErrorMessage = "BookLoom couldn't verify that this member's iCloud access was revoked. The membership was left unchanged — check your connection and try again."
+                adminErrorMessage = "BookLoom couldn't finish removing this member. Check your connection and try again to complete revoking access and clearing their club data."
             }
         }
     }
@@ -361,6 +364,7 @@ private struct ClubInfoCard: View {
 private struct ClubDeleteCard: View {
     let canDelete: Bool
     let clubName: String
+    let shareIsActive: Bool
     let isDeleting: Bool
     let onTapDelete: () -> Void
 
@@ -399,7 +403,9 @@ private struct ClubDeleteCard: View {
 
     private var message: String {
         canDelete
-            ? "Permanently removes “\(clubName)” from this device and from anyone you've shared it with. This can't be undone."
+            ? (shareIsActive
+                ? "Permanently removes “\(clubName)” from your devices via iCloud, and from everyone you've shared it with. This can't be undone."
+                : "Permanently removes “\(clubName)” from this device and your other iCloud devices. This can't be undone.")
             : ClubLeaveWarning.message(for: clubName)
     }
 }
