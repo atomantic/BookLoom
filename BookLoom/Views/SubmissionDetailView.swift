@@ -3,6 +3,8 @@ import SwiftUI
 import SwiftData
 
 struct SubmissionDetailsDraft: Equatable {
+    static let editableFields: [WritableKeyPath<SubmissionDetailsDraft, String>] = [\.title, \.author, \.isbn]
+
     var title = ""
     var author = ""
     var isbn = ""
@@ -13,6 +15,14 @@ struct SubmissionDetailsDraft: Equatable {
         title = submission.title
         author = submission.author
         isbn = submission.isbn
+    }
+
+    var hasValidTitle: Bool { !title.trimmed.isEmpty }
+
+    func apply(to submission: BookSubmission) {
+        submission.title = title.trimmed
+        submission.author = author.trimmed
+        submission.isbn = isbn.trimmed
     }
 }
 
@@ -131,7 +141,7 @@ struct SubmissionDetailView: View {
         .navigationTitle(submission.displayTitle)
         .bookLoomNavigationBar()
         .onChange(of: SubmissionDetailsDraft(submission: submission), initial: true) { _, stored in
-            detailsDraft.load(stored)
+            detailsDraft.load(stored, preservingEditsIn: SubmissionDetailsDraft.editableFields)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -338,13 +348,16 @@ struct SubmissionDetailView: View {
     }
 
     private func saveBookDetails() {
-        let draft = detailsDraft.value
-        let title = draft.title.trimmed
-        guard let club = submission.bookClub, !title.isEmpty else { return }
+        guard let club = submission.bookClub else { return }
+        // Sync may have changed the model since the last view update.
+        var updatedDraft = detailsDraft
+        updatedDraft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
+        )
+        guard updatedDraft.value.hasValidTitle else { return }
 
-        submission.title = title
-        submission.author = draft.author.trimmed
-        submission.isbn = draft.isbn.trimmed
+        updatedDraft.value.apply(to: submission)
         if saveDetailsOverride(in: club) {
             detailsDraft.reset(SubmissionDetailsDraft(submission: submission))
         }
@@ -354,9 +367,7 @@ struct SubmissionDetailView: View {
         guard let club = submission.bookClub, !candidate.title.trimmed.isEmpty else { return }
         let previousCoverURL = submission.coverURL
         submission.applyMetadata(candidate)
-        submission.title = submission.title.trimmed
-        submission.author = submission.author.trimmed
-        submission.isbn = submission.isbn.trimmed
+        SubmissionDetailsDraft(submission: submission).apply(to: submission)
         if saveDetailsOverride(in: club) {
             detailsDraft.reset(SubmissionDetailsDraft(submission: submission))
             BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
@@ -485,7 +496,7 @@ private struct SubmissionBookEditCard: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(BookLoomProminentButtonStyle())
-        .disabled(details.title.trimmed.isEmpty)
+        .disabled(!details.hasValidTitle)
     }
 }
 

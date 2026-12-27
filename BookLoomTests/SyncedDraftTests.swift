@@ -30,7 +30,10 @@ final class SyncedDraftTests: XCTestCase {
     func test_submissionDetailsLoadFromModelAndFollowSyncWhenUntouched() {
         let submission = BookSubmission(title: "Dune", author: "Frank Herbert", isbn: "9780441172719")
         var draft = SyncedDraft(SubmissionDetailsDraft())
-        draft.load(SubmissionDetailsDraft(submission: submission))
+        draft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
+        )
 
         XCTAssertEqual(draft.value.title, "Dune")
         XCTAssertEqual(draft.value.author, "Frank Herbert")
@@ -38,7 +41,10 @@ final class SyncedDraftTests: XCTestCase {
 
         submission.title = "Dune Messiah"
         submission.isbn = "9780593098233"
-        draft.load(SubmissionDetailsDraft(submission: submission))
+        draft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
+        )
 
         XCTAssertEqual(draft.value.title, "Dune Messiah")
         XCTAssertEqual(draft.value.isbn, "9780593098233")
@@ -58,11 +64,34 @@ final class SyncedDraftTests: XCTestCase {
         submission.title = "Dune Messiah"
         submission.author = "Synced author"
         submission.isbn = "9780593098233"
-        draft.load(SubmissionDetailsDraft(submission: submission))
+        draft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
+        )
 
         XCTAssertEqual(draft.value.title, "")
         XCTAssertEqual(draft.value.author, "Local author")
         XCTAssertEqual(draft.value.isbn, "Local ISBN")
+    }
+
+    func test_submissionDetailsMergeTitleEditWithSyncedAuthorAndISBN() {
+        let submission = BookSubmission(title: "Dune")
+        var draft = SyncedDraft(SubmissionDetailsDraft(submission: submission))
+        draft.value.title = " Dune Messiah "
+
+        submission.author = "Frank Herbert"
+        submission.isbn = "9780593098233"
+        draft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
+        )
+
+        XCTAssertTrue(draft.value.hasValidTitle)
+        draft.value.apply(to: submission)
+
+        XCTAssertEqual(submission.title, "Dune Messiah")
+        XCTAssertEqual(submission.author, "Frank Herbert")
+        XCTAssertEqual(submission.isbn, "9780593098233")
     }
 
     func test_submissionDetailsResetToSavedValuesAndResumeSyncing() {
@@ -82,7 +111,10 @@ final class SyncedDraftTests: XCTestCase {
         XCTAssertEqual(draft.value.isbn, "9780593098233")
 
         submission.title = "Children of Dune"
-        draft.load(SubmissionDetailsDraft(submission: submission))
+        draft.load(
+            SubmissionDetailsDraft(submission: submission),
+            preservingEditsIn: SubmissionDetailsDraft.editableFields
+        )
 
         XCTAssertEqual(draft.value.title, "Children of Dune")
     }
