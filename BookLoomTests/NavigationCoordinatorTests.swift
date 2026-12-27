@@ -54,6 +54,7 @@ final class NavigationCoordinatorTests: XCTestCase {
         let coordinator = NavigationCoordinator()
         XCTAssertEqual(coordinator.selectedTab, MainTab.defaultSelection)
         XCTAssertTrue(coordinator.booksPath.isEmpty)
+        XCTAssertTrue(coordinator.pollsPath.isEmpty)
         XCTAssertTrue(coordinator.discussionsPath.isEmpty)
         XCTAssertTrue(coordinator.schedulePath.isEmpty)
     }
@@ -67,22 +68,26 @@ final class NavigationCoordinatorTests: XCTestCase {
     func test_pushHelpersAppendToTheirOwnPaths() {
         let coordinator = NavigationCoordinator()
         coordinator.pushBooks("a")
+        coordinator.pollsPath.append("p")
         coordinator.pushSchedule(42)
 
         XCTAssertEqual(coordinator.booksPath.count, 1)
+        XCTAssertEqual(coordinator.pollsPath.count, 1)
         XCTAssertEqual(coordinator.schedulePath.count, 1)
         XCTAssertTrue(coordinator.discussionsPath.isEmpty)
     }
 
-    func test_resetPathsEmptiesAllThreeStacks() {
+    func test_resetPathsEmptiesAllFourStacks() {
         let coordinator = NavigationCoordinator()
         coordinator.pushBooks("a")
+        coordinator.pollsPath.append("p")
         coordinator.pushSchedule(1)
         coordinator.discussionsPath.append("c")
 
         coordinator.resetPaths()
 
         XCTAssertTrue(coordinator.booksPath.isEmpty)
+        XCTAssertTrue(coordinator.pollsPath.isEmpty)
         XCTAssertTrue(coordinator.schedulePath.isEmpty)
         XCTAssertTrue(coordinator.discussionsPath.isEmpty)
     }
@@ -194,12 +199,13 @@ final class NavigationCoordinatorTests: XCTestCase {
 
     private func pushOnEveryStack(_ coordinator: NavigationCoordinator) {
         coordinator.pushBooks(1)
+        coordinator.pollsPath.append(4)
         coordinator.pushSchedule(2)
         coordinator.discussionsPath.append(3)
     }
 
     private func pathCounts(_ coordinator: NavigationCoordinator) -> [Int] {
-        [coordinator.booksPath.count, coordinator.discussionsPath.count, coordinator.schedulePath.count]
+        [coordinator.booksPath.count, coordinator.pollsPath.count, coordinator.discussionsPath.count, coordinator.schedulePath.count]
     }
 
     func test_switchingClubsPopsEveryStack() {
@@ -209,7 +215,7 @@ final class NavigationCoordinatorTests: XCTestCase {
 
         coordinator.activeClubDidChange(to: "zone-b")
 
-        XCTAssertEqual(pathCounts(coordinator), [0, 0, 0])
+        XCTAssertEqual(pathCounts(coordinator), [0, 0, 0, 0])
     }
 
     func test_losingTheActiveClubPopsEveryStack() {
@@ -219,7 +225,7 @@ final class NavigationCoordinatorTests: XCTestCase {
 
         coordinator.activeClubDidChange(to: nil)
 
-        XCTAssertEqual(pathCounts(coordinator), [0, 0, 0])
+        XCTAssertEqual(pathCounts(coordinator), [0, 0, 0, 0])
     }
 
     func test_adoptingAFirstClubOrRepeatingItKeepsStacks() {
@@ -229,7 +235,7 @@ final class NavigationCoordinatorTests: XCTestCase {
         coordinator.activeClubDidChange(to: "zone-a")
         coordinator.activeClubDidChange(to: "zone-a")
 
-        XCTAssertEqual(pathCounts(coordinator), [1, 1, 1])
+        XCTAssertEqual(pathCounts(coordinator), [1, 1, 1, 1])
     }
 
     func test_routeDestinationSurvivesTheClubChangeItCaused() {

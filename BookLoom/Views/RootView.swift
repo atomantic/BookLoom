@@ -102,6 +102,7 @@ private struct MainTabs: View {
             DesktopMainView(
                 selectedTab: $coordinator.selectedTab,
                 booksPath: $coordinator.booksPath,
+                pollsPath: $coordinator.pollsPath,
                 discussionsPath: $coordinator.discussionsPath,
                 schedulePath: $coordinator.schedulePath
             )
@@ -398,6 +399,7 @@ private struct DesktopMainView: View {
     @State private var wrapClub: BookClub?
     @Binding var selectedTab: MainTab
     @Binding var booksPath: NavigationPath
+    @Binding var pollsPath: NavigationPath
     @Binding var discussionsPath: NavigationPath
     @Binding var schedulePath: NavigationPath
 
@@ -439,7 +441,7 @@ private struct DesktopMainView: View {
                     BooksTabView(path: $booksPath)
                 }
             case .polls:
-                NavigationStack {
+                NavigationStack(path: $pollsPath) {
                     PollsTabView()
                 }
             case .discussions:
