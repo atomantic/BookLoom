@@ -9,7 +9,8 @@ final class StableObjectIDTests: XCTestCase {
         XCTAssertEqual(authorize(valid).snapshots.last, valid)
 
         for field in IDField.allCases {
-            for blank in ["", " \t\n "] {
+            let blankIDs = field == .pollWinner || field == .overrideWinner ? [" \t\n "] : ["", " \t\n "]
+            for blank in blankIDs {
                 let result = authorize(readerSnapshot(replacing: [field], with: blank))
                 XCTAssertTrue(result.isTrustEstablished, "\(field)")
                 XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-reader"], "\(field)")
@@ -27,9 +28,8 @@ final class StableObjectIDTests: XCTestCase {
         try context.save()
 
         let snapshots = [
-            readerSnapshot(),
-            readerSnapshot(replacing: Set(IDField.allCases), with: ""),
-            readerSnapshot(replacing: Set(IDField.allCases), with: " \t\n ")
+            readerSnapshot(replacing: Set(IDField.allCases), with: "", keepingValidRows: true),
+            readerSnapshot(replacing: Set(IDField.allCases), with: " \t\n ", keepingValidRows: true)
         ]
         var notifications: [BookLoomNotificationEvent] = []
         for pass in 0..<2 {
@@ -88,21 +88,26 @@ final class StableObjectIDTests: XCTestCase {
 
     private enum IDField: CaseIterable {
         case submission, status, details, deletion, rating, note, prompt, promptParent, poll,
-             pollOverride, vote, meeting, meetingBook, meetingOverride, rsvp
+             pollWinner, pollOverride, overrideWinner, vote, meeting, meetingBook, meetingOverride, rsvp
     }
 
     private let snapshotDate = Date(timeIntervalSince1970: 2_000)
 
-    private func readerSnapshot(replacing fields: Set<IDField> = [], with replacement: String = "") -> MemberShareSnapshot {
+    private func readerSnapshot(
+        replacing fields: Set<IDField> = [],
+        with replacement: String = "",
+        keepingValidRows: Bool = false
+    ) -> MemberShareSnapshot {
         func id(_ field: IDField, _ valid: String) -> String {
             fields.contains(field) ? replacement : valid
         }
 
+        let valid = keepingValidRows ? readerSnapshot() : nil
         return MemberShareSnapshot(
             capturedAt: snapshotDate,
             authorMemberID: "reader",
             authorName: "Reader",
-            submissions: [.init(
+            submissions: (valid?.submissions ?? []) + [.init(
                 selectionID: id(.submission, "book-1"), title: "The River", author: "A. Writer", isbn: "",
                 submittedBy: "Reader", submittedByMemberID: "reader", submittedAt: snapshotDate,
                 initialStatusRaw: "proposed", initialPickedAt: nil, initialCompletedAt: nil,
@@ -128,25 +133,25 @@ final class StableObjectIDTests: XCTestCase {
                 submissionSelectionID: id(.note, "book-1"), memberID: "reader", memberName: "Reader",
                 text: "Good discussion", createdAt: snapshotDate
             )],
-            prompts: [.init(
+            prompts: (valid?.prompts ?? []) + [.init(
                 promptID: id(.prompt, "prompt-1"), submissionSelectionID: id(.promptParent, "book-1"),
                 createdByMemberID: "reader", question: "What surprised you?", orderIndex: 0,
                 sourceRaw: "custom", createdAt: snapshotDate, isArchived: false
             )],
-            polls: [.init(
+            polls: (valid?.polls ?? []) + [.init(
                 pollID: id(.poll, "poll-1"), createdByMemberID: "reader", title: "Next Read",
                 createdAt: snapshotDate, closesAt: nil, statusRaw: "open", isAnonymousResults: false,
-                candidateIDsRaw: "", winnerSubmissionID: ""
+                candidateIDsRaw: "", winnerSubmissionID: id(.pollWinner, "")
             )],
             pollOverrides: [.init(
-                pollID: id(.pollOverride, "poll-1"), statusRaw: "open", winnerSubmissionID: "",
+                pollID: id(.pollOverride, "poll-1"), statusRaw: "open", winnerSubmissionID: id(.overrideWinner, ""),
                 updatedAt: snapshotDate, actorMemberID: "reader"
             )],
             votes: [.init(
                 pollID: id(.vote, "poll-1"), memberID: "reader", memberName: "Reader",
                 rankedSubmissionIDsRaw: "", updatedAt: snapshotDate
             )],
-            meetings: [.init(
+            meetings: (valid?.meetings ?? []) + [.init(
                 meetingID: id(.meeting, "meeting-1"), title: "Discussion", scheduledAt: snapshotDate,
                 hostName: "Reader", hostMemberID: "reader", location: "", meetingURL: "", reminderOffsetsRaw: "",
                 agenda: "", createdAt: snapshotDate, completedAt: nil,

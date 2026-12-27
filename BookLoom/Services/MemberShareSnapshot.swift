@@ -85,8 +85,8 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             && ratings.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
             && notes.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
             && prompts.allSatisfy(\.hasValidStableObjectIDs)
-            && polls.allSatisfy { $0.pollID.trimmedOrNil != nil }
-            && (pollOverrides ?? []).allSatisfy { $0.pollID.trimmedOrNil != nil }
+            && polls.allSatisfy(\.hasValidStableObjectIDs)
+            && (pollOverrides ?? []).allSatisfy(\.hasValidStableObjectIDs)
             && votes.allSatisfy { $0.pollID.trimmedOrNil != nil }
             && meetings.allSatisfy(\.hasValidStableObjectIDs)
             && (meetingOverrides ?? []).allSatisfy { $0.meetingID.trimmedOrNil != nil }
@@ -111,8 +111,8 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             ratings: ratings.filter { $0.submissionSelectionID.trimmedOrNil != nil },
             notes: notes.filter { $0.submissionSelectionID.trimmedOrNil != nil },
             prompts: prompts.filter(\.hasValidStableObjectIDs),
-            polls: polls.filter { $0.pollID.trimmedOrNil != nil },
-            pollOverrides: (pollOverrides ?? []).filter { $0.pollID.trimmedOrNil != nil },
+            polls: polls.filter(\.hasValidStableObjectIDs),
+            pollOverrides: (pollOverrides ?? []).filter(\.hasValidStableObjectIDs),
             votes: votes.filter { $0.pollID.trimmedOrNil != nil },
             meetings: meetings.filter(\.hasValidStableObjectIDs),
             meetingOverrides: (meetingOverrides ?? []).filter { $0.meetingID.trimmedOrNil != nil },
@@ -297,6 +297,11 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    // Polls use an empty string to represent no winner in the wire format.
+    private static func hasValidPollIDs(pollID: String, winnerSubmissionID: String) -> Bool {
+        pollID.trimmedOrNil != nil && (winnerSubmissionID.isEmpty || winnerSubmissionID.trimmedOrNil != nil)
+    }
+
     struct PollPayload: Codable, Equatable, Sendable {
         let pollID: String
         let createdByMemberID: String
@@ -309,6 +314,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let winnerSubmissionID: String
         let statusUpdatedAt: Date?
         let statusUpdatedByMemberID: String?
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            MemberShareSnapshot.hasValidPollIDs(pollID: pollID, winnerSubmissionID: winnerSubmissionID)
+        }
 
         init(
             pollID: String,
@@ -343,6 +352,10 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         let winnerSubmissionID: String
         let updatedAt: Date
         let actorMemberID: String
+
+        fileprivate var hasValidStableObjectIDs: Bool {
+            MemberShareSnapshot.hasValidPollIDs(pollID: pollID, winnerSubmissionID: winnerSubmissionID)
+        }
     }
 
     struct VotePayload: Codable, Equatable, Sendable {
