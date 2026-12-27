@@ -95,13 +95,14 @@ final class CloudRefreshCoordinator {
 /// removal without changing the availability signal used by club screens.
 enum SharedClubRefreshResult {
     case skipped
+    case overtakenByPublish
     case refreshed
     case removed
     case failed(isAvailable: Bool)
 
     var outcome: CloudRefreshResult {
         switch self {
-        case .skipped: .noData
+        case .skipped, .overtakenByPublish: .noData
         case .refreshed, .removed: .newData
         case .failed: .failed
         }
@@ -109,7 +110,7 @@ enum SharedClubRefreshResult {
 
     var isAvailable: Bool {
         switch self {
-        case .skipped, .refreshed: true
+        case .skipped, .refreshed, .overtakenByPublish: true
         case .removed: false
         case let .failed(isAvailable): isAvailable
         }
@@ -472,11 +473,25 @@ enum SharedClubSync {
     ) async -> SharedClubRefreshResult {
         guard isEnabled, club.shareIsActive else { return .skipped }
         let zoneName = club.cloudZoneName
-        if refreshAfterActive, let activeRefresh = activeRefreshes[zoneName] {
-            // A pre-push refresh may have already fetched its snapshot batch.
-            // After it finishes, start or join a fetch that can see this push.
-            _ = await activeRefresh.value
-            guard club.modelContext != nil, club.shareIsActive else { return .skipped }
+        if refreshAfterActive {
+            // A pre-push refresh may have already captured its reply. The
+            // push needs a newer read and a bounded retry if a publish wins.
+            if let activeRefresh = activeRefreshes[zoneName] {
+                _ = await activeRefresh.value
+            }
+            func read() async -> SharedClubRefreshResult {
+                guard club.modelContext != nil, club.shareIsActive else { return .skipped }
+                return await refreshResult(
+                    club, context: context, localMemberID: localMemberID, localMemberName: localMemberName,
+                    service: service, isEnabled: isEnabled, removeUnavailableClub: removeUnavailableClub,
+                    saveOrphanDeletion: saveOrphanDeletion
+                )
+            }
+            let first = await read()
+            guard case .overtakenByPublish = first else { return first }
+            let retry = await read()
+            if case .overtakenByPublish = retry { return .failed(isAvailable: true) }
+            return retry
         }
         if let activeRefresh = activeRefreshes[zoneName] {
             return await activeRefresh.value
@@ -541,7 +556,7 @@ enum SharedClubSync {
         } catch {
             guard club.modelContext != nil, club.shareIsActive else { return .skipped }
             if CKZoneAvailability.classify(error) == .zoneRemoved {
-                guard !overlappedPublish() else { return .skipped }
+                guard !overlappedPublish() else { return .overtakenByPublish }
                 guard removeUnavailableClub, !club.shareAwaitingInitialSync else {
                     logger.info("Newly accepted shared zone for \(club.name, privacy: .private) is still materializing")
                     return .skipped
@@ -570,7 +585,8 @@ enum SharedClubSync {
             logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return .failed(isAvailable: true)
         }
-        guard club.modelContext != nil, club.shareIsActive, !overlappedPublish() else { return .skipped }
+        guard club.modelContext != nil, club.shareIsActive else { return .skipped }
+        guard !overlappedPublish() else { return .overtakenByPublish }
         // Other members' changes still merge while a write is unpublished (the
         // merge keeps this device's logs), but its failure must stay visible.
         if !PendingPublishStore.contains(target.zoneName) {
@@ -690,6 +706,10 @@ enum SharedClubSync {
         in context: ModelContext,
         save: @MainActor (ModelContext) throws -> Void
     ) -> Bool {
+        if context.insertedModelsArray.contains(where: { $0 === club }) {
+            context.delete(club)
+            return true
+        }
         if context.hasChanges {
             // Keep unrelated edits out of this transaction. In particular, a
             // failed delete must not be left for the caller's autosave.
@@ -698,9 +718,15 @@ enum SharedClubSync {
             let clubID = club.persistentModelID
             let descriptor = FetchDescriptor<BookClub>(predicate: #Predicate { $0.persistentModelID == clubID })
             do {
-                guard let orphan = try isolated.fetch(descriptor).first else { return true }
-                isolated.delete(orphan)
-                return saveOrLog(isolated, club: club, what: "orphan-club delete", save: save)
+                if let orphan = try isolated.fetch(descriptor).first {
+                    isolated.delete(orphan)
+                    guard saveOrLog(isolated, club: club, what: "orphan-club delete", save: save) else {
+                        return false
+                    }
+                }
+                // Retire the already-removed row in the caller's live graph.
+                context.delete(club)
+                return true
             } catch {
                 recordRefreshFailure(error, for: club)
                 logger.error("Failed to fetch shared club for orphan deletion: \(error.localizedDescription, privacy: .public)")

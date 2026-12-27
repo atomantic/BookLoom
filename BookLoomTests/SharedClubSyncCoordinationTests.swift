@@ -131,6 +131,12 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         let service = FlakyPublishSnapshotService()
         let (captured, capture) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let captureDeadline = Task {
+            try? await Task.sleep(for: .seconds(5))
+            capture.finish()
+        }
+        defer { captureDeadline.cancel() }
         service.duringFetch = {
             capture.yield(())
             var releaseIterator = released.makeAsyncIterator()
@@ -144,7 +150,11 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         }
 
         var captureIterator = captured.makeAsyncIterator()
-        _ = await captureIterator.next()
+        guard await captureIterator.next() != nil else {
+            XCTFail("The older refresh did not reach its fetch")
+            return
+        }
+        captureDeadline.cancel()
         service.accept(MemberShareSnapshotStore.snapshot(
             from: club, context: context, authorMemberID: "member-eve",
             authorName: "Eve", includeClubMeta: true
@@ -166,6 +176,23 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertEqual(olderResult.outcome, .failed)
         XCTAssertEqual(pushResult.outcome, .newData)
         XCTAssertEqual(service.events.filter { $0 == "fetch" }.count, 2)
+    }
+
+    func test_pushRefreshRetriesWhenItsReadIsOvertakenByPublish() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        service.duringFetch = { [unowned self] in
+            await publish(club, context: context, service: service)
+        }
+
+        let result = await SharedClubSync.refreshResult(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true, refreshAfterActive: true
+        )
+
+        XCTAssertEqual(service.events, ["fetch", "publish", "fetch"])
+        XCTAssertEqual(result.outcome, .newData)
     }
 
     func test_refreshIfNeeded_ignoresBatchFetchedBeforeAConcurrentPublishSucceeded() async throws {
@@ -249,6 +276,31 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse(isAvailable)
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
         XCTAssertFalse(PendingPublishStore.contains(zoneName))
+        try context.save()
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+    }
+
+    func test_refreshResultDiscardsAnUnsavedOrphanBeforeCallerAutosaves() async throws {
+        let context = try makeContext()
+        let club = makeActiveSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        context.insert(club)
+        let zoneName = club.cloudZoneName
+        seedPerZoneOverrides(zoneName: zoneName)
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+
+        let result = await SharedClubSync.refreshResult(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: MissingZoneSnapshotService(), isEnabled: true
+        )
+
+        guard case .removed = result else {
+            XCTFail("An unsaved orphan must be discarded")
+            return
+        }
+        try context.save()
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [0, 0, 0, 0, 0])
     }
 
     func test_refreshIfNeeded_clearsPerZoneOverridesWhenZoneIsRemoved() async throws {

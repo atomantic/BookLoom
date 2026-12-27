@@ -288,6 +288,62 @@ final class ClubActionCoordinatorTests: XCTestCase {
         XCTAssertTrue(service.snapshots.isEmpty)
     }
 
+    func test_moveSubmissionToImportsPublishesTombstoneWithoutThePreviouslyLoadedSubmission() async throws {
+        let context = try makeContext()
+        let suiteName = "ClubActionCoordinatorTests.Imports.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+        let club = BookClub(name: "Tuesday")
+        club.shareIsActive = true
+        let zone = club.cloudZoneName
+        defer {
+            PendingPublishStore.remove(zone)
+            SubmissionDeletionStore.clear(forZone: zone)
+        }
+        let submission = BookSubmission(
+            title: "Piranesi",
+            externalProvider: BookMetadataProvider.goodreads.rawValue,
+            externalID: "50202953",
+            submittedByMemberID: "member-1"
+        )
+        let selectionID = submission.selectionID
+        club.addSubmission(submission)
+        context.insert(club)
+        try context.save()
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertNotNil(submission.persistentModelID.storeIdentifier)
+        XCTAssertNotNil(club.persistentModelID.storeIdentifier)
+
+        XCTAssertEqual(club.submissions?.map(\.selectionID), [selectionID])
+        let service = ClubMutationSnapshotService()
+        let moved = try BookSubmissionDetailsEditor.moveSubmissionToImports(
+            submission,
+            inbox: inbox,
+            in: club,
+            context: context,
+            actorMemberID: "member-1",
+            actorMemberName: "Alex",
+            publish: { queuedClub, queuedContext, memberID, memberName in
+                XCTAssertTrue(queuedClub === club)
+                XCTAssertTrue(queuedContext === context)
+                XCTAssertEqual(queuedClub.submissionDeletionLog.map(\.submissionSelectionID), [selectionID])
+                SharedClubSync.publishIfNeeded(
+                    queuedClub, context: queuedContext, localMemberID: memberID, localMemberName: memberName,
+                    service: service, isEnabled: true
+                )
+            }
+        )
+        XCTAssertTrue(moved)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<BookSubmission>()).isEmpty)
+        XCTAssertEqual(inbox.pending.count, 1)
+        XCTAssertTrue(PendingPublishStore.contains(zone))
+        await SharedClubSync.waitForPendingPublishes(zoneName: zone)
+        let snapshot = try XCTUnwrap(service.snapshots.first)
+        XCTAssertTrue(snapshot.submissions.isEmpty)
+        XCTAssertEqual(snapshot.submissionDeletions?.map(\.submissionSelectionID), [selectionID])
+    }
+
     func test_moveSubmissionToImportsDoesNotRecordTombstoneForNonGoodreadsSubmission() throws {
         let context = try makeContext()
         let zone = "BookClub-MoveToImports-NonGR-\(UUID().uuidString)"
