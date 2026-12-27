@@ -93,6 +93,70 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertFalse(context.hasChanges, "the failed mutation should not linger", file: file, line: line)
     }
 
+    // MARK: - Shelf detail saves
+
+    func test_detailCoverSaveCommitsPriceDraftAndPrunesPreviousCover() async throws {
+        let cover = try await storeDetailTestCover()
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let book = LibraryBook(title: "Piranesi", coverURL: cover.absoluteString)
+        book.purchasePriceCents = 2_800
+        context.insert(book)
+        try context.save()
+
+        var draft = ShelfPriceDraft(book)
+        draft.type("30", into: book)
+        let editor = LibraryBookEditor(book)
+        XCTAssertNil(editor.applyCoverChangeAndSave("", in: context, priceDraft: &draft))
+
+        let saved = try XCTUnwrap(persisted(LibraryBook.self, in: container).first)
+        XCTAssertEqual(saved.coverURL, "")
+        XCTAssertEqual(saved.purchasePriceCents, 3_000)
+        XCTAssertEqual(draft.text, "30")
+        let remainingCover = await BookCoverCache.shared.cachedData(for: cover)
+        XCTAssertNil(remainingCover)
+
+        draft.type("4", into: book)
+        draft.type("4x", into: book)
+        XCTAssertEqual(book.purchasePriceCents, 3_000, "The committed price is now the fallback")
+    }
+
+    func test_detailCoverSaveFailureRestoresPriceDraftAndKeepsPreviousCover() async throws {
+        let cover = try await storeDetailTestCover()
+        let container = try makeReadOnlyContainer { context in
+            let book = LibraryBook(title: "Piranesi", coverURL: cover.absoluteString)
+            book.purchasePriceCents = 2_800
+            context.insert(book)
+        }
+        let context = ModelContext(container)
+        let book = try XCTUnwrap(context.fetch(FetchDescriptor<LibraryBook>()).first)
+        var draft = ShelfPriceDraft(book)
+        let committedPriceText = draft.text
+        draft.type("30", into: book)
+
+        let editor = LibraryBookEditor(book)
+        let error = editor.applyCoverChangeAndSave("", in: context, priceDraft: &draft)
+        XCTAssertEqual(error?.operation, "save your Shelf changes")
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(book.coverURL, cover.absoluteString)
+        XCTAssertEqual(book.purchasePriceCents, 2_800)
+        XCTAssertEqual(draft.text, committedPriceText)
+        let remainingCover = await BookCoverCache.shared.cachedData(for: cover)
+        XCTAssertNotNil(remainingCover)
+
+        draft.type("4", into: book)
+        draft.type("4x", into: book)
+        XCTAssertEqual(book.purchasePriceCents, 2_800, "The draft falls back to the restored price")
+    }
+
+    private func storeDetailTestCover() async throws -> URL {
+        let identifier = "test-\(UUID().uuidString)"
+        let stored = await BookCoverCache.shared.storeManual(data: Data([1]), identifier: identifier)
+        let url = try XCTUnwrap(stored)
+        addTeardownBlock { BookCoverCache.shared.removeManual(identifier: identifier) }
+        return url
+    }
+
     // MARK: - Successful mutations
 
     func test_addBookLibraryOnlyPersistsOnlyTheBookEvenWithAnActiveClub() throws {
