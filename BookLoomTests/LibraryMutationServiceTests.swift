@@ -525,6 +525,101 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(service.snapshots.count, 1)
         XCTAssertEqual(service.snapshots.first?.clubMeta?.name, "Wednesday")
         XCTAssertEqual(service.snapshots.first?.submissions.map(\.title), ["Piranesi"])
+
+        // The first publish saved the club; the book must survive into the next.
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: "member-1", localMemberName: "Alex",
+            service: service, isEnabled: true
+        )
+        let republished = await SharedClubSync.waitForPendingPublishes(zoneName: zone)
+        XCTAssertTrue(republished)
+        XCTAssertEqual(service.snapshots.count, 2)
+        XCTAssertEqual(service.snapshots.last?.submissions.map(\.title), ["Piranesi"])
+        XCTAssertEqual(
+            try persisted(BookSubmission.self, in: container).map { $0.bookClub?.name },
+            ["Wednesday"]
+        )
+    }
+
+    // MARK: - Club links after a later club save
+
+    /// Persists clubs and loads their `submissions` in the main context, as a
+    /// visible club screen would, before a book is added.
+    private func insertLoadedClubs(_ names: [String], context: ModelContext) throws -> [BookClub] {
+        let clubs = names.map { BookClub(name: $0) }
+        clubs.forEach(context.insert)
+        try context.save()
+        for club in clubs {
+            XCTAssertTrue((club.submissions ?? []).isEmpty)
+        }
+        return clubs
+    }
+
+    private func assertStoredLinksSurviveClubSaves(
+        _ clubs: [BookClub],
+        container: ModelContainer,
+        context: ModelContext,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        for club in clubs {
+            club.lastSharedSnapshotAt = .now
+            try context.save()
+        }
+        let fresh = ModelContext(container)
+        let submissions = try fresh.fetch(FetchDescriptor<BookSubmission>())
+        XCTAssertEqual(
+            submissions.compactMap { $0.bookClub?.name }.sorted(),
+            clubs.map(\.name).sorted(),
+            file: file,
+            line: line
+        )
+    }
+
+    func test_addToClubKeepsTheStoredLinkWhenTheClubIsSavedAgain() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let clubs = try insertLoadedClubs(["Tuesday"], context: context)
+
+        try LibraryMutationService.addToClub(
+            LibraryBook(title: "Piranesi", author: "Susanna Clarke"),
+            club: clubs[0],
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        try assertStoredLinksSurviveClubSaves(clubs, container: container, context: context)
+    }
+
+    func test_addBookKeepsTheStoredLinkWhenTheClubIsSavedAgain() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let clubs = try insertLoadedClubs(["Tuesday"], context: context)
+
+        _ = try addBook(.clubProposed, club: clubs[0], context: context)
+
+        try assertStoredLinksSurviveClubSaves(clubs, container: container, context: context)
+    }
+
+    func test_saveGoodreadsImportKeepsBothStoredLinksWhenEachClubIsSavedAgain() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let clubs = try insertLoadedClubs(["Thursday", "Tuesday"], context: context)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        _ = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: clubs,
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        try assertStoredLinksSurviveClubSaves(clubs, container: container, context: context)
     }
 
     // MARK: - Failed saves
