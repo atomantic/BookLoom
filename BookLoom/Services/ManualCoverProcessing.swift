@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 
 enum ManualCoverProcessing {
@@ -65,13 +66,87 @@ enum ManualCoverProcessing {
     }
 }
 
-/// Serialize remote cover decoding and discard queued view work after its task
-/// is canceled, keeping the number of active ImageIO decodes bounded to one.
+/// Serialize cover decoding and discard queued view work after its task is canceled.
 actor RemoteCoverImageDecoder {
-    static let shared = RemoteCoverImageDecoder()
+    private struct Load {
+        let manualIdentifier: String?
+    }
 
-    func decode(_ data: Data, maxPixelSize: CGFloat) -> CGImage? {
-        guard !Task.isCancelled else { return nil }
-        return ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: maxPixelSize)
+    private struct CacheState {
+        static let countLimit = 200
+
+        let images: NSCache<NSString, CGImage>
+        var manualIdentifiers: [NSString: String] = [:]
+        var loads: [UUID: Load] = [:]
+
+        init() {
+            images = NSCache()
+            images.countLimit = Self.countLimit
+            images.totalCostLimit = 32 * 1024 * 1024
+        }
+    }
+
+    // All access to the cache and its invalidation state is covered by this lock.
+    private let cache = OSAllocatedUnfairLock(uncheckedState: CacheState())
+
+    nonisolated func beginLoad(for url: URL) -> UUID {
+        let token = UUID()
+        let load = Load(manualIdentifier: BookCoverCache.manualCoverIdentifier(from: url.absoluteString))
+        cache.withLockUnchecked { $0.loads[token] = load }
+        return token
+    }
+
+    nonisolated func endLoad(_ token: UUID) {
+        cache.withLockUnchecked { _ = $0.loads.removeValue(forKey: token) }
+    }
+
+    nonisolated func cachedImage(for url: URL, maxPixelSize: CGFloat) -> CGImage? {
+        guard let key = Self.cacheKey(url, maxPixelSize: maxPixelSize) else { return nil }
+        return cache.withLockUnchecked { $0.images.object(forKey: key) }
+    }
+
+    func decode(_ data: Data, for url: URL, maxPixelSize: CGFloat, load token: UUID) -> CGImage? {
+        guard !Task.isCancelled, let key = Self.cacheKey(url, maxPixelSize: maxPixelSize) else { return nil }
+        // Another caller can have filled this size while this job waited for the actor.
+        if let image = cache.withLockUnchecked({ $0.images.object(forKey: key) }) { return image }
+        guard cache.withLockUnchecked({ $0.loads[token] != nil }),
+              let image = ManualCoverProcessing.decodeThumbnail(data, maxPixelSize: maxPixelSize) else { return nil }
+
+        return cache.withLockUnchecked { state in
+            // The source bytes may predate a manual deletion or data reset.
+            guard let load = state.loads[token] else { return nil }
+            state.images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+            if let manualIdentifier = load.manualIdentifier {
+                state.manualIdentifiers[key] = manualIdentifier
+                // NSCache evicts independently. Bound the index without retaining images.
+                if state.manualIdentifiers.count >= 2 * CacheState.countLimit {
+                    state.manualIdentifiers = state.manualIdentifiers.filter { state.images.object(forKey: $0.key) != nil }
+                }
+            }
+            return image
+        }
+    }
+
+    nonisolated func removeManual(identifier: String) {
+        cache.withLockUnchecked { state in
+            state.loads = state.loads.filter { $0.value.manualIdentifier != identifier }
+            for (key, owner) in state.manualIdentifiers where owner == identifier {
+                state.images.removeObject(forKey: key)
+                state.manualIdentifiers.removeValue(forKey: key)
+            }
+        }
+    }
+
+    nonisolated func removeAll() {
+        cache.withLockUnchecked { state in
+            state.loads.removeAll()
+            state.images.removeAllObjects()
+            state.manualIdentifiers.removeAll()
+        }
+    }
+
+    private nonisolated static func cacheKey(_ url: URL, maxPixelSize: CGFloat) -> NSString? {
+        guard let pixels = Int(exactly: maxPixelSize.rounded(.down)), pixels > 0 else { return nil }
+        return "\(url.absoluteString)#\(pixels)" as NSString
     }
 }

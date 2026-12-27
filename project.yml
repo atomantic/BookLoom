@@ -112,6 +112,7 @@ targets:
     entitlements:
       path: BookLoom/App/BookLoom.entitlements
       properties:
+        aps-environment: development
         com.apple.developer.icloud-container-identifiers:
           - iCloud.net.shadowpuppet.PlotLoom
         com.apple.developer.icloud-services:

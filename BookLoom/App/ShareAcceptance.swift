@@ -82,6 +82,11 @@ final class ShareAcceptanceQueue<Payload> {
         startIfPossible()
     }
 
+    /// Pause new imports while keeping the pending callbacks for onboarding.
+    func suspend() {
+        operation = nil
+    }
+
     @discardableResult
     func enqueue(_ payload: Payload) -> Bool {
         let id = identifier(payload)

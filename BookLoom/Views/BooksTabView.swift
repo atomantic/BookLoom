@@ -24,6 +24,7 @@ private struct BooksTabContent: View {
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
+    @Environment(SharingStartupState.self) private var sharingStartupState
     @Bindable var club: BookClub
     @Binding var path: NavigationPath
     private let syncStatus = SharedClubSyncStatus.shared
@@ -278,6 +279,7 @@ private struct BooksTabContent: View {
                     } label: {
                         Label("Refresh Club", systemImage: "arrow.triangle.2.circlepath")
                     }
+                    .disabled(!sharingStartupState.isReady)
                 }
             }
         }
@@ -341,6 +343,8 @@ private struct BooksTabContent: View {
                 refreshShelfFromSharedQueue(selectShelfWhenPending: !didResolveInitialLibraryTab)
             }
             didResolveInitialLibraryTab = true
+        }
+        .task(id: sharingStartupState.isReady ? club.cloudZoneName : nil) {
             await syncClubForCurrentRole()
         }
         .onChange(of: libraryTab) { _, tab in
@@ -419,6 +423,7 @@ private struct BooksTabContent: View {
     }
 
     private func syncClubForCurrentRole() async {
+        guard sharingStartupState.isReady, memberIdentity.isConfigured else { return }
         await makeCoordinator().synchronizeIfNeeded(club)
     }
 
