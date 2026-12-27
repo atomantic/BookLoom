@@ -138,7 +138,7 @@ final class LibraryPaginationStoreTests: XCTestCase {
 
     func test_search_findsEveryFieldBeyondTheFirstPage() throws {
         insertNewer(5)
-        insertOld("Needle title")
+        insertOld("Néedle title")
         insertOld("B") { $0.author = "a needle" }
         insertOld("C") { $0.isbn = "NEEDLE" }
         insertOld("D") { $0.shelfLocation = "needle room" }
@@ -150,12 +150,12 @@ final class LibraryPaginationStoreTests: XCTestCase {
 
         let query = LibraryShelfQuery(searchText: " needle ")
         let directMatches = try context.fetch(query.fetchDescriptor)
-        XCTAssertEqual(Set(directMatches.map(\.title)), ["Needle title", "B", "C", "D", "E", "F"])
+        XCTAssertEqual(Set(directMatches.map(\.title)), ["Néedle title", "B", "C", "D", "E", "F"])
 
         store.apply(query)
         XCTAssertEqual(store.matchingCount, 6)
         while store.canLoadMore { store.loadMore() }
-        XCTAssertEqual(titles(store), ["Needle title", "B", "C", "D", "E", "F"])
+        XCTAssertEqual(titles(store), ["Néedle title", "B", "C", "D", "E", "F"])
     }
 
     func test_search_untitledFindsBooksWithoutATitle() throws {
@@ -229,14 +229,17 @@ final class LibraryPaginationStoreTests: XCTestCase {
     }
 
     func test_paging_neitherSkipsNorRepeatsTiedTimestamps() throws {
-        insertNewer(10)
+        let tiedIDs = (0..<10).map { "00000000-0000-0000-0000-00000000000\($0)" }
+        let tiedDate = Date(timeIntervalSince1970: 10_000)
+        for id in tiedIDs.reversed() {
+            let book = LibraryBook(title: "Tied", addedAt: tiedDate)
+            book.libraryID = id
+            context.insert(book)
+        }
         let olderBook = insertOld("Older")
         try context.save()
-        let sortedBooks = try context.fetch(LibraryShelfQuery().fetchDescriptor)
-        let ids = sortedBooks.map(\.libraryID)
-        XCTAssertEqual(ids.count, 11)
-        XCTAssertEqual(Array(ids.dropLast()), ids.dropLast().sorted())
-        XCTAssertEqual(ids.last, olderBook.libraryID)
+        let ids = try context.fetch(LibraryShelfQuery().fetchDescriptor).map(\.libraryID)
+        XCTAssertEqual(ids, tiedIDs + [olderBook.libraryID])
 
         let store = loadedStore()
         while store.canLoadMore { store.loadMore() }
