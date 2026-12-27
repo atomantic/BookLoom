@@ -159,6 +159,51 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertTrue(ClubMemberCollector.collect(from: club).isEmpty)
     }
 
+    func test_memberCollectorKeepsSchedulerNameWhenMeetingHostIsTypedAsAnotherMember() {
+        let club = BookClub(name: "Tuesday")
+        club.knownMemberRoster = [
+            "member-sam": "Sam",
+            "member-lena": "Lena"
+        ]
+        club.addMeeting(ClubMeeting(title: "Book chat", hostName: "Lena", hostMemberID: "member-sam"))
+
+        let members = ClubMemberCollector.collect(from: club)
+
+        XCTAssertEqual(members.count, 2)
+        XCTAssertEqual(members.map(\.name).sorted(), ["Lena", "Sam"])
+        let sam = members.first { $0.id == "member-sam" }
+        XCTAssertEqual(sam?.name, "Sam")
+        XCTAssertEqual(sam?.activityCount, 1, "The meeting still counts towards the scheduler's activity")
+        XCTAssertEqual(members.first { $0.name == "Lena" }?.id, "member-lena")
+    }
+
+    func test_memberCollectorUsesUnknownMemberWhenSchedulerHasNoRosterName() {
+        let club = BookClub(name: "Tuesday")
+        club.addMeeting(ClubMeeting(title: "Book chat", hostName: "Lena", hostMemberID: "member-sam"))
+
+        let members = ClubMemberCollector.collect(from: club)
+
+        XCTAssertEqual(members.count, 1)
+        XCTAssertEqual(members.first?.id, "member-sam")
+        XCTAssertEqual(members.first?.name, "Unknown member")
+        XCTAssertEqual(members.first?.activityCount, 1)
+    }
+
+    func test_memberCollectorFallsBackToActivityNamesWhenRosterHasNone() {
+        let club = BookClub(name: "Tuesday")
+        club.addSubmission(BookSubmission(title: "Sam's Pick", submittedBy: "Sam", submittedByMemberID: "member-sam"))
+        club.addMeeting(ClubMeeting(title: "Book chat", hostName: "Lena", hostMemberID: "member-sam"))
+        let meeting = ClubMeeting(title: "Follow-up", hostName: "Ann", hostMemberID: "member-ann")
+        meeting.rsvps = [MeetingRSVP(memberID: "member-ann", memberName: "Ann")]
+        club.addMeeting(meeting)
+
+        let members = ClubMemberCollector.collect(from: club)
+
+        XCTAssertEqual(members.first { $0.id == "member-sam" }?.name, "Sam")
+        XCTAssertEqual(members.first { $0.id == "member-sam" }?.activityCount, 2)
+        XCTAssertEqual(members.first { $0.id == "member-ann" }?.name, "Ann")
+    }
+
     func test_promoteWinnerCompletesExistingCurrentBook() {
         let club = BookClub(name: "Tuesday")
         let current = BookSubmission(title: "Current", status: .current)
