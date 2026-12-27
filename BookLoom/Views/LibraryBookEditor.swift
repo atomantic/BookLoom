@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import SwiftUI
 
 /// The "Paid" field's text. Each user edit is written to the book right away,
@@ -60,15 +61,8 @@ struct ShelfPriceDraft {
     }
 }
 
-/// Shared edit logic for a single `LibraryBook`, used by both the iOS
-/// (`MobileLibraryBookDetailView`) and macOS (`LibraryBookDetailView`) detail
-/// screens. Both platforms previously carried byte-identical copies of the
-/// seven `Binding` factories and the field-clear mutators below.
+/// Shared editing and save behavior for the iOS and macOS Shelf detail screens.
 ///
-/// This is a value type wrapping the book; it does **not** persist. Each detail
-/// view owns its own save semantics (the platforms differ in exactly when they
-/// call `context.save()`), so this type only mutates model fields. Callers
-/// invoke their own save after a mutator returns.
 /// `@unchecked Sendable`: SwiftUI's `Binding(get:set:)` closures are
 /// `@Sendable`, so the binding factories below capture `self`. The only stored
 /// property is a SwiftData `@Model` reference, which isn't `Sendable`, but every
@@ -171,22 +165,71 @@ struct LibraryBookEditor: @unchecked Sendable {
         CurrencyTextCodec.editableText(for: book.purchasePriceCents)
     }
 
-    // MARK: - Field mutators (no save)
+    // MARK: - Detail saves
 
-    /// Clears the loan state. Does not save.
-    func clearLoan() {
+    @MainActor
+    func saveChanges(in context: ModelContext, priceDraft: inout ShelfPriceDraft) -> LibraryMutationError? {
+        book.updatedAt = .now
+        do {
+            try LibraryMutationService.savePersonalLibraryChanges(context: context)
+            priceDraft.accept(book)
+            return nil
+        } catch {
+            priceDraft = ShelfPriceDraft(book)
+            return error as? LibraryMutationError
+                ?? LibraryMutationError(operation: "save this book", underlying: error)
+        }
+    }
+
+    @MainActor
+    func applyMetadataAndSave(
+        _ candidate: BookMetadataCandidate,
+        in context: ModelContext,
+        priceDraft: inout ShelfPriceDraft
+    ) -> LibraryMutationError? {
+        let previousCoverURL = book.coverURL
+        book.applyMetadata(candidate)
+        return saveCoverChange(previousCoverURL: previousCoverURL, in: context, priceDraft: &priceDraft)
+    }
+
+    @MainActor
+    func applyCoverChangeAndSave(
+        _ newCoverURL: String,
+        in context: ModelContext,
+        priceDraft: inout ShelfPriceDraft
+    ) -> LibraryMutationError? {
+        let previousCoverURL = book.coverURL
+        book.coverURL = newCoverURL
+        return saveCoverChange(previousCoverURL: previousCoverURL, in: context, priceDraft: &priceDraft)
+    }
+
+    @MainActor
+    private func saveCoverChange(
+        previousCoverURL: String,
+        in context: ModelContext,
+        priceDraft: inout ShelfPriceDraft
+    ) -> LibraryMutationError? {
+        let error = saveChanges(in: context, priceDraft: &priceDraft)
+        if error == nil {
+            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
+        }
+        return error
+    }
+
+    @MainActor
+    func clearLoanAndSave(in context: ModelContext, priceDraft: inout ShelfPriceDraft) -> LibraryMutationError? {
         book.isOnLoan = false
         book.loanedTo = ""
         book.loanedAt = nil
         book.loanDueDate = nil
-        book.updatedAt = .now
+        return saveChanges(in: context, priceDraft: &priceDraft)
     }
 
-    /// Clears the gift plan. Does not save.
-    func clearGiftPlan() {
+    @MainActor
+    func clearGiftPlanAndSave(in context: ModelContext, priceDraft: inout ShelfPriceDraft) -> LibraryMutationError? {
         book.intendedRecipient = ""
         book.giftOccasion = ""
         book.giftByDate = nil
-        book.updatedAt = .now
+        return saveChanges(in: context, priceDraft: &priceDraft)
     }
 }

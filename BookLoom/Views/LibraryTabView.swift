@@ -120,7 +120,7 @@ struct LibraryTabView: View {
                     activeClub: activeClub,
                     onAddToClub: { addToClub(selectedBook) },
                     onDelete: { pendingDeleteBook = selectedBook },
-                    onSave: saveContext
+                    onDidSave: refreshBooks
                 )
             }
         }
@@ -310,18 +310,6 @@ struct LibraryTabView: View {
             context: context,
             existingChoice: choice
         )
-    }
-
-    @discardableResult
-    private func saveContext() -> Bool {
-        do {
-            try LibraryMutationService.savePersonalLibraryChanges(context: context)
-            return true
-        } catch {
-            presentMutationError(error)
-            return false
-        }
-        refreshBooks()
     }
 
     private func presentMutationError(_ error: Error) {

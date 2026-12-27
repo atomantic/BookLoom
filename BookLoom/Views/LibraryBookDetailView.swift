@@ -234,34 +234,15 @@ struct LibraryBookDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
-        let previousCoverURL = book.coverURL
-        book.applyMetadata(candidate)
-        if saveChanges() {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
+        mutationError = editor.applyMetadataAndSave(candidate, in: context, priceDraft: &priceDraft)
     }
 
     private func applyCoverChange(_ newCoverURL: String) {
-        let previousCoverURL = book.coverURL
-        book.coverURL = newCoverURL
-        if saveChanges() {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
+        mutationError = editor.applyCoverChangeAndSave(newCoverURL, in: context, priceDraft: &priceDraft)
     }
 
-    @discardableResult
-    private func saveChanges() -> Bool {
-        book.updatedAt = .now
-        do {
-            try LibraryMutationService.savePersonalLibraryChanges(context: context)
-            priceDraft.accept(book)
-            return true
-        } catch {
-            mutationError = error as? LibraryMutationError
-                ?? LibraryMutationError(operation: "save this book", underlying: error)
-            priceDraft = ShelfPriceDraft(book)
-            return false
-        }
+    private func saveChanges() {
+        mutationError = editor.saveChanges(in: context, priceDraft: &priceDraft)
     }
 
     private func clearPrice() {
@@ -270,13 +251,11 @@ struct LibraryBookDetailView: View {
     }
 
     private func markReturned() {
-        editor.clearLoan()
-        saveChanges()
+        mutationError = editor.clearLoanAndSave(in: context, priceDraft: &priceDraft)
     }
 
     private func clearGiftPlan() {
-        editor.clearGiftPlan()
-        saveChanges()
+        mutationError = editor.clearGiftPlanAndSave(in: context, priceDraft: &priceDraft)
     }
 }
 
