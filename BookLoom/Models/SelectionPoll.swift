@@ -79,11 +79,11 @@ final class SelectionPoll {
         let normalizedID = memberID.trimmedOrNil ?? memberName.trimmed
         let sanitizedRanks = Self.uniqueRankedIDs(rankedSubmissionIDs, allowedIDs: Set(candidateIDs))
 
-        if let existing = (votes ?? []).first(where: { $0.matches(memberID: normalizedID, memberName: memberName) }) {
+        if let existing = vote(for: memberID, memberName: memberName) {
             existing.memberID = normalizedID
             existing.memberName = memberName
             existing.rankedSubmissionIDs = sanitizedRanks
-            existing.updatedAt = updatedAt
+            existing.updatedAt = max(updatedAt, existing.updatedAt.addingTimeInterval(0.001))
             return existing
         }
 
@@ -102,7 +102,9 @@ final class SelectionPoll {
 
     func vote(for memberID: String, memberName: String) -> BookVote? {
         let normalizedID = memberID.trimmedOrNil ?? memberName.trimmed
-        return (votes ?? []).first { $0.matches(memberID: normalizedID, memberName: memberName) }
+        return MemberIdentityMatch.newest(
+            in: votes, club: bookClub, memberID: normalizedID, memberName: memberName, timestamp: \.updatedAt
+        )
     }
 
     /// Synced polls can repeat a candidate. Retain its first position for tie-breaking.
@@ -135,7 +137,7 @@ final class SelectionPoll {
 }
 
 @Model
-final class BookVote {
+final class BookVote: MemberContribution {
     var memberID: String = ""
     var memberName: String = ""
     var rankedSubmissionIDsRaw: String = ""
@@ -158,14 +160,5 @@ final class BookVote {
     var rankedSubmissionIDs: [String] {
         get { SelectionPoll.decodeIDs(rankedSubmissionIDsRaw) }
         set { rankedSubmissionIDsRaw = SelectionPoll.encodeCandidateIDs(newValue) }
-    }
-
-    func matches(memberID: String, memberName: String) -> Bool {
-        MemberIdentityMatch.matches(
-            storedMemberID: self.memberID,
-            storedMemberName: self.memberName,
-            memberID: memberID,
-            memberName: memberName
-        )
     }
 }

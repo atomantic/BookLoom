@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 @Model
-final class Rating {
+final class Rating: MemberContribution {
     static let validStars = 1...5
 
     var memberID: String = ""
@@ -18,13 +18,12 @@ final class Rating {
         self.stars = stars
         self.createdAt = createdAt
     }
+}
 
-    func matches(memberID: String, memberName: String) -> Bool {
-        MemberIdentityMatch.matches(
-            storedMemberID: self.memberID,
-            storedMemberName: self.memberName,
-            memberID: memberID,
-            memberName: memberName
+extension BookSubmission {
+    func rating(for memberID: String, memberName: String) -> Rating? {
+        MemberIdentityMatch.newest(
+            in: ratings, club: bookClub, memberID: memberID, memberName: memberName, timestamp: \.createdAt
         )
     }
 }

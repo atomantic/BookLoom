@@ -78,9 +78,7 @@ final class ClubActionCoordinator {
     /// star row can never be published to other club members.
     @discardableResult
     func setRating(_ stars: Int, for submission: BookSubmission) -> Bool {
-        let existing = (submission.ratings ?? []).first {
-            $0.matches(memberID: localMemberID, memberName: localMemberName)
-        }
+        let existing = submission.rating(for: localMemberID, memberName: localMemberName)
         guard Rating.validStars.contains(stars) else {
             guard let existing else { return false }
             var ratings = submission.ratings ?? []
@@ -92,6 +90,9 @@ final class ClubActionCoordinator {
 
         if let existing {
             guard existing.stars != stars else { return false }
+            existing.memberID = localMemberID
+            existing.memberName = localMemberName
+            existing.createdAt = max(.now, existing.createdAt.addingTimeInterval(0.001))
             existing.stars = stars
         } else {
             let rating = Rating(memberID: localMemberID, memberName: localMemberName, stars: stars)
