@@ -27,6 +27,20 @@ final class SharedImportInboxTests: XCTestCase {
         XCTAssertEqual(SharedImportInbox.peekNext(defaults: defaults), url)
     }
 
+    func test_peekAllWithoutFileMirrorDoesNotRewriteDefaults() {
+        let suite = "SharedImportInboxNoMirror.\(UUID().uuidString)"
+        let countingDefaults = CountingUserDefaults(suiteName: suite)!
+        defer { countingDefaults.removePersistentDomain(forName: suite) }
+        let url = URL(string: "https://www.goodreads.com/book/show/no-mirror")!
+        SharedImportInbox.enqueue(url, defaults: countingDefaults, fileURL: nil)
+        countingDefaults.resetWriteCounts()
+
+        XCTAssertEqual(SharedImportInbox.peekAll(defaults: countingDefaults, fileURL: nil).map(\.url), [url])
+        XCTAssertEqual(SharedImportInbox.peekAll(defaults: countingDefaults, fileURL: nil).map(\.url), [url])
+        XCTAssertEqual(countingDefaults.writeCount, 0)
+        XCTAssertEqual(countingDefaults.synchronizeCount, 0)
+    }
+
     func test_shareConfirmationMessagePointsSingleShareToImports() {
         XCTAssertEqual(
             SharedImportInbox.shareConfirmationMessage(pendingCount: 1),
@@ -289,6 +303,26 @@ final class SharedImportInboxTests: XCTestCase {
         }
     }
     #endif
+}
+
+private final class CountingUserDefaults: UserDefaults {
+    private(set) var writeCount = 0
+    private(set) var synchronizeCount = 0
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        writeCount += 1
+        super.set(value, forKey: defaultName)
+    }
+
+    override func synchronize() -> Bool {
+        synchronizeCount += 1
+        return super.synchronize()
+    }
+
+    func resetWriteCounts() {
+        writeCount = 0
+        synchronizeCount = 0
+    }
 }
 
 #if os(macOS)

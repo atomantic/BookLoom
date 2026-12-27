@@ -8,6 +8,7 @@ final class BookMetadataServiceTests: XCTestCase {
         MockURLProtocol.responses = [:]
         MockURLProtocol.statusCodes = [:]
         MockURLProtocol.requestHeaders = [:]
+        MockURLProtocol.requestedURLs = []
     }
 
     func test_defaultURLSession_disablesCookiesAndDiskURLCache() {
@@ -17,6 +18,8 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertNil(metadataConfig.httpCookieStorage)
         XCTAssertNil(metadataConfig.urlCache)
         XCTAssertEqual(metadataConfig.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(metadataConfig.timeoutIntervalForRequest, 15)
+        XCTAssertEqual(metadataConfig.timeoutIntervalForResource, 30)
         XCTAssertTrue(BookMetadataService().urlSession === URLSession.bookLoomEphemeral)
         XCTAssertFalse(BookMetadataService().urlSession === URLSession.shared)
 
@@ -27,6 +30,19 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertNil(accelerandoService.urlSession.configuration.httpCookieStorage)
         XCTAssertNil(accelerandoService.urlSession.configuration.urlCache)
         XCTAssertEqual(accelerandoService.urlSession.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+    }
+
+    func test_lookupISBNEnrichesOnlyFirstOpenLibraryCandidate() async throws {
+        let searchURL = "https://openlibrary.org/search.json?isbn=9781419707742&fields=key,title,author_name,first_publish_year,cover_i,isbn&limit=3"
+        MockURLProtocol.responses = [
+            searchURL: #"{"docs":[{"key":"/works/OL1W","title":"First","isbn":["9781419707742"]},{"key":"/works/OL2W","title":"Second","isbn":["9781419707742"]},{"key":"/works/OL3W","title":"Third","isbn":["9781419707742"]}]}"#.data(using: .utf8)!,
+            "https://openlibrary.org/works/OL1W.json": #"{"description":"First detail"}"#.data(using: .utf8)!
+        ]
+
+        let candidate = try await BookMetadataService(urlSession: .mocked, cache: nil).lookupISBN("9781419707742")
+
+        XCTAssertEqual(candidate.externalID, "OL1W")
+        XCTAssertEqual(MockURLProtocol.requestedURLs.filter { $0.contains("/works/") }, ["https://openlibrary.org/works/OL1W.json"])
     }
 
     func test_metadataCacheRemovesExpiredFilesFromDisk() async throws {
@@ -662,6 +678,7 @@ private final class MockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var responses: [String: Data] = [:]
     nonisolated(unsafe) static var statusCodes: [String: Int] = [:]
     nonisolated(unsafe) static var requestHeaders: [String: [String: String]] = [:]
+    nonisolated(unsafe) static var requestedURLs: [String] = []
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -678,6 +695,7 @@ private final class MockURLProtocol: URLProtocol {
             return
         }
         Self.requestHeaders[url.absoluteString] = request.allHTTPHeaderFields ?? [:]
+        Self.requestedURLs.append(url.absoluteString)
 
         let response = HTTPURLResponse(
             url: url,

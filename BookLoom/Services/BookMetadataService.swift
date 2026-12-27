@@ -10,6 +10,8 @@ extension URLSession {
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
         return URLSession(configuration: configuration)
     }()
 }
@@ -154,7 +156,7 @@ struct BookMetadataService: Sendable {
         do {
             let candidates = try await searchOpenLibraryByISBN(cleanISBN)
             reachedProvider = true
-            if let candidate = await enrichOpenLibraryCandidates(candidates).first {
+            if let candidate = await enrichOpenLibraryCandidates(Array(candidates.prefix(1))).first {
                 if let cache {
                     await cache.store(candidate, isbn: cleanISBN)
                 }

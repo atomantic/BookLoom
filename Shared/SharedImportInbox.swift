@@ -237,7 +237,8 @@ enum SharedImportInbox {
 
         let cutoff = now.timeIntervalSince1970 - pendingMaxAge
         let pruned = queue.filter { $0.enqueuedAt.timeIntervalSince1970 >= cutoff }
-        if migratedLegacy || pruned != defaultsQueue || pruned != fileQueue || pruned.count != queue.count {
+        let fileMirrorOutOfSync = fileURL != nil && pruned != fileQueue
+        if migratedLegacy || pruned != defaultsQueue || fileMirrorOutOfSync || pruned.count != queue.count {
             writeQueue(pruned, defaults: defaults, fileURL: fileURL)
         }
         return pruned
