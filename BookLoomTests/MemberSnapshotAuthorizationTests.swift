@@ -4,6 +4,32 @@ import XCTest
 @testable import BookLoom
 
 final class MemberSnapshotAuthorizationTests: XCTestCase {
+    func test_conflictingPublishedBindingsRejectMember() {
+        let input = batch(
+            ownerBindings: [binding("sam", "cloud-sam"), binding("sam", "cloud-other")],
+            additional: [envelope(memberSnapshot("sam"), creator: "cloud-sam")]
+        )
+        let result = MemberSnapshotAuthorization.authorize(input, existingBindings: [:], isShareOwner: false)
+
+        XCTAssertNil(result.bindings["sam"])
+        XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner"])
+        XCTAssertEqual(result.rejectedRecordNames, ["MemberSnapshot-sam"])
+    }
+
+    func test_rejectsMismatchedRecordNameAndEmptyOwnerAuthor() {
+        let input = batch(
+            ownerBindings: [binding("sam", "cloud-sam")],
+            additional: [
+                envelope(memberSnapshot("sam"), creator: "cloud-sam", recordName: "MemberSnapshot-other"),
+                envelope(memberSnapshot(""), creator: "cloud-owner")
+            ]
+        )
+        let result = MemberSnapshotAuthorization.authorize(input, existingBindings: [:], isShareOwner: false)
+
+        XCTAssertEqual(result.snapshots.map(\.authorMemberID), ["member-owner"])
+        XCTAssertEqual(Set(result.rejectedRecordNames), ["MemberSnapshot-other", "MemberSnapshot-"])
+    }
+
     func test_normalizesCurrentUserAliasBeforeEstablishingOwnerTrust() {
         let owner = MemberShareSnapshot(
             authorMemberID: "member-owner",
@@ -1096,13 +1122,14 @@ final class MemberSnapshotAuthorizationTests: XCTestCase {
     private func envelope(
         _ snapshot: MemberShareSnapshot,
         creator: String,
+        recordName: String? = nil,
         modifier: String? = nil,
         modificationDate: Date? = nil
     ) -> ProvenancedMemberSnapshot {
         ProvenancedMemberSnapshot(
             snapshot: snapshot,
             provenance: MemberSnapshotProvenance(
-                recordName: "MemberSnapshot-\(snapshot.authorMemberID)",
+                recordName: recordName ?? "MemberSnapshot-\(snapshot.authorMemberID)",
                 creatorUserRecordName: creator,
                 lastModifiedUserRecordName: modifier ?? creator,
                 modificationDate: modificationDate
