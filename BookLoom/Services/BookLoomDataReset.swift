@@ -180,21 +180,32 @@ enum BookLoomDataReset {
         memberIdentity: MemberIdentity,
         onLocalErasureComplete: (@MainActor () -> Void)? = nil
     ) async throws {
-        var sideEffects = DataResetSideEffects.production
-        let cleanupCloudKit = sideEffects.cleanupCloudKit
-        sideEffects.cleanupCloudKit = { targets, memberID in
-            try await cleanupCloudKit(targets, memberID)
-            if Features.cloudKitSharing {
-                try await SharedClubSync.retryPendingStoppedZones(context: context)
-            }
-        }
         try await resetAllData(
             store: ModelContextDataResetStore(context: context),
             memberIdentity: memberIdentity,
-            sideEffects: sideEffects,
+            sideEffects: resetSideEffects(cleanUpStoppedZones: {
+                if Features.cloudKitSharing {
+                    try await cleanUpStoppedZones(context: context)
+                }
+            }),
             persistCleanupRecovery: true,
             onLocalErasureComplete: onLocalErasureComplete
         )
+    }
+
+    /// A full reset also removes zones left by stopped shares, which no local
+    /// club's cleanup target reaches.
+    static func resetSideEffects(
+        base: DataResetSideEffects = .production,
+        cleanUpStoppedZones: @escaping @MainActor () async throws -> Void
+    ) -> DataResetSideEffects {
+        var sideEffects = base
+        let cleanupCloudKit = base.cleanupCloudKit
+        sideEffects.cleanupCloudKit = { targets, memberID in
+            try await cleanupCloudKit(targets, memberID)
+            try await cleanUpStoppedZones()
+        }
+        return sideEffects
     }
 
     static func resetAllData(
@@ -357,10 +368,40 @@ enum BookLoomDataReset {
             cleanupCloudKit: DataResetSideEffects.production.cleanupCloudKit
         )
         do {
-            try await SharedClubSync.retryPendingStoppedZones(context: context)
+            try await cleanUpStoppedZones(context: context)
         } catch {
-            logger.error("Pending stopped-sharing CloudKit cleanup will retry next launch: \(error.localizedDescription, privacy: .private)")
+            logger.error("Stopped-sharing CloudKit cleanup will retry next launch: \(error.localizedDescription, privacy: .private)")
         }
+    }
+
+    /// Marks every zone whose sharing is confirmed stopped, then deletes the
+    /// marked zones. Looking at iCloud on every launch covers shares stopped by
+    /// builds that wrote no marker, possibly on another of the owner's devices.
+    static func cleanUpStoppedZones(
+        context: ModelContext,
+        defaults: UserDefaults = .standard,
+        findStoppedZones: @MainActor () async throws -> [String] = { try await CloudKitSharingService.shared.stoppedShareZoneNames() },
+        hasRemoteShare: @escaping @MainActor (String) async throws -> Bool = { try await CloudKitSharingService.shared.stoppedZoneHasRemoteShare(zoneName: $0) },
+        deleteZone: @escaping @MainActor (String) async throws -> Void = { try await CloudKitSharingService.shared.deleteStoppedSharedZone(zoneName: $0) }
+    ) async throws {
+        // A failed check must not hold back zones that are already marked.
+        var checkFailure: Error?
+        do {
+            let zoneNames = try await findStoppedZones()
+            let activeZones = Set(
+                try context.fetch(FetchDescriptor<BookClub>()).filter(\.shareIsActive).map(\.cloudZoneName)
+            )
+            for zoneName in zoneNames where !activeZones.contains(zoneName) {
+                SharedClubSync.recordStoppedZone(zoneName, defaults: defaults)
+            }
+        } catch {
+            checkFailure = error
+        }
+        try await SharedClubSync.retryPendingStoppedZones(
+            context: context, defaults: defaults,
+            hasRemoteShare: hasRemoteShare, deleteZone: deleteZone
+        )
+        if let checkFailure { throw checkFailure }
     }
 
     static func retryPendingCloudKitCleanup(

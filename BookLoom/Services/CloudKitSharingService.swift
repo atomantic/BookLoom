@@ -48,6 +48,15 @@ private final class CloudKitMemberSnapshotQuery: MemberSnapshotQuerying {
     }
 }
 
+/// What a club zone's share root says about sharing. A lookup that fails for any
+/// reason other than confirmed absence has no state; it throws.
+enum ShareRootState {
+    case missingRoot
+    /// The root exists, but CloudKit confirms no share covers it.
+    case unshared
+    case shared(root: CKRecord, share: CKRecord)
+}
+
 @MainActor
 protocol MemberSnapshotSyncing: AnyObject {
     func publishMemberSnapshot(_ snapshot: MemberShareSnapshot, target: MemberSnapshotSyncTarget, localMemberID: String) async throws
@@ -106,6 +115,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     static let rootRecordType = "BookClubShareRoot"
     static let memberSnapshotRecordType = "MemberShareSnapshot"
     private static let rootRecordName = "ShareRoot"
+    private static let zoneNamePrefix = "BookClub-"
     private static let memberRecordPrefix = "MemberSnapshot-"
     private static let clubNameKey = "clubName"
     private static let clubCreatedAtKey = "clubCreatedAt"
@@ -169,32 +179,32 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         try await ensureZoneExists(zone)
 
         let rootID = CKRecord.ID(recordName: Self.rootRecordName, zoneID: zone.zoneID)
-        let rootRecord: CKRecord
-
-        // Reuse an existing root record when a prior build created one but
-        // failed before surfacing the share. Re-inserting the same root ID
-        // causes CloudKit to reject the save on later invite attempts.
-        let existingRoot = try? await privateDB.record(for: rootID)
-        guard club.isAttachedToContext else { throw CancellationError() }
-        if let existingRoot {
-            rootRecord = existingRoot
-            applyClubMeta(to: rootRecord, club: club)
-            if let existingShare = try await existingShare(for: existingRoot) {
-                try await saveRootRecord(rootRecord, in: privateDB)
-                guard club.isAttachedToContext else { throw CancellationError() }
-                try await publishOwnerMemberSnapshot(
-                    for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName,
-                    parentRootID: rootID, participantCount: Self.acceptedParticipantCount(in: existingShare)
-                )
-                guard club.isAttachedToContext else { throw CancellationError() }
-                markShareActive(existingShare, for: club)
-                return existingShare
+        // Reuse the root and share while sharing is live. A stopped share's
+        // zone is emptied first, so a new share cannot cover old records.
+        let existing = try await Self.reusableShare(
+            zoneID: zone.zoneID,
+            fetchRecord: { try await self.privateDB.record(for: $0) },
+            recreateZone: {
+                try await self.deleteStoppedSharedZone(zoneName: zone.zoneID.zoneName)
+                try await self.createZone(zone)
             }
-        } else {
-            rootRecord = CKRecord(recordType: Self.rootRecordType, recordID: rootID)
-            applyClubMeta(to: rootRecord, club: club)
+        )
+        guard club.isAttachedToContext else { throw CancellationError() }
+        if let existing {
+            applyClubMeta(to: existing.root, club: club)
+            try await saveRootRecord(existing.root, in: privateDB)
+            guard club.isAttachedToContext else { throw CancellationError() }
+            try await publishOwnerMemberSnapshot(
+                for: club, context: context, ownerMemberID: ownerMemberID, ownerName: ownerName,
+                parentRootID: rootID, participantCount: Self.acceptedParticipantCount(in: existing.share)
+            )
+            guard club.isAttachedToContext else { throw CancellationError() }
+            markShareActive(existing.share, for: club)
+            return existing.share
         }
 
+        let rootRecord = CKRecord(recordType: Self.rootRecordType, recordID: rootID)
+        applyClubMeta(to: rootRecord, club: club)
         guard club.isAttachedToContext else { throw CancellationError() }
         let share = CKShare(rootRecord: rootRecord)
         share[CKShare.SystemFieldKey.title] = "Book Club: \(club.name)" as CKRecordValue
@@ -378,7 +388,7 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
     }
 
     static func shouldRestore(_ zoneID: CKRecordZone.ID, skippingZoneKeys: Set<String>) -> Bool {
-        zoneID.zoneName.hasPrefix("BookClub-")
+        zoneID.zoneName.hasPrefix(zoneNamePrefix)
             && !skippingZoneKeys.contains(zoneKey(ownerName: zoneID.ownerName, zoneName: zoneID.zoneName))
             && !skippingZoneKeys.contains(zoneKey(ownerName: "", zoneName: zoneID.zoneName))
     }
@@ -552,16 +562,77 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
 
     func stoppedZoneHasRemoteShare(zoneName: String) async throws -> Bool {
         guard Features.cloudKitSharing else { throw SharingError.featureDisabled }
-        let zoneID = CKRecordZone.ID(zoneName: zoneName)
+        let state = try await Self.shareRootState(
+            zoneID: CKRecordZone.ID(zoneName: zoneName),
+            fetchRecord: { try await self.privateDB.record(for: $0) }
+        )
+        if case .shared = state { return true }
+        return false
+    }
+
+    static func shareRootState(
+        zoneID: CKRecordZone.ID,
+        fetchRecord: (CKRecord.ID) async throws -> CKRecord
+    ) async throws -> ShareRootState {
+        let root: CKRecord
         do {
-            let root = try await rootRecord(zoneID: zoneID, in: privateDB)
-            guard let reference = root.share else { return false }
-            _ = try await privateDB.record(for: reference.recordID)
-            return true
+            root = try await fetchRecord(CKRecord.ID(recordName: rootRecordName, zoneID: zoneID))
         } catch {
             guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
-            return false
+            return .missingRoot
         }
+        guard let reference = root.share else { return .unshared }
+        do {
+            return .shared(root: root, share: try await fetchRecord(reference.recordID))
+        } catch {
+            guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
+            return .unshared
+        }
+    }
+
+    /// The live root and share to reuse, or nil when a new pair must be saved.
+    /// A root without a share means sharing was stopped: `recreateZone` must
+    /// discard everything under it before a new share is built.
+    static func reusableShare(
+        zoneID: CKRecordZone.ID,
+        fetchRecord: (CKRecord.ID) async throws -> CKRecord,
+        recreateZone: () async throws -> Void
+    ) async throws -> (root: CKRecord, share: CKShare)? {
+        switch try await shareRootState(zoneID: zoneID, fetchRecord: fetchRecord) {
+        case .missingRoot:
+            return nil
+        case .unshared:
+            try await recreateZone()
+            return nil
+        case .shared(let root, let record):
+            guard let share = record as? CKShare else { throw SharingError.missingShare }
+            return (root, share)
+        }
+    }
+
+    /// The owner's club zones whose sharing is confirmed stopped, including
+    /// those left by builds that recorded no cleanup marker.
+    func stoppedShareZoneNames() async throws -> [String] {
+        guard Features.cloudKitSharing else { throw SharingError.featureDisabled }
+        return try await Self.stoppedShareZoneNames(
+            zoneIDs: { try await self.privateDB.allRecordZones().map(\.zoneID) },
+            fetchRecord: { try await self.privateDB.record(for: $0) }
+        )
+    }
+
+    /// All or nothing: a lookup that fails for any zone discards the whole
+    /// result, so an incomplete check never leads to a deletion.
+    static func stoppedShareZoneNames(
+        zoneIDs: () async throws -> [CKRecordZone.ID],
+        fetchRecord: (CKRecord.ID) async throws -> CKRecord
+    ) async throws -> [String] {
+        var zoneNames: [String] = []
+        for zoneID in try await zoneIDs() where zoneID.zoneName.hasPrefix(zoneNamePrefix) {
+            if case .unshared = try await shareRootState(zoneID: zoneID, fetchRecord: fetchRecord) {
+                zoneNames.append(zoneID.zoneName)
+            }
+        }
+        return zoneNames
     }
 
     func deleteStoppedSharedZone(zoneName: String) async throws {
@@ -877,18 +948,12 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         if existing.contains(where: { $0.zoneID.zoneName == zone.zoneID.zoneName }) {
             return
         }
-        let result = try await privateDB.modifyRecordZones(saving: [zone], deleting: [])
-        try CloudKitModifyResultValidator.validate(result.saveResults, for: zone.zoneID)
+        try await createZone(zone)
     }
 
-    private func existingShare(for rootRecord: CKRecord) async throws -> CKShare? {
-        guard let shareReference = rootRecord.share else { return nil }
-        do {
-            return try await privateDB.record(for: shareReference.recordID) as? CKShare
-        } catch {
-            Self.logger.error("⚠️ Existing share reference could not be fetched: \(error.localizedDescription, privacy: .public)")
-            throw error
-        }
+    private func createZone(_ zone: CKRecordZone) async throws {
+        let result = try await privateDB.modifyRecordZones(saving: [zone], deleting: [])
+        try CloudKitModifyResultValidator.validate(result.saveResults, for: zone.zoneID)
     }
 
     private func applyClubMeta(to rootRecord: CKRecord, club: BookClub) {
