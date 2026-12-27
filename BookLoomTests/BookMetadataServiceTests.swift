@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import BookLoom
 
@@ -7,7 +8,8 @@ final class BookMetadataServiceTests: XCTestCase {
         super.tearDown()
         MockURLProtocol.responses = [:]
         MockURLProtocol.statusCodes = [:]
-        MockURLProtocol.requestHeaders = [:]
+        MockURLProtocol.responseGates = [:]
+        MockURLProtocol.requests.withLock { $0.removeAll() }
     }
 
     func test_defaultURLSession_disablesCookiesAndDiskURLCache() {
@@ -281,6 +283,98 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertEqual(candidate.provider, .goodreads)
     }
 
+    func test_importFromGoodreads_usesDiskCacheAcrossServiceInstances() async throws {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BookLoomGoodreadsMetadataCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+
+        let url = URL(string: "https://www.goodreads.com/book/show/60233239")!
+        MockURLProtocol.responses = [
+            url.absoluteString: Data(#"<meta property="og:title" content="Disk Cached Book">"#.utf8)
+        ]
+
+        let firstService = BookMetadataService(urlSession: .mocked, cache: BookMetadataCache(rootURL: cacheURL))
+        let first = try await firstService.importFromGoodreads(url: url)
+        XCTAssertEqual(first.title, "Disk Cached Book")
+
+        MockURLProtocol.responses = [:]
+        let secondService = BookMetadataService(urlSession: .mocked, cache: BookMetadataCache(rootURL: cacheURL))
+        let second = try await secondService.importFromGoodreads(
+            url: URL(string: "https://www.goodreads.com/book/show/60233239-babel?from_search=true")!
+        )
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(MockURLProtocol.requestCount(for: url), 1)
+    }
+
+    func test_goodreadsCache_expiresDiskEntryAfterTTL() async throws {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BookLoomGoodreadsMetadataCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let cache = BookMetadataCache(rootURL: cacheURL, timeToLive: 60)
+        let bookID = "60233239"
+        let url = URL(string: "https://www.goodreads.com/book/show/\(bookID)")!
+        let candidate = try XCTUnwrap(BookMetadataService.parseGoodreadsHTML(
+            #"<meta property="og:title" content="Expiring Book">"#, bookID: bookID, sourceURL: url
+        ))
+
+        let storedAt = Date(timeIntervalSince1970: 1_000)
+        await cache.store(candidate, goodreadsBookID: bookID, now: storedAt)
+
+        let fresh = await cache.cachedGoodreads(bookID: bookID, now: storedAt.addingTimeInterval(60))
+        let expired = await cache.cachedGoodreads(bookID: bookID, now: storedAt.addingTimeInterval(61))
+        XCTAssertEqual(fresh, candidate)
+        XCTAssertNil(expired)
+    }
+
+    func test_importFromGoodreads_coalescesConcurrentRequestsForBookID() async throws {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BookLoomGoodreadsMetadataCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let cache = BookMetadataCache(rootURL: cacheURL)
+        let bookID = "60233239"
+        let canonicalURL = URL(string: "https://www.goodreads.com/book/show/\(bookID)")!
+        MockURLProtocol.responses = [
+            canonicalURL.absoluteString: Data(#"<meta property="og:title" content="Shared Book">"#.utf8)
+        ]
+        let responseGate = DispatchSemaphore(value: 0)
+        MockURLProtocol.responseGates = [canonicalURL.absoluteString: responseGate]
+        let inboxService = BookMetadataService(urlSession: .mocked, cache: cache)
+        let sheetService = BookMetadataService(urlSession: .mocked, cache: cache)
+
+        async let prefetched = inboxService.importFromGoodreads(
+            url: URL(string: "https://www.goodreads.com/book/show/60233239-babel?from_search=true")!
+        )
+        async let displayed = sheetService.importFromGoodreads(
+            url: URL(string: "https://www.goodreads.com/book/show/60233239.babel?ref=nav")!
+        )
+
+        let dismissed = Task {
+            try await sheetService.importFromGoodreads(url: canonicalURL)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        var attached = await cache.goodreadsWaiterCount(bookID: bookID)
+        while attached < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            attached = await cache.goodreadsWaiterCount(bookID: bookID)
+        }
+        XCTAssertEqual(attached, 3)
+        dismissed.cancel()
+        do {
+            _ = try await dismissed.value
+            XCTFail("Expected cancellation while waiting for Goodreads")
+        } catch is CancellationError {
+            // The other callers still need the gated response below.
+        } catch {
+            XCTFail("Unexpected import error: \(error)")
+        }
+        responseGate.signal()
+
+        let (first, second) = try await (prefetched, displayed)
+        XCTAssertEqual(first.title, "Shared Book")
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(MockURLProtocol.requestCount(for: canonicalURL), 1)
+    }
+
     func test_parseGoodreadsHTML_prefersLongerNextDataDescriptionOverJSONLD() throws {
         let truncated = "A masterful tale of language and revolution."
         let full = String(repeating: "Lorem ipsum dolor sit amet consectetur. ", count: 25)
@@ -431,8 +525,8 @@ final class BookMetadataServiceTests: XCTestCase {
         let service = BookMetadataService(urlSession: .mocked, cache: nil)
         _ = try await service.lookupISBN("9781419707742")
 
-        XCTAssertEqual(MockURLProtocol.requestHeaders[openLibraryURL]?["Accept"], "application/json")
-        XCTAssertTrue(MockURLProtocol.requestHeaders[openLibraryURL]?["User-Agent"]?.contains("BookLoom") == true)
+        XCTAssertEqual(MockURLProtocol.requestHeaders(for: openLibraryURL)?["Accept"], "application/json")
+        XCTAssertTrue(MockURLProtocol.requestHeaders(for: openLibraryURL)?["User-Agent"]?.contains("BookLoom") == true)
     }
 
     func test_lookupISBN_usesCachedMetadataWhenNetworkIsUnavailable() async throws {
@@ -661,7 +755,16 @@ final class BookMetadataServiceTests: XCTestCase {
 private final class MockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var responses: [String: Data] = [:]
     nonisolated(unsafe) static var statusCodes: [String: Int] = [:]
-    nonisolated(unsafe) static var requestHeaders: [String: [String: String]] = [:]
+    nonisolated(unsafe) static var responseGates: [String: DispatchSemaphore] = [:]
+    static let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
+
+    static func requestHeaders(for url: String) -> [String: String]? {
+        requests.withLock { $0.last { $0.url?.absoluteString == url }?.allHTTPHeaderFields }
+    }
+
+    static func requestCount(for url: URL) -> Int {
+        requests.withLock { $0.count { $0.url == url } }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -672,12 +775,18 @@ private final class MockURLProtocol: URLProtocol {
     }
 
     override func startLoading() {
+        let request = self.request
+        Self.requests.withLock { $0.append(request) }
         guard let url = request.url,
               let data = Self.responses[url.absoluteString] else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Self.requestHeaders[url.absoluteString] = request.allHTTPHeaderFields ?? [:]
+        if let gate = Self.responseGates[url.absoluteString],
+           gate.wait(timeout: .now() + 10) == .timedOut {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
 
         let response = HTTPURLResponse(
             url: url,
