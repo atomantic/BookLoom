@@ -21,8 +21,9 @@ struct BookClubSubmissionSections {
             }
         }
 
-        self.current = currents
-            .max { ($0.pickedAt ?? $0.submittedAt) < ($1.pickedAt ?? $1.submittedAt) }
+        let current = currents.max { $0.currentPickOrder < $1.currentPickOrder }
+        self.current = current
+        proposed += currents.filter { $0 !== current }
         self.proposed = proposed.sorted { $0.submittedAt < $1.submittedAt }
         self.completed = completed.sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
         self.skipped = skipped.sorted { $0.submittedAt > $1.submittedAt }
@@ -91,8 +92,8 @@ struct BookClubMetrics: Equatable {
             }
         }
 
-        currentCount = current
-        proposedCount = proposed
+        currentCount = min(current, 1)
+        proposedCount = proposed + current - currentCount
         completedCount = completed
         skippedCount = skipped
         ratingCount = ratings

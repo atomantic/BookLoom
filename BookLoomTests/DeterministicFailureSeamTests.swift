@@ -528,7 +528,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertEqual(service.events, ["publish-start", "publish-end", "fetch"])
     }
 
-    func test_synchronizeKeepsPublishFailureVisibleAndSkipsStaleFetch() async throws {
+    func test_synchronizeKeepsPublishFailureVisibleWhileFetching() async throws {
         let container = try makeContainer()
         let context = container.mainContext
         let club = BookClub(name: "Failed owner publish")
@@ -547,7 +547,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
             isEnabled: true
         )
 
-        XCTAssertEqual(service.events, ["publish"])
+        XCTAssertEqual(service.events, ["publish", "fetch"])
         XCTAssertEqual(
             SharedClubSyncStatus.shared.issue(for: club)?.title,
             "iCloud storage is full"

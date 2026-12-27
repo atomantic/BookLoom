@@ -550,6 +550,98 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(try merge([alex, sam]).isEmpty, "Replaying the pick must stay quiet")
     }
 
+    func test_concurrentPicksConvergeAndCompletingWinnerDoesNotRestoreLoser() throws {
+        let pickedAt = Date(timeIntervalSince1970: 1_000) // Also the payloads' submittedAt.
+        let completedAt = pickedAt.addingTimeInterval(60)
+        let proposalA = ownerSubmissionPayload(selectionID: "book-a", title: "Concurrent pick")
+        let proposalB = ownerSubmissionPayload(selectionID: "book-b", title: "Winning pick")
+        let previouslyRead = ownerSubmissionPayload(selectionID: "book-z", title: "Previously read")
+        let alex = MemberShareSnapshot(
+            capturedAt: pickedAt,
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            submissions: [proposalA, proposalB, previouslyRead]
+        )
+        let sam = MemberShareSnapshot(
+            capturedAt: pickedAt,
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            statusOverrides: [.init(
+                submissionSelectionID: proposalA.selectionID,
+                statusRaw: BookSubmissionStatus.current.rawValue,
+                pickedAt: pickedAt,
+                completedAt: nil,
+                occurredAt: pickedAt
+            )]
+        )
+
+        let key = BookLoomNotificationPreferences.selectionKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        UserDefaults.standard.set(true, forKey: key)
+
+        // Exercise both snapshot orders and the legacy fallback for a missing pick date.
+        for useFallbackDate in [false, true] {
+            let context = try makeContext()
+            let club = try makeJoinedClub(zone: "BookClub-CurrentPicks-\(UUID().uuidString)", in: context)
+            let riley = MemberShareSnapshot(
+                capturedAt: pickedAt,
+                authorMemberID: "member-riley",
+                authorName: "Riley",
+                statusOverrides: [
+                    .init(
+                        submissionSelectionID: proposalB.selectionID,
+                        statusRaw: BookSubmissionStatus.current.rawValue,
+                        pickedAt: useFallbackDate ? nil : pickedAt,
+                        completedAt: nil,
+                        occurredAt: pickedAt
+                    ),
+                    .init(
+                        submissionSelectionID: previouslyRead.selectionID,
+                        statusRaw: BookSubmissionStatus.completed.rawValue,
+                        pickedAt: nil,
+                        completedAt: completedAt,
+                        occurredAt: completedAt
+                    )
+                ]
+            )
+            var events: [BookLoomNotificationEvent] = []
+            func merge(_ snapshots: [MemberShareSnapshot]) throws {
+                try MemberShareSnapshotStore.merge(
+                    snapshots: snapshots, into: club, context: context, localMemberID: "member-eve",
+                    now: completedAt, notify: { events += $0 }
+                )
+            }
+            try merge([alex])
+            let pickedSnapshots = useFallbackDate ? [alex, riley, sam] : [alex, sam, riley]
+            try merge(pickedSnapshots)
+
+            let winner = try XCTUnwrap(club.sections.current)
+            let loser = try XCTUnwrap(club.allSubmissions.first { $0.selectionID == proposalA.selectionID })
+            XCTAssertEqual(winner.selectionID, proposalB.selectionID)
+            XCTAssertEqual(club.allSubmissions.filter { $0.status == .current }.count, 1)
+            XCTAssertEqual(loser.status, .proposed)
+            XCTAssertNil(loser.pickedAt)
+            XCTAssertNil(loser.completedAt)
+            XCTAssertEqual(events.filter { $0.kind == .selection }.map(\.body), ["Winning pick is now currently reading."])
+
+            BookSubmissionStatusEditor.markComplete(winner, in: club, actorMemberID: "member-eve", now: completedAt)
+            let eve = MemberShareSnapshotStore.snapshot(
+                from: club, context: context, authorMemberID: "member-eve", authorName: "Eve",
+                includeClubMeta: false, capturedAt: completedAt
+            )
+            events.removeAll()
+            try merge(pickedSnapshots + [eve])
+
+            XCTAssertEqual(winner.status, .completed)
+            XCTAssertEqual(winner.pickedAt, pickedAt)
+            XCTAssertEqual(winner.completedAt, completedAt)
+            XCTAssertEqual(loser.status, .proposed)
+            XCTAssertNil(club.sections.current)
+            XCTAssertFalse(events.contains { $0.kind == .selection })
+        }
+    }
+
     func test_localAuthoredItemsSurviveMergeWithoutRemoteEcho() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")

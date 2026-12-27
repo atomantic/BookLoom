@@ -408,7 +408,7 @@ extension MemberShareSnapshotStore {
         // SwiftData objects are mutated in place below. Capture values, not references.
         let previousSubmissionIDs = Set(submissionsByID.keys)
         let previousCurrentID = localSubmissions.filter { $0.status == .current }
-            .max { ($0.pickedAt ?? $0.submittedAt) < ($1.pickedAt ?? $1.submittedAt) }?.selectionID
+            .max { $0.currentPickOrder < $1.currentPickOrder }?.selectionID
         let promptPredicate = #Predicate<DiscussionPrompt> { $0.submission?.bookClub?.persistentModelID == clubID }
         let localPrompts = try context.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
         var promptsByID: [String: DiscussionPrompt] = [:]
@@ -645,6 +645,8 @@ extension MemberShareSnapshotStore {
             context.delete(sub)
         }
 
+        reconcileCurrentPicks(in: club.allSubmissions.filter(\.isAttachedToContext))
+
         // 6. Upsert prompts.
         for (promptID, payload) in canonical.canonicalPrompts {
             guard let parent = index.submissionsByID[payload.submissionSelectionID] else { continue }
@@ -673,6 +675,19 @@ extension MemberShareSnapshotStore {
             context.delete(prompt)
         }
         return deletedCoverURLs
+    }
+
+    private static func reconcileCurrentPicks(in submissions: [BookSubmission]) {
+        // Completing the winning pick preserves its place in the ordering,
+        // so replaying a superseded pick cannot make it current again.
+        let newestPick = submissions.lazy.filter {
+            $0.status == .current || ($0.status == .completed && $0.pickedAt != nil)
+        }.max { $0.currentPickOrder < $1.currentPickOrder }
+        for submission in submissions where submission.status == .current && submission !== newestPick {
+            submission.status = .proposed
+            submission.pickedAt = nil
+            submission.completedAt = nil
+        }
     }
 
     private static func reconcilePolls(
@@ -1015,7 +1030,10 @@ extension MemberShareSnapshotStore {
                 previousPollIDs: index.preMergePollIDs,
                 previousMeetingIDs: index.preMergeMeetingIDs,
                 canonicalSubmissions: Array(canonical.canonicalSubmissions.values),
-                canonicalStatusOverrides: Array(canonical.latestStatusOverridesByID.values),
+                canonicalStatusOverrides: canonical.latestStatusOverridesByID.values.filter { override in
+                    let submission = index.submissionsByID[override.submissionSelectionID]
+                    return submission?.isAttachedToContext == true && submission?.status == .current
+                },
                 canonicalRatings: activity.newRatings,
                 canonicalNotes: activity.newNotes,
                 canonicalPrompts: Array(canonical.canonicalPrompts.values),

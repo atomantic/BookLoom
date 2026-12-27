@@ -1155,6 +1155,184 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertFalse(context.hasChanges, "saveAndPublish must persist the cleanup")
     }
 
+    // MARK: - synchronizeIfNeeded
+
+    func test_synchronizeIfNeeded_adoptsSameMemberRemoteOverridesBeforePublishing() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "owner-user"
+        let zoneName = club.cloudZoneName
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+        try context.save()
+
+        let owner = ownerBatch(for: club, additionalBindings: [
+            .init(memberID: "member-eve", cloudKitUserRecordName: "eve-user")
+        ], submissions: [
+            .init(
+                selectionID: "owner-submission",
+                title: "Piranesi",
+                author: "Susanna Clarke",
+                isbn: "",
+                submittedBy: "Owner",
+                submittedByMemberID: "member-owner",
+                submittedAt: Date(timeIntervalSince1970: 1_000),
+                initialStatusRaw: BookSubmissionStatus.proposed.rawValue,
+                initialPickedAt: nil,
+                initialCompletedAt: nil,
+                bookDescription: "",
+                publishedYear: 2020,
+                coverURL: "",
+                externalProvider: "",
+                externalID: ""
+            )
+        ])
+        let completedAt = Date(timeIntervalSince1970: 4_000)
+        let remoteEve = MemberShareSnapshot(
+            authorMemberID: "member-eve",
+            authorName: "Eve",
+            statusOverrides: [
+                .init(
+                    submissionSelectionID: "owner-submission",
+                    statusRaw: BookSubmissionStatus.completed.rawValue,
+                    pickedAt: nil,
+                    completedAt: completedAt,
+                    occurredAt: completedAt
+                )
+            ]
+        )
+        let service = CapturingAuthorizedBatchSnapshotService(batch: MemberSnapshotBatch(
+            ownerUserRecordName: owner.ownerUserRecordName,
+            approvedParticipantUserRecordNames: ["owner-user", "eve-user"],
+            snapshots: owner.snapshots + [envelope(remoteEve, creator: "eve-user")]
+        ))
+
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+        XCTAssertFalse(PendingPublishStore.contains(zoneName))
+
+        await SharedClubSync.synchronizeIfNeeded(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true
+        )
+
+        XCTAssertEqual(service.events, ["fetch", "publish"])
+        XCTAssertEqual(club.submissions?.first?.completedAt, completedAt)
+        XCTAssertEqual(club.statusOverrideLog.map(\.occurredAt), [completedAt])
+        let published = try XCTUnwrap(service.publishedSnapshots.first)
+        XCTAssertEqual(published.statusOverrides, remoteEve.statusOverrides)
+    }
+
+    func test_synchronizeIfNeeded_publishesNewerRemoteNameFromSecondOwnerDevice() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        let oldVersion = Date(timeIntervalSince1970: 2_000)
+        club.creatorMemberID = "member-owner"
+        club.memberIdentityBindings = ["member-owner": "owner-user"]
+        club.lastSharedSnapshotAt = oldVersion
+        club.nameUpdatedAt = oldVersion
+        club.ownerPublishedNameUpdatedAt = oldVersion
+        try context.save()
+        let service = CapturingAuthorizedBatchSnapshotService(
+            batch: ownerBatch(for: club, name: "Renamed Sunday Pages")
+        )
+
+        await SharedClubSync.synchronizeIfNeeded(
+            club, context: context, localMemberID: "member-owner", localMemberName: "Owner",
+            service: service, isEnabled: true
+        )
+
+        XCTAssertEqual(service.events, ["fetch", "publish"])
+        XCTAssertEqual(club.name, "Renamed Sunday Pages")
+        let publishedMeta = try XCTUnwrap(service.publishedSnapshots.first?.clubMeta)
+        XCTAssertEqual(publishedMeta.name, "Renamed Sunday Pages")
+        XCTAssertEqual(publishedMeta.nameUpdatedAt, Date(timeIntervalSince1970: 5_000))
+    }
+
+    func test_synchronizeIfNeeded_removesOrphanWhenPendingPublishAndFetchReportMissingZone() async throws {
+        for errorCode in [CKError.Code.zoneNotFound, .unknownItem] {
+            let (context, club) = try makeStoredSharedClub()
+            club.ownerUserRecordName = "owner-user"
+            try context.save()
+            let zoneName = club.cloudZoneName
+            let service = FlakyPublishSnapshotService()
+            service.publishError = CKError(errorCode)
+            service.fetchError = CKError(errorCode)
+            PendingPublishStore.insert(zoneName)
+
+            await SharedClubSync.synchronizeIfNeeded(
+                club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+                service: service, isEnabled: true
+            )
+
+            XCTAssertEqual(service.events, ["publish", "fetch"])
+            XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+            XCTAssertFalse(PendingPublishStore.contains(zoneName))
+        }
+    }
+
+    func test_synchronizeIfNeeded_mergesRemoteChangesWhenPendingPublishFailsWithQuotaExceeded() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "owner-user"
+        try context.save()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = CKError(.quotaExceeded)
+        let remoteContext = try makeContext()
+        let remoteClub = makeActiveSharedClub()
+        remoteClub.cloudZoneName = club.cloudZoneName
+        remoteClub.creatorMemberID = "member-owner"
+        remoteContext.insert(remoteClub)
+        remoteClub.addSubmission(BookSubmission(
+            title: "Piranesi", submittedBy: "Owner", submittedByMemberID: "member-owner"
+        ))
+        try remoteContext.save()
+        service.accept(MemberShareSnapshotStore.snapshot(
+            from: remoteClub, context: remoteContext, authorMemberID: "member-owner",
+            authorName: "Owner", includeClubMeta: true
+        ))
+        PendingPublishStore.insert(club.cloudZoneName)
+
+        await SharedClubSync.synchronizeIfNeeded(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true
+        )
+
+        XCTAssertEqual(service.events, ["publish", "fetch"])
+        XCTAssertEqual(club.submissions?.map(\.title), ["Piranesi"])
+        XCTAssertTrue(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertEqual(SharedClubSyncStatus.shared.issue(for: club)?.title, "iCloud storage is full")
+    }
+
+    func test_synchronizeIfNeeded_retainsClubWithoutPublishingWhenFetchFails() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "owner-user"
+        try context.save()
+        let service = FlakyPublishSnapshotService()
+        service.fetchError = CKError(.networkUnavailable)
+
+        await SharedClubSync.synchronizeIfNeeded(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true
+        )
+
+        XCTAssertEqual(service.events, ["fetch"])
+        XCTAssertFalse(PendingPublishStore.contains(club.cloudZoneName))
+        XCTAssertTrue(club.isAttachedToContext)
+    }
+
+    func test_synchronizeIfNeeded_seedsFirstOwnerSnapshotBeforeFetching() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.creatorMemberID = "member-eve"
+        club.memberIdentityBindings = ["member-eve": "owner-user"]
+        try context.save()
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+
+        await SharedClubSync.synchronizeIfNeeded(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true
+        )
+
+        XCTAssertEqual(service.events, ["publish", "fetch", "publish"])
+        XCTAssertNotNil(club.lastSharedSnapshotAt)
+    }
+
     // MARK: - synchronizeSharedClubs fan-out
 
     /// `synchronizeSharedClubs` fetches every club and iterates the active ones.
@@ -1339,24 +1517,31 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         )
     }
 
-    private func ownerBatch(for club: BookClub) -> MemberSnapshotBatch {
+    private func ownerBatch(
+        for club: BookClub,
+        name: String? = nil,
+        additionalBindings: [MemberShareSnapshot.MemberIdentityBinding] = [],
+        submissions: [MemberShareSnapshot.SubmissionPayload] = []
+    ) -> MemberSnapshotBatch {
         let ownerSnapshot = MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 5_000),
             authorMemberID: "member-owner",
             authorName: "Owner",
             clubMeta: .init(
-                name: club.name,
+                name: name ?? club.name,
                 createdAt: club.createdAt,
                 cloudZoneName: club.cloudZoneName,
                 shareParticipantCount: club.shareParticipantCount,
                 creatorMemberID: "member-owner",
                 adminMemberIDs: [],
                 removedMemberIDs: [],
-                memberIdentityBindings: [.init(memberID: "member-owner", cloudKitUserRecordName: "owner-user")],
+                memberIdentityBindings: [.init(memberID: "member-owner", cloudKitUserRecordName: "owner-user")]
+                    + additionalBindings,
                 metadataUpdatedAt: Date(timeIntervalSince1970: 5_000),
                 inviteURLString: nil,
                 nameUpdatedAt: Date(timeIntervalSince1970: 5_000)
-            )
+            ),
+            submissions: submissions
         )
         return MemberSnapshotBatch(
             ownerUserRecordName: "owner-user",
@@ -1445,6 +1630,7 @@ private final class MissingZoneSnapshotService: MemberSnapshotSyncing {
 private final class CapturingAuthorizedBatchSnapshotService: MemberSnapshotSyncing {
     let batch: MemberSnapshotBatch
     var publishedSnapshots: [MemberShareSnapshot] = []
+    var events: [String] = []
 
     init(batch: MemberSnapshotBatch) {
         self.batch = batch
@@ -1455,11 +1641,13 @@ private final class CapturingAuthorizedBatchSnapshotService: MemberSnapshotSynci
         target: MemberSnapshotSyncTarget,
         localMemberID: String
     ) async throws {
+        events.append("publish")
         publishedSnapshots.append(snapshot)
     }
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
-        batch
+        events.append("fetch")
+        return batch
     }
 
     func fetchAcceptedParticipantCount(target: MemberSnapshotSyncTarget) async throws -> Int { 2 }

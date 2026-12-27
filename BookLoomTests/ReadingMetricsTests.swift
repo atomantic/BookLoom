@@ -29,6 +29,30 @@ final class ReadingMetricsTests: XCTestCase {
         XCTAssertEqual(sections.completed.map(\.title), ["Done B", "Done A"])
     }
 
+    func test_sectionsKeepSupersededCurrentBooksVisibleAsProposals() {
+        let older = Date(timeIntervalSince1970: 100)
+        let newer = Date(timeIntervalSince1970: 200)
+        let fallbackPick = BookSubmission(title: "Fallback pick", submittedAt: newer, status: .current)
+        fallbackPick.selectionID = "book-a"
+        let olderPick = BookSubmission(title: "Older pick", submittedAt: older, status: .current)
+        olderPick.selectionID = "book-z"
+        let winningPick = BookSubmission(title: "Winning pick", submittedAt: older, status: .current)
+        winningPick.selectionID = "book-b"
+        winningPick.pickedAt = newer
+
+        let submissions = [fallbackPick, olderPick, winningPick]
+        for order in [submissions, Array(submissions.reversed())] {
+            let sections = BookClubSubmissionSections(submissions: order)
+            XCTAssertTrue(sections.current === winningPick)
+            XCTAssertEqual(sections.proposed.map(\.title), ["Older pick", "Fallback pick"])
+        }
+
+        XCTAssertEqual(fallbackPick.status, .current)
+        let metrics = BookClubMetrics(submissions: submissions)
+        XCTAssertEqual(metrics.currentCount, 1)
+        XCTAssertEqual(metrics.proposedCount, 2)
+    }
+
     func test_meetingSectionsMoveOnlyElapsedOrCompletedMeetingsToHistory() {
         let now = Date(timeIntervalSince1970: 100)
         let ongoing = ClubMeeting(title: "Starting", scheduledAt: now)

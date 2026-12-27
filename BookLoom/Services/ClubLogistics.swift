@@ -68,19 +68,13 @@ enum SelectionPollCoordinator {
         pickedAt: Date = .now,
         actorMemberID: String = ""
     ) {
-        if let current = club.sections.current, current !== winner {
-            current.status = .completed
-            current.completedAt = pickedAt
-            club.recordStatusOverride(
-                StatusOverrideEntry(
-                    submissionSelectionID: current.selectionID,
-                    statusRaw: BookSubmissionStatus.completed.rawValue,
-                    pickedAt: current.pickedAt,
-                    completedAt: pickedAt,
-                    occurredAt: pickedAt,
-                    actorMemberID: actorMemberID
-                )
-            )
+        let primaryCurrent = club.sections.current
+        if let primaryCurrent, primaryCurrent !== winner {
+            BookSubmissionStatusEditor.markComplete(primaryCurrent, in: club, actorMemberID: actorMemberID, now: pickedAt)
+        }
+        for submission in club.allSubmissions
+        where submission.status == .current && submission !== winner && submission !== primaryCurrent {
+            BookSubmissionStatusEditor.moveToProposals(submission, in: club, actorMemberID: actorMemberID, now: pickedAt)
         }
         winner.status = .current
         winner.pickedAt = pickedAt
@@ -196,6 +190,10 @@ enum BookSubmissionStatusEditor {
         actorMemberID: String = "",
         now: Date = .now
     ) {
+        // Preserve the ordering of legacy picks that use submittedAt as their pick date.
+        if submission.status == .current && submission.pickedAt == nil {
+            submission.pickedAt = submission.submittedAt
+        }
         submission.status = .completed
         submission.completedAt = now
         club.recordStatusOverride(
