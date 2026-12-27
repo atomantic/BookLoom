@@ -579,8 +579,13 @@ extension BookClub {
         _ entry: PollOverrideEntry,
         canonicalPolls: [String: MemberShareSnapshot.PollPayload],
         remoteOverridesByID: [String: [MemberShareSnapshot.PollOverride]],
+        allowPruning: Bool = false,
+        localPollIDs: Set<String> = [],
         maxRevisionDate: Date
     ) -> Bool {
+        guard let canonical = canonicalPolls[entry.pollID] else {
+            return allowPruning && !localPollIDs.contains(entry.pollID)
+        }
         let entryRevision = OverrideRevision(updatedAt: entry.updatedAt, actorMemberID: entry.actorMemberID)
         let allRemote = remoteOverridesByID[entry.pollID] ?? []
         let otherRemoteOverrides = allRemote
@@ -590,12 +595,11 @@ extension BookClub {
         }) {
             return true
         }
-        guard let canonical = canonicalPolls[entry.pollID],
-              let canonicalRevision = Self.canonicalPollRevision(
-                  for: canonical,
-                  remoteOverrides: allRemote,
-                  maxRevisionDate: maxRevisionDate
-              ) else {
+        guard let canonicalRevision = Self.canonicalPollRevision(
+            for: canonical,
+            remoteOverrides: allRemote,
+            maxRevisionDate: maxRevisionDate
+        ) else {
             return false
         }
         let valuesMatch = canonical.statusRaw == entry.statusRaw
@@ -610,11 +614,15 @@ extension BookClub {
         _ entry: MeetingOverrideEntry,
         canonicalMeetings: [String: MemberShareSnapshot.MeetingPayload],
         remoteOverridesByID: [String: [MemberShareSnapshot.MeetingOverride]],
+        allowPruning: Bool = false,
+        localMeetingIDs: Set<String> = [],
         maxRevisionDate: Date
     ) -> Bool {
+        guard let canonical = canonicalMeetings[entry.meetingID] else {
+            return allowPruning && !localMeetingIDs.contains(entry.meetingID)
+        }
         let allRemote = remoteOverridesByID[entry.meetingID] ?? []
         let otherRemoteOverrides = allRemote.filter { $0.actorMemberID != entry.actorMemberID }
-        let canonical = canonicalMeetings[entry.meetingID]
 
         let detailsConverged: Bool = {
             guard let entryDetailsAt = entry.effectiveDetailsUpdatedAt else { return true }
@@ -626,12 +634,11 @@ extension BookClub {
             if remoteDetails.contains(where: { $0 > entryRevision }) {
                 return true
             }
-            guard let canonical,
-                  let canonicalRevision = Self.canonicalMeetingDetailsRevision(
-                      for: canonical,
-                      remoteOverrides: allRemote,
-                      maxRevisionDate: maxRevisionDate
-                  ) else {
+            guard let canonicalRevision = Self.canonicalMeetingDetailsRevision(
+                for: canonical,
+                remoteOverrides: allRemote,
+                maxRevisionDate: maxRevisionDate
+            ) else {
                 return false
             }
             let valuesMatch = canonical.title == entry.title
@@ -659,12 +666,11 @@ extension BookClub {
             if remoteCompletions.contains(where: { $0 > entryRevision }) {
                 return true
             }
-            guard let canonical,
-                  let canonicalRevision = Self.canonicalMeetingCompletionRevision(
-                      for: canonical,
-                      remoteOverrides: allRemote,
-                      maxRevisionDate: maxRevisionDate
-                  ) else {
+            guard let canonicalRevision = Self.canonicalMeetingCompletionRevision(
+                for: canonical,
+                remoteOverrides: allRemote,
+                maxRevisionDate: maxRevisionDate
+            ) else {
                 return false
             }
             let valuesMatch = Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
@@ -680,6 +686,8 @@ extension BookClub {
     func pruneConvergedPollOverrides(
         canonicalPolls: [String: MemberShareSnapshot.PollPayload],
         remoteOverridesByID: [String: [MemberShareSnapshot.PollOverride]],
+        allowPruning: Bool,
+        localPollIDs: Set<String>,
         maxRevisionDate: Date = .distantFuture
     ) {
         PollOverrideStore.pruneEntries(forZone: cloudZoneName) { entry in
@@ -687,6 +695,8 @@ extension BookClub {
                 entry,
                 canonicalPolls: canonicalPolls,
                 remoteOverridesByID: remoteOverridesByID,
+                allowPruning: allowPruning,
+                localPollIDs: localPollIDs,
                 maxRevisionDate: maxRevisionDate
             )
         }
@@ -695,6 +705,8 @@ extension BookClub {
     func pruneConvergedMeetingOverrides(
         canonicalMeetings: [String: MemberShareSnapshot.MeetingPayload],
         remoteOverridesByID: [String: [MemberShareSnapshot.MeetingOverride]],
+        allowPruning: Bool,
+        localMeetingIDs: Set<String>,
         maxRevisionDate: Date = .distantFuture
     ) {
         MeetingOverrideStore.pruneEntries(forZone: cloudZoneName) { entry in
@@ -702,6 +714,8 @@ extension BookClub {
                 entry,
                 canonicalMeetings: canonicalMeetings,
                 remoteOverridesByID: remoteOverridesByID,
+                allowPruning: allowPruning,
+                localMeetingIDs: localMeetingIDs,
                 maxRevisionDate: maxRevisionDate
             )
         }

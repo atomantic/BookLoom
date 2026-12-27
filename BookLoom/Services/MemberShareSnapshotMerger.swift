@@ -949,9 +949,9 @@ extension MemberShareSnapshotStore {
         }
         updateMeetingReminders(reminderChanges, club.cloudZoneName)
         // Carry forward newer same-author remote overrides on every remote
-        // merge, and prune local override caches only when every bound
-        // participant's remote snapshot is accounted for and remote state has
-        // durably converged. Never evaluate against `localSnapshot`.
+        // merge. A missing remote parent establishes deletion only when every
+        // bound participant's snapshot is accounted for and the parent is not
+        // pending publication in the local snapshot.
         if !activeRemoteSnapshots.isEmpty {
             club.reconcileConvergedOverrides(
                 remoteSnapshots: activeRemoteSnapshots,
@@ -969,14 +969,32 @@ extension MemberShareSnapshotStore {
                 remoteMeetingOverridesByID: meetingOverridesByID,
                 maxRevisionDate: maxOverrideRevisionDate
             )
+            // A locally overlaid parent or override cannot acknowledge a pending edit.
+            let remotePolls = Dictionary(
+                activeRemoteSnapshots.flatMap(\.polls).map { ($0.pollID, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            let remoteMeetings = Dictionary(
+                activeRemoteSnapshots.flatMap(\.meetings).map { ($0.meetingID, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            let remotePollOverrides = activeRemoteSnapshots.flatMap { $0.pollOverrides ?? [] }.filter { override in
+                guard let poll = pollsByID[override.pollID] else { return false }
+                return override.updatedAt <= maxOverrideRevisionDate && isValidPollOverride(override, for: poll)
+            }
+            let remoteMeetingOverrides = activeRemoteSnapshots.flatMap { $0.meetingOverrides ?? [] }
             club.pruneConvergedPollOverrides(
-                canonicalPolls: canonicalPolls,
-                remoteOverridesByID: validRemotePollOverridesByID,
+                canonicalPolls: remotePolls,
+                remoteOverridesByID: Dictionary(grouping: remotePollOverrides, by: \.pollID),
+                allowPruning: preservingMemberIDs.isEmpty,
+                localPollIDs: Set((localSnapshot?.polls ?? []).map(\.pollID)),
                 maxRevisionDate: maxOverrideRevisionDate
             )
             club.pruneConvergedMeetingOverrides(
-                canonicalMeetings: canonicalMeetings,
-                remoteOverridesByID: meetingOverridesByID,
+                canonicalMeetings: remoteMeetings,
+                remoteOverridesByID: Dictionary(grouping: remoteMeetingOverrides, by: \.meetingID),
+                allowPruning: preservingMemberIDs.isEmpty,
+                localMeetingIDs: Set((localSnapshot?.meetings ?? []).map(\.meetingID)),
                 maxRevisionDate: maxOverrideRevisionDate
             )
         }
