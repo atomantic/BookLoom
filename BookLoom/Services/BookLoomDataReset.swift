@@ -232,6 +232,10 @@ enum BookLoomDataReset {
             throw error
         }
 
+        // Drop requests for every deleted club before any async cleanup can
+        // suspend or defer because CloudKit is offline.
+        SharedClubSync.cancelQueuedPublishes(for: cleanupTargets)
+
         // The save above is the commit point. Persist separate checkpoints for
         // cache purge and identity/settings erasure so a cache-only retry on
         // next launch never wipes newly created settings, inbox items, or
@@ -367,6 +371,12 @@ enum BookLoomDataReset {
                 let nsError = error as NSError
                 logger.error("Pending reset CloudKit cleanup will retry next launch (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
             }
+        }
+    }
+
+    static func hasPendingCloudKitCleanup(for zoneName: String) -> Bool {
+        loadPendingCleanups().contains { batch in
+            batch.isCommitted && batch.targets.contains { $0.zoneName == zoneName }
         }
     }
 
