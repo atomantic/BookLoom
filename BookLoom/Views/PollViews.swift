@@ -156,9 +156,17 @@ struct SelectionPollDetailView: View {
     @State private var ballot = SyncedDraft(PollBallot())
     @State private var saveErrorMessage: String?
 
+    static func indexCandidates(_ candidates: [BookSubmission]) -> [String: BookSubmission] {
+        candidates.reduce(into: [:]) { indexed, candidate in
+            let selectionID = candidate.selectionID
+            guard !selectionID.isEmpty, indexed[selectionID] == nil else { return }
+            indexed[selectionID] = candidate
+        }
+    }
+
     var body: some View {
         let candidateIDs = poll.candidateIDs
-        let candidatesByID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.selectionID, $0) })
+        let candidatesByID = Self.indexCandidates(candidates)
         let orderedCandidates = candidateIDs.compactMap { candidatesByID[$0] }
         let tally = SelectionPollScorer.tally(votes: poll.votes ?? [], candidateIDs: candidateIDs)
 

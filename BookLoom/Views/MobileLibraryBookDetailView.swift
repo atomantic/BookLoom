@@ -7,12 +7,13 @@ struct MobileLibraryBookDetailView: View {
     let activeClub: BookClub?
     let onAddToClub: () -> ShelfClubAddOutcome
     let onDelete: () -> Void
-    let onSave: () -> Bool
+    let onDidSave: () -> Void
     @Environment(\.modelContext) private var context
     @State private var priceDraft: ShelfPriceDraft
     @FocusState private var isPriceFocused: Bool
     @State private var showingMetadataSearch = false
     @State private var showingCoverZoom = false
+    @State private var mutationError: LibraryMutationError?
     @State private var clubAddOutcome: ShelfClubAddOutcome?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -23,13 +24,13 @@ struct MobileLibraryBookDetailView: View {
         activeClub: BookClub?,
         onAddToClub: @escaping () -> ShelfClubAddOutcome,
         onDelete: @escaping () -> Void,
-        onSave: @escaping () -> Bool
+        onDidSave: @escaping () -> Void
     ) {
         self.book = book
         self.activeClub = activeClub
         self.onAddToClub = onAddToClub
         self.onDelete = onDelete
-        self.onSave = onSave
+        self.onDidSave = onDidSave
         _priceDraft = State(initialValue: ShelfPriceDraft(book))
     }
 
@@ -70,6 +71,11 @@ struct MobileLibraryBookDetailView: View {
             ) {
                 showingCoverZoom = false
             }
+        }
+        .alert("Shelf Change Failed", isPresented: .presence(of: $mutationError)) {
+            Button("OK") { mutationError = nil }
+        } message: {
+            Text(mutationError?.localizedDescription ?? "The book couldn't be saved.")
         }
         .shelfClubAddAlert($clubAddOutcome)
     }
@@ -129,15 +135,6 @@ struct MobileLibraryBookDetailView: View {
         }
         .bookLoomCard(padding: 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func applyCoverChange(_ newCoverURL: String) {
-        let previousCoverURL = book.coverURL
-        book.coverURL = newCoverURL
-        book.updatedAt = .now
-        if onSave() {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
     }
 
     private var descriptionCard: some View {
@@ -336,9 +333,9 @@ struct MobileLibraryBookDetailView: View {
             .disabled(activeClub == nil || isInActiveClub)
 
             Button {
-                book.updatedAt = .now
-                _ = onSave()
-                dismiss()
+                if saveChanges() {
+                    dismiss()
+                }
             } label: {
                 Label("Save Changes", systemImage: "square.and.arrow.down")
                     .frame(maxWidth: .infinity)
@@ -377,28 +374,38 @@ struct MobileLibraryBookDetailView: View {
     }
 
     private func apply(_ candidate: BookMetadataCandidate) {
-        let previousCoverURL = book.coverURL
-        book.applyMetadata(candidate)
-        if onSave() {
-            BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
-        }
+        didFinishSave(editor.applyMetadataAndSave(candidate, in: context, priceDraft: &priceDraft))
+    }
+
+    private func applyCoverChange(_ newCoverURL: String) {
+        didFinishSave(editor.applyCoverChangeAndSave(newCoverURL, in: context, priceDraft: &priceDraft))
+    }
+
+    @discardableResult
+    private func saveChanges() -> Bool {
+        didFinishSave(editor.saveChanges(in: context, priceDraft: &priceDraft))
     }
 
     private func clearPrice() {
         priceDraft.clear(book)
         book.purchaseSource = ""
-        book.updatedAt = .now
-        _ = onSave()
+        saveChanges()
     }
 
     private func markReturned() {
-        editor.clearLoan()
-        _ = onSave()
+        didFinishSave(editor.clearLoanAndSave(in: context, priceDraft: &priceDraft))
     }
 
     private func clearGiftPlan() {
-        editor.clearGiftPlan()
-        _ = onSave()
+        didFinishSave(editor.clearGiftPlanAndSave(in: context, priceDraft: &priceDraft))
+    }
+
+    @discardableResult
+    private func didFinishSave(_ error: LibraryMutationError?) -> Bool {
+        mutationError = error
+        guard error == nil else { return false }
+        onDidSave()
+        return true
     }
 }
 
