@@ -67,6 +67,7 @@ enum ScreenshotRoute: String {
 final class NavigationCoordinator {
     var selectedTab: MainTab = MainTab.defaultSelection
     var booksPath = NavigationPath()
+    var pollsPath = NavigationPath()
     var discussionsPath = NavigationPath()
     var schedulePath = NavigationPath()
     /// The club whose screens the paths were built against.
@@ -75,6 +76,7 @@ final class NavigationCoordinator {
     /// Resets every per-tab navigation stack to its root.
     func resetPaths() {
         booksPath = NavigationPath()
+        pollsPath = NavigationPath()
         schedulePath = NavigationPath()
         discussionsPath = NavigationPath()
     }
