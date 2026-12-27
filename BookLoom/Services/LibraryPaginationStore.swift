@@ -52,12 +52,7 @@ final class LibraryPaginationStore {
             loadCounts: { try LibraryShelfCounts(context: context) },
             countMatches: { try context.fetchCount(FetchDescriptor<LibraryBook>(predicate: $0.predicate)) },
             loadPage: { query, offset, limit in
-                var descriptor = FetchDescriptor<LibraryBook>(
-                    predicate: query.predicate,
-                    // `libraryID` breaks timestamp ties so offset paging
-                    // neither skips nor repeats books.
-                    sortBy: [SortDescriptor(\.updatedAt, order: .reverse), SortDescriptor(\.libraryID)]
-                )
+                var descriptor = query.fetchDescriptor
                 descriptor.fetchLimit = limit
                 descriptor.fetchOffset = offset
                 return try context.fetch(descriptor)

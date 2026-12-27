@@ -1,16 +1,26 @@
 import Foundation
 import SwiftData
 
-/// What the iOS shelf is showing: a `LibraryBookFilter` plus search text,
+/// A Shelf filter plus search text,
 /// expressed as a SwiftData predicate so it covers the whole store rather than
 /// only the pages loaded so far.
 struct LibraryShelfQuery: Equatable {
+    // Use the same stable order for desktop lists and offset-based paging.
+    static let sortDescriptors: [SortDescriptor<LibraryBook>] = [
+        SortDescriptor(\.updatedAt, order: .reverse),
+        SortDescriptor(\.libraryID)
+    ]
+
     var filter: LibraryBookFilter = .all
     private(set) var searchText = ""
 
     init(filter: LibraryBookFilter = .all, searchText: String = "") {
         self.filter = filter
         self.searchText = searchText.trimmed
+    }
+
+    var fetchDescriptor: FetchDescriptor<LibraryBook> {
+        FetchDescriptor(predicate: predicate, sortBy: Self.sortDescriptors)
     }
 
     /// `nil` when every book matches.
@@ -75,8 +85,7 @@ struct LibraryShelfQuery: Equatable {
         PredicateExpressions.build_Disjunction(lhs: lhs, rhs: rhs)
     }
 
-    /// The same fields the macOS shelf searches. Both shelves show a book with
-    /// no title as "Untitled", so that word finds it too.
+    /// Both shelves display an empty title as "Untitled", so that word finds it too.
     private func matchesSearch(_ book: Book) -> some StandardPredicateExpression<Bool> {
         let untitled = PredicateExpressions.build_Conjunction(
             lhs: PredicateExpressions.build_Arg("Untitled".localizedStandardContains(searchText)),
@@ -101,23 +110,47 @@ struct LibraryShelfQuery: Equatable {
     }
 }
 
-/// Full-store totals for the iOS shelf summary, independent of the active query.
+/// Full-store Shelf totals, independent of the active query.
 struct LibraryShelfCounts: Equatable {
+    var total = 0
     var owned = 0
     var read = 0
     var wishlist = 0
+    var signed = 0
     var loaned = 0
+    var gifts = 0
 
     init() {}
+
+    /// Summarizes the live, unfiltered desktop query in a single pass.
+    init(books: [LibraryBook]) {
+        total = books.count
+        for book in books {
+            if book.countsAsOwned { owned += 1 }
+            if book.isRead { read += 1 }
+            if book.isWishlist { wishlist += 1 }
+            if book.isSigned { signed += 1 }
+            if book.isOnLoan { loaned += 1 }
+            if book.hasGiftPlan { gifts += 1 }
+        }
+    }
 
     @MainActor
     init(context: ModelContext) throws {
         func count(_ predicate: Predicate<LibraryBook>?) throws -> Int {
             try context.fetchCount(FetchDescriptor<LibraryBook>(predicate: predicate))
         }
+        total = try count(nil)
         owned = try count(LibraryShelfQuery(filter: .owned).predicate)
         read = try count(#Predicate<LibraryBook> { $0.didRead || $0.didListenToAudiobook })
         wishlist = try count(LibraryShelfQuery(filter: .wishlist).predicate)
+        signed = try count(#Predicate<LibraryBook> { $0.isSigned })
         loaned = try count(LibraryShelfQuery(filter: .loaned).predicate)
+
+        // Whitespace-only recipients are not gifts. Fetch only candidates so
+        // the paginated shelf does not have to load the whole library.
+        var giftCandidates = FetchDescriptor<LibraryBook>(predicate: #Predicate { $0.intendedRecipient != "" })
+        giftCandidates.propertiesToFetch = [\.intendedRecipient]
+        gifts = try context.fetch(giftCandidates).count(where: \.hasGiftPlan)
     }
 }

@@ -148,7 +148,11 @@ final class LibraryPaginationStoreTests: XCTestCase {
         try context.save()
         let store = loadedStore()
 
-        store.apply(LibraryShelfQuery(searchText: " needle "))
+        let query = LibraryShelfQuery(searchText: " needle ")
+        let directMatches = try context.fetch(query.fetchDescriptor)
+        XCTAssertEqual(Set(directMatches.map(\.title)), ["Needle title", "B", "C", "D", "E", "F"])
+
+        store.apply(query)
         XCTAssertEqual(store.matchingCount, 6)
         while store.canLoadMore { store.loadMore() }
         XCTAssertEqual(titles(store), ["Needle title", "B", "C", "D", "E", "F"])
@@ -167,18 +171,35 @@ final class LibraryPaginationStoreTests: XCTestCase {
     func test_filtersAndCounts_coverTheWholeStore() throws {
         insertNewer(5)
         insertOld("Wish") { $0.setWishlist(true); $0.updatedAt = .distantPast }
-        insertOld("Loan") { $0.isOnLoan = true }
-        insertOld("Heard") { $0.didListenToAudiobook = true; $0.isOwned = false }
-        insertOld("Read") { $0.didRead = true }
+        insertOld("Loan") {
+            $0.isOnLoan = true
+            $0.isSigned = true
+            $0.intendedRecipient = "  "
+        }
+        insertOld("Heard") {
+            $0.didListenToAudiobook = true
+            $0.isOwned = false
+        }
+        insertOld("Read") {
+            $0.didRead = true
+            $0.didListenToAudiobook = true
+            $0.intendedRecipient = "  José  "
+        }
         try context.save()
         let store = loadedStore()
 
         XCTAssertEqual(store.books.count, 3)
         XCTAssertEqual(store.matchingCount, 9)
-        XCTAssertEqual(store.counts.owned, 7)
-        XCTAssertEqual(store.counts.read, 2)
-        XCTAssertEqual(store.counts.wishlist, 1)
-        XCTAssertEqual(store.counts.loaned, 1)
+        let allBooks = try context.fetch(LibraryShelfQuery().fetchDescriptor)
+        let counts = LibraryShelfCounts(books: allBooks)
+        XCTAssertEqual(store.counts, counts)
+        XCTAssertEqual(counts.total, 9)
+        XCTAssertEqual(counts.owned, 7)
+        XCTAssertEqual(counts.read, 2)
+        XCTAssertEqual(counts.wishlist, 1)
+        XCTAssertEqual(counts.signed, 1)
+        XCTAssertEqual(counts.loaned, 1)
+        XCTAssertEqual(counts.gifts, 1)
 
         store.apply(LibraryShelfQuery(filter: .wishlist))
         XCTAssertEqual(store.books.map(\.title), ["Wish"])
@@ -205,13 +226,18 @@ final class LibraryPaginationStoreTests: XCTestCase {
     }
 
     func test_paging_neitherSkipsNorRepeatsTiedTimestamps() throws {
-        insertNewer(11)
+        insertNewer(10)
+        let olderBook = insertOld("Older")
         try context.save()
-        let store = loadedStore()
+        let sortedBooks = try context.fetch(LibraryShelfQuery().fetchDescriptor)
+        let ids = sortedBooks.map(\.libraryID)
+        XCTAssertEqual(ids.count, 11)
+        XCTAssertEqual(Array(ids.dropLast()), ids.dropLast().sorted())
+        XCTAssertEqual(ids.last, olderBook.libraryID)
 
+        let store = loadedStore()
         while store.canLoadMore { store.loadMore() }
-        XCTAssertEqual(store.books.count, 11)
-        XCTAssertEqual(titles(store).count, 11)
+        XCTAssertEqual(store.books.map(\.libraryID), ids)
     }
 
     func test_refresh_updatesCountsAndKeepsLoadedDepthAfterDeleteAndAdd() throws {
