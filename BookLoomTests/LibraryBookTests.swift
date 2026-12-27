@@ -24,7 +24,6 @@ final class LibraryBookTests: XCTestCase {
         XCTAssertEqual(book.externalProvider, BookMetadataProvider.goodreads.rawValue)
         XCTAssertEqual(book.externalID, "35959740")
         XCTAssertEqual(book.sourceURLString, url.absoluteString)
-        XCTAssertTrue(book.matchesPendingImport(pending))
     }
 
     func test_ownershipBadgesSummarizeDesktopManagementState() {
@@ -192,7 +191,7 @@ final class MemberIdentityMatchTests: XCTestCase {
             externalID: "/works/OL21745884W"
         )
         let sameISBN = LibraryBook(title: "Different Edition Title", author: "")
-        sameISBN.isbn = "9780593135204"
+        sameISBN.isbn = "978-0-593-13520-4"
         let sameExternalID = LibraryBook(title: "Renamed", author: "")
         sameExternalID.externalProvider = submission.externalProvider
         sameExternalID.externalID = submission.externalID
@@ -200,6 +199,46 @@ final class MemberIdentityMatchTests: XCTestCase {
         XCTAssertTrue(submission.matchesLibraryBook(sameISBN))
         XCTAssertTrue(submission.matchesLibraryBook(sameExternalID))
         XCTAssertFalse(submission.matchesLibraryBook(LibraryBook(title: "", author: "")))
+    }
+
+    func test_submissionDoesNotMatchShelfBookByPlaceholderISBN() {
+        for placeholder in ["n/a", "unknown"] {
+            let submission = BookSubmission(title: "Piranesi", isbn: placeholder)
+            let book = LibraryBook(title: "Circe", isbn: placeholder)
+
+            XCTAssertFalse(submission.matchesLibraryBook(book))
+            XCTAssertNil(submission.shelfCopy(in: [book]))
+        }
+    }
+
+    func test_submissionMatchesPaddedProviderAndIDOnEitherSide() {
+        let submission = BookSubmission(title: "Piranesi", externalProvider: "goodreads", externalID: "50202953")
+        let book = LibraryBook(title: "Different Edition Title", externalProvider: " goodreads ", externalID: " 50202953 ")
+
+        XCTAssertTrue(book.matchesSubmission(submission))
+        XCTAssertTrue(submission.matchesLibraryBook(book))
+        XCTAssertTrue(submission.shelfCopy(in: [book]) === book)
+
+        book.externalProvider = "goodreads"
+        book.externalID = "50202953"
+        submission.externalProvider = " goodreads "
+        submission.externalID = " 50202953 "
+
+        XCTAssertTrue(book.matchesSubmission(submission))
+    }
+
+    func test_submissionDoesNotMatchShelfBookByWhitespaceOnlyProviderOrID() {
+        let submission = BookSubmission(title: "Piranesi", externalProvider: " ", externalID: "50202953")
+        let book = LibraryBook(title: "Circe", externalProvider: " ", externalID: "50202953")
+
+        XCTAssertFalse(book.matchesSubmission(submission))
+
+        book.externalProvider = "goodreads"
+        submission.externalProvider = "goodreads"
+        book.externalID = " "
+        submission.externalID = " "
+
+        XCTAssertFalse(book.matchesSubmission(submission))
     }
 
     func test_clubContainsLibraryBookOnlyWhenASubmissionMatches() {

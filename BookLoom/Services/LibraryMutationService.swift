@@ -50,7 +50,7 @@ enum AddBookShelfChoice {
 @MainActor
 enum LibraryMutationService {
     /// The Shelf book a pending import would duplicate, searched across the
-    /// whole store. Mirrors `LibraryBook.matchesPendingImport`.
+    /// whole store.
     static func existingBook(
         matching item: SharedImportInbox.PendingImport,
         context: ModelContext
