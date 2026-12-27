@@ -13,6 +13,8 @@ struct DiscussionPromptCard: View {
     let onStartDiscussion: () -> Void
 
     @State private var saveErrorMessage: String?
+    @State private var promptPendingDeletion: DiscussionPrompt?
+    @State private var deleteErrorMessage: String?
 
     var body: some View {
         if submission.isAttachedToContext {
@@ -48,13 +50,7 @@ struct DiscussionPromptCard: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(prompts) { prompt in
-                        Text(prompt.question)
-                            .font(.callout)
-                            .foregroundStyle(BookLoomStyle.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .bookLoomCardSurface()
+                        promptRow(prompt)
                     }
                 }
 
@@ -69,6 +65,25 @@ struct DiscussionPromptCard: View {
             }
         }
         .bookLoomCard(padding: 12)
+        .confirmationDialog(
+            "Delete this prompt?",
+            isPresented: .presence(of: $promptPendingDeletion),
+            titleVisibility: .visible,
+            presenting: promptPendingDeletion
+        ) { prompt in
+            Button("Delete Prompt", role: .destructive) { deletePrompt(prompt) }
+        } message: { _ in
+            Text("It will be removed for everyone in the club.")
+        }
+        .alert(
+            "Couldn't Delete Prompt",
+            isPresented: .presence(of: $deleteErrorMessage),
+            presenting: deleteErrorMessage
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
         .alert(
             "Couldn't Save Prompt",
             isPresented: .presence(of: $saveErrorMessage),
@@ -78,6 +93,38 @@ struct DiscussionPromptCard: View {
         } message: { message in
             Text(message)
         }
+    }
+
+    private func promptRow(_ prompt: DiscussionPrompt) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(prompt.question)
+                .font(.callout)
+                .foregroundStyle(BookLoomStyle.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Starter prompts have no creator and are not shared. This is a button
+            // because a context menu inside a List row applies to the whole card.
+            if ClubItemDeletion.isCreator(prompt.createdByMemberID, in: submission.bookClub, memberID: memberIdentity.memberID) {
+                Menu {
+                    Button(role: .destructive) {
+                        promptPendingDeletion = prompt
+                    } label: {
+                        Label("Delete Prompt", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .accessibilityLabel("Prompt options")
+            }
+        }
+        .padding(10)
+        .bookLoomCardSurface()
     }
 
     private func addPrompt() {
@@ -95,6 +142,19 @@ struct DiscussionPromptCard: View {
         submission.discussionPrompts = prompts
         if saveDiscussionChanges() {
             draftPrompt = ""
+        }
+    }
+
+    private func deletePrompt(_ prompt: DiscussionPrompt) {
+        guard prompt.isAttachedToContext, submission.isAttachedToContext, let club = submission.bookClub else { return }
+        do {
+            try ClubItemDeletion.delete(
+                prompt, in: club, context: context,
+                actorMemberID: memberIdentity.memberID, actorMemberName: memberIdentity.name
+            )
+        } catch {
+            Self.logger.error("Failed to delete prompt: \(error.localizedDescription)")
+            deleteErrorMessage = "Your prompt wasn't deleted. Please try again."
         }
     }
 
