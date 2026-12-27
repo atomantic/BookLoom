@@ -16,7 +16,6 @@ enum SharedImportInbox {
     static let queueFileName = "pendingGoodreadsImportQueue.json"
     static let legacyURLKey = "pendingGoodreadsImportURL"
     static let legacyTimestampKey = "pendingGoodreadsImportTimestamp"
-    static let pendingMaxAge: TimeInterval = 60 * 60 * 24 * 7 // 7 days
     /// Hard cap so a misbehaving share loop can't balloon the App Group blob.
     static let maxQueueLength = 50
 
@@ -68,7 +67,7 @@ enum SharedImportInbox {
     ) {
         let resolvedFileURL = resolvedQueueFileURL(defaults: defaults, explicitFileURL: fileURL)
         withQueueLock(fileURL: resolvedFileURL) {
-            var queue = readQueue(defaults: defaults, now: now, fileURL: resolvedFileURL)
+            var queue = readQueue(defaults: defaults, fileURL: resolvedFileURL)
             if queue.contains(where: { $0.url == url }) { return }
             queue.append(PendingImport(url: url, enqueuedAt: now))
             if queue.count > maxQueueLength {
@@ -79,35 +78,31 @@ enum SharedImportInbox {
     }
 
     /// Returns all pending imports oldest-first (insertion order).
-    /// Aged entries are pruned as a side effect.
     static func peekAll(
         defaults: UserDefaults? = SharedImportInbox.defaults,
-        now: Date = .now,
         fileURL: URL? = nil
     ) -> [PendingImport] {
         let resolvedFileURL = resolvedQueueFileURL(defaults: defaults, explicitFileURL: fileURL)
         return withQueueLock(fileURL: resolvedFileURL) {
-            readQueue(defaults: defaults, now: now, fileURL: resolvedFileURL)
+            readQueue(defaults: defaults, fileURL: resolvedFileURL)
         }
     }
 
     static func peekNext(
         defaults: UserDefaults? = SharedImportInbox.defaults,
-        now: Date = .now,
         fileURL: URL? = nil
     ) -> URL? {
-        peekAll(defaults: defaults, now: now, fileURL: fileURL).first?.url
+        peekAll(defaults: defaults, fileURL: fileURL).first?.url
     }
 
     static func remove(
         _ url: URL,
         defaults: UserDefaults? = SharedImportInbox.defaults,
-        now: Date = .now,
         fileURL: URL? = nil
     ) {
         let resolvedFileURL = resolvedQueueFileURL(defaults: defaults, explicitFileURL: fileURL)
         withQueueLock(fileURL: resolvedFileURL) {
-            var queue = readQueue(defaults: defaults, now: now, fileURL: resolvedFileURL)
+            var queue = readQueue(defaults: defaults, fileURL: resolvedFileURL)
             queue.removeAll { $0.url == url }
             writeQueue(queue, defaults: defaults, fileURL: resolvedFileURL)
         }
@@ -121,13 +116,12 @@ enum SharedImportInbox {
     static func update(
         _ url: URL,
         defaults: UserDefaults? = SharedImportInbox.defaults,
-        now: Date = .now,
         fileURL: URL? = nil,
         mutation: (inout PendingImport) -> Void
     ) -> Bool {
         let resolvedFileURL = resolvedQueueFileURL(defaults: defaults, explicitFileURL: fileURL)
         return withQueueLock(fileURL: resolvedFileURL) {
-            var queue = readQueue(defaults: defaults, now: now, fileURL: resolvedFileURL)
+            var queue = readQueue(defaults: defaults, fileURL: resolvedFileURL)
             guard let index = queue.firstIndex(where: { $0.url == url }) else { return false }
             mutation(&queue[index])
             writeQueue(queue, defaults: defaults, fileURL: resolvedFileURL)
@@ -164,10 +158,9 @@ enum SharedImportInbox {
 
     static func pendingCount(
         defaults: UserDefaults? = SharedImportInbox.defaults,
-        now: Date = .now,
         fileURL: URL? = nil
     ) -> Int {
-        peekAll(defaults: defaults, now: now, fileURL: fileURL).count
+        peekAll(defaults: defaults, fileURL: fileURL).count
     }
 
     static func shareConfirmationMessage(pendingCount: Int) -> String {
@@ -212,10 +205,10 @@ enum SharedImportInbox {
         return operation()
     }
 
-    /// Decodes the queue, migrates a legacy single-URL entry into it, prunes
-    /// aged entries, and writes back if anything changed. The "read" mutates
-    /// — necessary so legacy migration and pruning happen lazily on access.
-    private static func readQueue(defaults: UserDefaults?, now: Date, fileURL: URL?) -> [PendingImport] {
+    /// Decodes the queue, migrates a legacy single-URL entry into it, and
+    /// writes back if anything changed. The "read" mutates — necessary so
+    /// legacy migration and file-mirror repair happen lazily on access.
+    private static func readQueue(defaults: UserDefaults?, fileURL: URL?) -> [PendingImport] {
         let defaultsQueue: [PendingImport]
         if let data = defaults?.data(forKey: queueKey),
            let decoded = try? JSONDecoder().decode([PendingImport].self, from: data) {
@@ -235,13 +228,11 @@ enum SharedImportInbox {
             migratedLegacy = true
         }
 
-        let cutoff = now.timeIntervalSince1970 - pendingMaxAge
-        let pruned = queue.filter { $0.enqueuedAt.timeIntervalSince1970 >= cutoff }
-        let fileMirrorOutOfSync = fileURL != nil && pruned != fileQueue
-        if migratedLegacy || pruned != defaultsQueue || fileMirrorOutOfSync || pruned.count != queue.count {
-            writeQueue(pruned, defaults: defaults, fileURL: fileURL)
+        let fileMirrorOutOfSync = fileURL != nil && queue != fileQueue
+        if migratedLegacy || queue != defaultsQueue || fileMirrorOutOfSync {
+            writeQueue(queue, defaults: defaults, fileURL: fileURL)
         }
-        return pruned
+        return queue
     }
 
     private static func writeQueue(_ queue: [PendingImport], defaults: UserDefaults?, fileURL: URL?) {
