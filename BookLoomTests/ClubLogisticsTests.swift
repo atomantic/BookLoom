@@ -25,6 +25,20 @@ final class ClubLogisticsTests: XCTestCase {
         ])
     }
 
+    func test_meetingReminderOffsetsKeepOnlySupportedUniqueValues() {
+        let raw = "0, 60,15,15,30,unknown,1440,0"
+        XCTAssertEqual(ClubMeeting.decodeReminderOffsets(raw), [1440, 60, 15, 0])
+        XCTAssertEqual(ClubMeeting.sanitizedReminderOffsetsRaw(raw), "1440,60,15,0")
+        XCTAssertEqual(ClubMeeting.sanitizedReminderOffsetsRaw("30,unknown"), "")
+
+        let meeting = ClubMeeting(reminderOffsets: [15, 30, 0, 15])
+        XCTAssertEqual(meeting.reminderOffsetsRaw, "15,0")
+        meeting.reminderOffsetsRaw = raw
+        XCTAssertEqual(meeting.reminderOffsets, [1440, 60, 15, 0])
+        meeting.reminderOffsets = []
+        XCTAssertEqual(meeting.reminderOffsetsRaw, "")
+    }
+
     func test_selectionPollReplacesBallotForSameMember() {
         let first = BookSubmission(title: "A")
         let second = BookSubmission(title: "B")

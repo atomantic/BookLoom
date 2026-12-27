@@ -511,14 +511,15 @@ private struct RatingsCard: View {
                 Divider()
                 VStack(spacing: 8) {
                     ForEach(ratings) { rating in
+                        let stars = min(max(rating.stars, 0), Rating.validStars.upperBound)
                         HStack {
                             Text(rating.memberName)
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Text(String(repeating: "★", count: rating.stars))
+                            Text(String(repeating: "★", count: stars))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(BookLoomStyle.gold)
-                                .accessibilityLabel("\(rating.stars) stars")
+                                .accessibilityLabel("\(stars) stars")
                         }
                     }
                 }

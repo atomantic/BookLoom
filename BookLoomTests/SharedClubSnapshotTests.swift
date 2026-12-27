@@ -347,7 +347,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(annihilation.status, .proposed)
     }
 
-    func test_mergeKeepsNewestRatingWhenSnapshotsContainSameMemberRating() throws {
+    func test_mergeKeepsNewestSupportedRatingWhenSnapshotsContainSameMemberRating() throws {
         let context = try makeContext()
         let club = BookClub(name: "Sunday Pages")
         club.cloudZoneName = "BookClub-Test"
@@ -385,12 +385,19 @@ final class SharedClubSnapshotTests: XCTestCase {
             stars: 5,
             createdAt: Date(timeIntervalSince1970: 3_000)
         )
+        let unsupportedRating = MemberShareSnapshot.RatingPayload(
+            submissionSelectionID: "sel-piranesi",
+            memberID: "member-sam",
+            memberName: "Sam",
+            stars: 6,
+            createdAt: Date(timeIntervalSince1970: 3_500)
+        )
         let newerSnapshot = MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 4_000),
             authorMemberID: "member-sam",
             authorName: "Sam",
             submissions: [submission],
-            ratings: [newerRating]
+            ratings: [newerRating, unsupportedRating]
         )
         let olderSnapshot = MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 5_000),
@@ -2308,7 +2315,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(club.pollOverrideLog.isEmpty, "Should prune once canonical poll acknowledges the revision")
     }
 
-    func test_nonHostMeetingEditAndCompletionOverridesConvergeAndSanitizeURL() throws {
+    func test_nonHostMeetingEditAndCompletionOverridesConvergeAndSanitizeMeetingDetails() throws {
         let context = try makeContext()
         let zone = "BookClub-MeetingOverride-\(UUID().uuidString)"
         let club = try makeJoinedClub(zone: zone, in: context)
@@ -2322,7 +2329,7 @@ final class SharedClubSnapshotTests: XCTestCase {
             hostMemberID: "member-alex",
             location: "Library",
             meetingURL: "https://example.com/original",
-            reminderOffsetsRaw: "1440,60",
+            reminderOffsetsRaw: "60, 1440,60,30",
             agenda: "Initial agenda",
             createdAt: Date(timeIntervalSince1970: 1_000),
             completedAt: nil,
@@ -2343,6 +2350,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
 
         let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(meeting.reminderOffsetsRaw, "1440,60")
         let rescheduledDate = Date(timeIntervalSince1970: 6_000)
         let completedDate = Date(timeIntervalSince1970: 6_500)
         meeting.title = "Rescheduled Discussion"
@@ -2377,11 +2385,10 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(lenaSnapshot.meetings.isEmpty, "Non-host should not emit canonical MeetingPayload")
         XCTAssertEqual(lenaSnapshot.meetingOverrides?.count, 1)
 
-        // Verify a fresh peer context receives both edited details and completion from Lena's snapshot,
-        // and directly verify that a raw incoming unsafe meetingURL override is sanitized by the merger.
+        // Verify a fresh peer receives both revisions and sanitizes the incoming meeting details.
         let peerContext = try makeContext()
         let peerClub = try makeJoinedClub(zone: "BookClub-MeetingPeer-\(UUID().uuidString)", in: peerContext)
-        let rawUnsafeOverrideSnapshot = MemberShareSnapshot(
+        let remoteOverrideSnapshot = MemberShareSnapshot(
             capturedAt: Date(timeIntervalSince1970: 2_600),
             authorMemberID: "member-lena",
             authorName: "Lena",
@@ -2393,7 +2400,7 @@ final class SharedClubSnapshotTests: XCTestCase {
                     hostName: "Lena",
                     location: "Coffee Shop",
                     meetingURL: "javascript:alert(1)",
-                    reminderOffsetsRaw: "60",
+                    reminderOffsetsRaw: "0,30, 60,60",
                     agenda: "Updated agenda",
                     completedAt: completedDate,
                     updatedAt: Date(timeIntervalSince1970: 2_550),
@@ -2404,7 +2411,7 @@ final class SharedClubSnapshotTests: XCTestCase {
             ]
         )
         try MemberShareSnapshotStore.merge(
-            snapshots: [alexInitialSnapshot, rawUnsafeOverrideSnapshot],
+            snapshots: [alexInitialSnapshot, remoteOverrideSnapshot],
             into: peerClub,
             context: peerContext,
             localMemberID: "member-sam"
@@ -2415,7 +2422,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(peerMeeting.hostName, "Lena")
         XCTAssertEqual(peerMeeting.location, "Coffee Shop")
         XCTAssertEqual(peerMeeting.meetingURL, "", "Unsafe meeting URLs in incoming overrides must be sanitized by the merger")
-        XCTAssertEqual(peerMeeting.reminderOffsetsRaw, "60")
+        XCTAssertEqual(peerMeeting.reminderOffsetsRaw, "60,0")
         XCTAssertEqual(peerMeeting.agenda, "Updated agenda")
         XCTAssertEqual(peerMeeting.completedAt, completedDate)
 
