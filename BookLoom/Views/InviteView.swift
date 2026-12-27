@@ -35,6 +35,9 @@ enum ClubSharingState {
         defaults: UserDefaults = .standard
     ) throws {
         guard club.isOwner else { throw SharingError.notOwner }
+        // Write the retry marker before committing. If the app exits before
+        // the save, recovery sees the still-active club and skips deletion.
+        SharedClubSync.recordStoppedZone(club.cloudZoneName, defaults: defaults)
         club.shareIsActive = false
         club.shareAwaitingInitialSync = false
         club.shareParticipantCount = 1
@@ -42,7 +45,6 @@ enum ClubSharingState {
         club.lastSharedSnapshotAt = nil
         club.publishedWrapData = nil
         try context.save()
-        SharedClubSync.recordStoppedZone(club.cloudZoneName, defaults: defaults)
         SharedClubSync.clearLocalZoneSyncState(zoneName: club.cloudZoneName)
     }
 }
