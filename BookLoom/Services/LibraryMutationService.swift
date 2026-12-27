@@ -195,6 +195,9 @@ enum LibraryMutationService {
             now: now
         )
         try commitClubs(operation, clubs: saveClubs, context: saveContext)
+        if isolated != nil {
+            refreshSubmissions(of: destinationClubs, in: context)
+        }
 
         for (index, entry) in pendingStatusOverrides {
             destinationClubs[index].recordStatusOverride(entry)
@@ -423,6 +426,9 @@ enum LibraryMutationService {
         try commitClubs(operation, clubs: destination.map { [$0] } ?? [], context: saveContext)
 
         if let club {
+            if isolated != nil {
+                refreshSubmissions(of: [club], in: context)
+            }
             publishClub(club, context: context, memberID: memberID, memberName: memberName)
         }
         if let previousCoverURL, previousCoverURL != book.coverURL {
@@ -461,6 +467,9 @@ enum LibraryMutationService {
         destination.addSubmission(submission)
         saveContext.insert(submission)
         try commitClubs(operation, clubs: [destination], context: saveContext)
+        if isolated != nil {
+            refreshSubmissions(of: [club], in: context)
+        }
         publish(club, context, memberID, memberName)
     }
 
@@ -528,6 +537,18 @@ enum LibraryMutationService {
             throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
         }
         return isolatedClub
+    }
+
+    /// On OS 26 a club keeps its old `submissions` after another context adds
+    /// to it, and the next save of that club writes the old list back,
+    /// detaching the new book. Call this after an isolated commit, before the
+    /// caller's context changes the club. A failed fetch is ignored because the
+    /// add is already committed.
+    private static func refreshSubmissions(of clubs: [BookClub], in context: ModelContext) {
+        for club in clubs {
+            let fetched = try? fetchModel(BookClub.self, id: club.persistentModelID, in: context)
+            _ = fetched?.submissions?.count
+        }
     }
 
     private static func commitClubs(
