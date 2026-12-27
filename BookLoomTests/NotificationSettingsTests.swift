@@ -9,7 +9,10 @@ final class NotificationSettingsTests: XCTestCase {
     func testOnlyDeniedStatusShowsSystemSettingsNotice() {
         XCTAssertTrue(BookLoomUserNotifications.showsSystemSettingsNotice(for: .denied))
 
-        let otherStatuses: [UNAuthorizationStatus] = [.notDetermined, .authorized, .provisional, .ephemeral]
+        var otherStatuses: [UNAuthorizationStatus] = [.notDetermined, .authorized, .provisional]
+        #if os(iOS)
+        otherStatuses.append(.ephemeral)
+        #endif
         for status in otherStatuses {
             XCTAssertFalse(BookLoomUserNotifications.showsSystemSettingsNotice(for: status))
         }
