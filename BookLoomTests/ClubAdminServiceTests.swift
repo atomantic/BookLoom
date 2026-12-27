@@ -13,6 +13,7 @@ import XCTest
 final class ClubAdminServiceTests: XCTestCase {
     private enum TestFailure: Error {
         case cloudKit
+        case localSave
     }
 
     // MARK: - rename
@@ -669,6 +670,139 @@ final class ClubAdminServiceTests: XCTestCase {
 
         XCTAssertEqual(try context.fetch(FetchDescriptor<BookClub>()).map(\.persistentModelID), [clubID])
         XCTAssertEqual(activeStore.activeClubZoneName, club.cloudZoneName)
+    }
+
+    func testFailedAdminSavesRestoreClubMetadata() async throws {
+        let context = try makeContext()
+        let club = makeOwnedActiveClub(creator: "member-eve")
+        club.adminMemberIDs = ["current-admin"]
+        context.insert(club)
+        try context.save()
+        let initialMetaVersion = club.clubMetaUpdatedAt
+        let initialNameVersion = club.nameUpdatedAt
+        var failedSaves = 0
+        func failSave() throws {
+            failedSaves += 1
+            XCTAssertTrue(context.hasChanges)
+            throw TestFailure.localSave
+        }
+
+        XCTAssertThrowsError(try ClubAdminService.setAdmin(
+            true, memberID: "new-admin", in: club, context: context,
+            localMemberID: "member-eve", localMemberName: "Eve", save: failSave
+        ))
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(club.adminMemberIDs, ["current-admin"])
+        XCTAssertEqual(club.clubMetaUpdatedAt, initialMetaVersion)
+
+        XCTAssertThrowsError(try ClubAdminService.rename(
+            club, to: "Never saved", context: context,
+            localMemberID: "member-eve", localMemberName: "Eve", save: failSave
+        ))
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(club.name, "Sunday Pages")
+        XCTAssertEqual(club.nameUpdatedAt, initialNameVersion)
+        XCTAssertEqual(club.clubMetaUpdatedAt, initialMetaVersion)
+
+        let sideEffects = ClubAdminSideEffects(
+            cleanupClub: { _, _ in }, revokeMember: { club, _ in club.shareParticipantCount = 1 }
+        )
+        do {
+            try await ClubAdminService.removeMember(
+                "current-admin", from: club, context: context, localMemberID: "member-eve",
+                localMemberName: "Eve", sideEffects: sideEffects, save: failSave
+            )
+            XCTFail("Expected removal to fail when the local save fails")
+        } catch TestFailure.localSave {
+            XCTAssertFalse(context.hasChanges)
+            XCTAssertEqual(club.adminMemberIDs, ["current-admin"])
+            XCTAssertTrue(club.removedMemberIDs.isEmpty)
+            XCTAssertEqual(club.shareParticipantCount, 2)
+            XCTAssertEqual(club.clubMetaUpdatedAt, initialMetaVersion)
+        }
+
+        club.creatorMemberID = ""
+        try context.save()
+        ClubAdminService.backfillCreatorIfNeeded(club, context: context, localMemberID: "member-eve", save: failSave)
+        XCTAssertEqual(failedSaves, 4)
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertTrue(club.creatorMemberID.isEmpty)
+        XCTAssertEqual(club.clubMetaUpdatedAt, initialMetaVersion)
+    }
+
+    func testFailedDeleteSaveRestoresClubAndKeepsActiveSelection() async throws {
+        let context = try makeContext()
+        let club = makeOwnedActiveClub(creator: "member-eve")
+        let meeting = ClubMeeting()
+        context.insert(club)
+        context.insert(meeting)
+        club.addMeeting(meeting)
+        try context.save()
+        let clubID = club.persistentModelID
+        let meetingID = meeting.persistentModelID
+        let zone = club.cloudZoneName
+        let activeStore = ActiveClubStore()
+        defer { activeStore.clearActiveClub() }
+        activeStore.setActiveClub(club)
+        let sideEffects = ClubAdminSideEffects(
+            cleanupClub: { _, _ in }, revokeMember: { _, _ in },
+            removeClubReminders: { _, _ in XCTFail("Reminders must survive a failed delete") }
+        )
+
+        do {
+            try await ClubAdminService.deleteClub(
+                club, context: context, localMemberID: "member-eve", activeClubStore: activeStore,
+                sideEffects: sideEffects, save: {
+                    XCTAssertTrue(context.deletedModelsArray.contains { $0.persistentModelID == clubID })
+                    throw TestFailure.localSave
+                }
+            )
+            XCTFail("Expected deletion to fail when the local save fails")
+        } catch TestFailure.localSave {
+            XCTAssertFalse(context.hasChanges)
+            XCTAssertEqual(activeStore.activeClubZoneName, zone)
+            try context.save()
+            XCTAssertEqual(try context.fetch(FetchDescriptor<BookClub>()).map(\.persistentModelID), [clubID])
+            XCTAssertEqual(try context.fetch(FetchDescriptor<ClubMeeting>()).map(\.persistentModelID), [meetingID])
+        }
+    }
+
+    func testAdminOperationsSkipLocalSavesIfCloudKitCompletionFindsDeletedClub() async throws {
+        for isDeletingClub in [false, true] {
+            let context = try makeContext()
+            let club = makeOwnedActiveClub(creator: "member-eve")
+            context.insert(club)
+            try context.save()
+            let activeStore = ActiveClubStore()
+            defer { activeStore.clearActiveClub() }
+            activeStore.setActiveClub(club)
+            let sideEffects = ClubAdminSideEffects(
+                cleanupClub: { _, _ in
+                    context.delete(club)
+                    try context.save()
+                },
+                revokeMember: { club, _ in
+                    context.delete(club)
+                    try context.save()
+                }
+            )
+            func unexpectedSave() throws { XCTFail("A detached club reached the local save") }
+
+            if isDeletingClub {
+                try await ClubAdminService.deleteClub(
+                    club, context: context, localMemberID: "member-eve", activeClubStore: activeStore,
+                    sideEffects: sideEffects, save: unexpectedSave
+                )
+                XCTAssertNil(activeStore.activeClubZoneName)
+            } else {
+                try await ClubAdminService.removeMember(
+                    "member-other", from: club, context: context, localMemberID: "member-eve",
+                    localMemberName: "Eve", sideEffects: sideEffects, save: unexpectedSave
+                )
+            }
+            XCTAssertFalse(context.hasChanges)
+            XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
+        }
     }
 
     // MARK: - Helpers

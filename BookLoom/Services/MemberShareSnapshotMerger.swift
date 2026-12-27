@@ -19,6 +19,7 @@ extension MemberShareSnapshotStore {
         reactivatedMemberIDs: Set<String> = [],
         retiredAdminMemberIDs: Set<String> = [],
         preservingMemberIDs: Set<String> = [],
+        save: (() throws -> Void)? = nil,
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
         },
@@ -82,7 +83,7 @@ extension MemberShareSnapshotStore {
 
         let notificationEvents = try finalizeMerge(
             for: club, context: context, index: index, canonical: canonical, activity: activity, members: members,
-            reminderChanges: reminderChanges, localMemberID: localMemberID, now: now,
+            reminderChanges: reminderChanges, localMemberID: localMemberID, now: now, save: save,
             updateMeetingReminders: updateMeetingReminders
         )
         if !members.remoteSnapshots.isEmpty || preservingMemberIDs.isEmpty {
@@ -969,7 +970,8 @@ extension MemberShareSnapshotStore {
     private static func finalizeMerge(
         for club: BookClub, context: ModelContext, index: LocalClubIndex, canonical: CanonicalPayloads,
         activity: PendingMergeActivity, members: MergeMembers, reminderChanges deletedMeetingReminders: [MeetingReminderChange],
-        localMemberID: String, now: Date, updateMeetingReminders: @MainActor ([MeetingReminderChange], String) -> Void
+        localMemberID: String, now: Date, save: (() throws -> Void)?,
+        updateMeetingReminders: @MainActor ([MeetingReminderChange], String) -> Void
     ) throws -> [BookLoomNotificationEvent] {
         var reminderChanges = deletedMeetingReminders
         // 12. Notification events (only after we have a baseline snapshot —
@@ -1032,7 +1034,7 @@ extension MemberShareSnapshotStore {
         }
         club.knownMemberRoster = roster
 
-        try context.save()
+        try (save ?? { try context.save() })()
         // Compare the saved result after all overrides, including completion changes.
         for (meetingID, meeting) in index.meetingsByID {
             let previous = index.previousReminderDetails[meetingID]

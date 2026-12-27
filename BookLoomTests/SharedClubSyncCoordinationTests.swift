@@ -614,6 +614,46 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertNotNil(SharedClubSyncStatus.shared.issue(for: club))
     }
 
+    func test_refreshResult_rollsBackFailedMergeBeforeUnrelatedSave() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "owner-user"
+        club.creatorMemberID = "previous-creator"
+        let old = BookSubmission(title: "Previously synced", coverURL: "")
+        old.selectionID = "old-remote-book"
+        old.submittedByMemberID = "member-owner"
+        context.insert(old)
+        club.addSubmission(old)
+        try context.save()
+        let oldID = old.persistentModelID
+        let zone = club.cloudZoneName
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zone) }
+        let service = CapturingAuthorizedBatchSnapshotService(batch: ownerBatch(for: club))
+        var saveCalls = 0
+
+        let result = await SharedClubSync.refreshResult(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: service, isEnabled: true,
+            saveMergedSnapshot: {
+                saveCalls += 1
+                XCTAssertEqual(club.creatorMemberID, "member-owner")
+                XCTAssertTrue(context.deletedModelsArray.contains { $0.persistentModelID == oldID })
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        )
+
+        guard case .failed(true) = result else { return XCTFail("Expected a failed merge") }
+        XCTAssertEqual(saveCalls, 1)
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertTrue(club.memberIdentityBindings.isEmpty)
+        XCTAssertEqual(club.creatorMemberID, "previous-creator")
+        XCTAssertNil(club.lastSharedSnapshotAt)
+        XCTAssertNotNil(SharedClubSyncStatus.shared.issue(forZone: zone))
+
+        context.insert(BookClub(name: "Unrelated edit"))
+        try context.save()
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.persistentModelID), [oldID])
+    }
+
     func test_refreshIfNeeded_keepsNewlyAcceptedClubWhileZoneMaterializes() async throws {
         let context = try makeContext()
         let club = makeActiveSharedClub(name: "Just Joined")
