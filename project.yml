@@ -27,7 +27,7 @@ schemes:
       config: Debug
       executable: BookLoom_iOS
       commandLineArguments:
-        "-SeedSampleData": true
+        "-SeedSampleData": false
     test:
       config: Debug
       targets:
@@ -69,10 +69,6 @@ targets:
         DEVELOPMENT_TEAM: TYQ32QCF6K
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: BookLoom
-        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.lifestyle
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
-        INFOPLIST_KEY_NSCameraUsageDescription: Scan ISBN barcodes and printed ISBNs to find book details.
         # Supported orientations are declared directly in BookLoom/App/Info.plist
         # (UISupportedInterfaceOrientations + ~ipad). INFOPLIST_KEY_* build settings
         # have no effect when a custom info.path plist is used, so they're omitted here.
@@ -185,6 +181,5 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: BookLoomShareExtension/BookLoomShareExtension.entitlements
         INFOPLIST_FILE: BookLoomShareExtension/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: BookLoom
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         SKIP_INSTALL: YES
