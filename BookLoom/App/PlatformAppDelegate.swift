@@ -3,15 +3,24 @@ import Observation
 import SwiftUI
 import CloudKit
 import SwiftData
+import UserNotifications
 
 #if os(iOS)
 import UIKit
 
-/// iOS app delegate solely to install a scene delegate. The scene delegate
+/// The iOS app delegate installs the notification and scene delegates. The scene delegate
 /// catches CKShare invites accepted on cold launch — SwiftUI's
 /// `onContinueUserActivity` is not 100% reliable for cold launches, so we
 /// implement both paths per the sharing skill's recommendation.
 final class BookLoomAppDelegate: NSObject, UIApplicationDelegate {
+    private let notificationCenterDelegate = BookLoomNotificationCenterDelegate()
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        notificationCenterDelegate.install()
+        return true
+    }
+
     func application(_ application: UIApplication,
                      configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -61,6 +70,12 @@ import AppKit
 /// macOS app delegate equivalent. Catches CKShare invites accepted on cold
 /// launch via the `application(_:userDidAcceptCloudKitShareWith:)` callback.
 final class BookLoomAppDelegate: NSObject, NSApplicationDelegate {
+    private let notificationCenterDelegate = BookLoomNotificationCenterDelegate()
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        notificationCenterDelegate.install()
+    }
+
     func application(_ application: NSApplication,
                      userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
         AcceptedShareInbox.shared.enqueue(metadata)
@@ -107,6 +122,21 @@ final class ReopenMainWindowInbox {
     }
 }
 #endif
+
+final class BookLoomNotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let foregroundPresentationOptions: UNNotificationPresentationOptions = [.banner, .list, .sound]
+
+    @MainActor
+    func install() {
+        guard !Features.isRunningTests else { return }
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        Self.foregroundPresentationOptions
+    }
+}
 
 /// Buffers CKShare metadata that arrived before the SwiftUI scene was ready
 /// to accept it. The root view drains the inbox once per appearance.

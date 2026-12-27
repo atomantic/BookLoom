@@ -715,6 +715,37 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(persistedConflicting.externalID, "99999999")
     }
 
+    func test_existingBookPrefersPaddedProviderAndIDOverConflictingURLMatch() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        var (item, _) = try makeGoodreadsFixture()
+        item.externalProvider = " goodreads "
+        item.externalID = " 50202953 "
+        let urlMatch = LibraryBook(
+            title: "Other Edition",
+            externalProvider: "goodreads",
+            externalID: "99999999",
+            sourceURLString: item.url.absoluteString
+        )
+        let identityMatch = LibraryBook(
+            title: "Piranesi",
+            externalProvider: " goodreads ",
+            externalID: " 50202953 "
+        )
+        context.insert(urlMatch)
+        try context.save()
+
+        XCTAssertNil(try LibraryMutationService.existingBook(matching: item, context: context))
+
+        context.insert(identityMatch)
+        try context.save()
+
+        XCTAssertEqual(
+            try LibraryMutationService.existingBook(matching: item, context: context)?.libraryID,
+            identityMatch.libraryID
+        )
+    }
+
     func test_existingBookSkipsAmbiguousURLMatchAcrossDifferentProvidersWithSameID() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)

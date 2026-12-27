@@ -638,7 +638,7 @@ enum MeetingReminderPlanner {
     static func reminderDates(scheduledAt: Date, offsetsMinutes: [Int], now: Date = .now) -> [Date] {
         offsetsMinutes
             .filter { $0 >= 0 }
-            .map { scheduledAt.addingTimeInterval(TimeInterval(-$0 * 60)) }
+            .map { scheduledAt.addingTimeInterval(TimeInterval($0) * -60) }
             .filter { $0 > now && $0 <= scheduledAt }
             .sorted()
     }

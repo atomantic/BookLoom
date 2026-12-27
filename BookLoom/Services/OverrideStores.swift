@@ -89,7 +89,7 @@ struct MeetingOverrideEntry: Codable, Equatable {
         self.hostName = hostName
         self.location = location
         self.meetingURL = meetingURL
-        self.reminderOffsetsRaw = reminderOffsetsRaw
+        self.reminderOffsetsRaw = ClubMeeting.sanitizedReminderOffsetsRaw(reminderOffsetsRaw)
         self.agenda = agenda
         self.completedAt = completedAt
         self.updatedAt = updatedAt
@@ -375,7 +375,8 @@ extension BookClub {
                    && canonical.location == $0.location
                    && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
                        == ClubMeeting.sanitizedMeetingURLString($0.meetingURL)
-                   && canonical.reminderOffsetsRaw == $0.reminderOffsetsRaw
+                   && ClubMeeting.sanitizedReminderOffsetsRaw(canonical.reminderOffsetsRaw)
+                       == ClubMeeting.sanitizedReminderOffsetsRaw($0.reminderOffsetsRaw)
                    && canonical.agenda == $0.agenda
            })) {
             actor = claimed
@@ -634,7 +635,8 @@ extension BookClub {
                 && canonical.location == entry.location
                 && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
                     == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
-                && canonical.reminderOffsetsRaw == entry.reminderOffsetsRaw
+                && ClubMeeting.sanitizedReminderOffsetsRaw(canonical.reminderOffsetsRaw)
+                    == ClubMeeting.sanitizedReminderOffsetsRaw(entry.reminderOffsetsRaw)
                 && canonical.agenda == entry.agenda
             if canonicalRevision > entryRevision {
                 return true
@@ -731,7 +733,7 @@ extension BookClub {
             hostName: override.hostName,
             location: override.location,
             meetingURL: ClubMeeting.sanitizedMeetingURLString(override.meetingURL),
-            reminderOffsetsRaw: override.reminderOffsetsRaw,
+            reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(override.reminderOffsetsRaw),
             agenda: override.agenda
         )
     }
@@ -743,7 +745,7 @@ extension BookClub {
             hostName: entry.hostName,
             location: entry.location,
             meetingURL: ClubMeeting.sanitizedMeetingURLString(entry.meetingURL),
-            reminderOffsetsRaw: entry.reminderOffsetsRaw,
+            reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(entry.reminderOffsetsRaw),
             agenda: entry.agenda
         )
     }
@@ -755,7 +757,7 @@ extension BookClub {
             hostName: meeting.hostName,
             location: meeting.location,
             meetingURL: ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL),
-            reminderOffsetsRaw: meeting.reminderOffsetsRaw,
+            reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(meeting.reminderOffsetsRaw),
             agenda: meeting.agenda
         )
     }

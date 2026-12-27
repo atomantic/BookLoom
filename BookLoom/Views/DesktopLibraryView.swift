@@ -219,14 +219,9 @@ struct DesktopLibraryView: View {
     }
 
     private func savePendingImportToLibrary(_ item: SharedImportInbox.PendingImport) {
-        if let existing = libraryBooks.first(where: { $0.matchesPendingImport(item) }) {
-            selectedBookID = existing.persistentModelID
-            goodreadsInbox.remove(item.url)
-            return
-        }
-
         do {
-            let book = try LibraryMutationService.savePendingImport(item, context: context)
+            let book = try LibraryMutationService.existingBook(matching: item, context: context)
+                ?? LibraryMutationService.savePendingImport(item, context: context)
             goodreadsInbox.remove(item.url)
             selectedBookID = book.persistentModelID
         } catch {

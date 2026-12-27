@@ -79,6 +79,20 @@ final class ReadingMetricsTests: XCTestCase {
         XCTAssertEqual(summary.displayValue, "4.5")
     }
 
+    func test_ratingSummaryCountsOnlySupportedStarValues() {
+        let unrated = Rating(stars: 0)
+        let outOfRange = Rating(stars: 6)
+        let summary = RatingSummary(ratings: [unrated, outOfRange, Rating(stars: 1), Rating(stars: 5)])
+
+        XCTAssertEqual(summary.count, 2)
+        XCTAssertEqual(summary.average, 3)
+
+        let emptySummary = RatingSummary(ratings: [unrated, outOfRange])
+        XCTAssertEqual(emptySummary.count, 0)
+        XCTAssertNil(emptySummary.average)
+        XCTAssertEqual(emptySummary.displayValue, "No ratings")
+    }
+
     func test_addSubmissionAttachesProposalToClubSections() throws {
         let container = try ModelContainer(
             for: BookClub.self,

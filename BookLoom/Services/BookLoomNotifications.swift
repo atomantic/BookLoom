@@ -1,5 +1,8 @@
 import Foundation
 import UserNotifications
+#if os(iOS)
+import UIKit
+#endif
 
 enum BookLoomNotificationPreferences {
     static let proposalKey = BookLoomNotificationEvent.Kind.proposal.defaultsKey
@@ -181,6 +184,26 @@ struct BookLoomNotificationEvent {
 }
 
 enum BookLoomUserNotifications {
+    static func authorizationStatus() async -> UNAuthorizationStatus {
+        guard !Features.isRunningTests else { return .notDetermined }
+        return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    static func showsSystemSettingsNotice(for status: UNAuthorizationStatus) -> Bool {
+        status == .denied
+    }
+
+    @MainActor
+    static var systemNotificationSettingsURL: URL? {
+        #if os(iOS)
+        URL(string: UIApplication.openNotificationSettingsURLString)
+        #elseif os(macOS)
+        URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        #else
+        nil
+        #endif
+    }
+
     static func requestAuthorizationIfNeeded() async -> Bool {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()

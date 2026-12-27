@@ -1,7 +1,9 @@
 import SwiftUI
 import SwiftData
+import UserNotifications
 
 struct SettingsView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(ActiveClubStore.self) private var activeClubStore
@@ -12,6 +14,7 @@ struct SettingsView: View {
     @AppStorage(BookLoomNotificationPreferences.selectionKey) private var selectionNotifications = true
     @AppStorage(BookLoomNotificationPreferences.discussionKey) private var discussionNotifications = true
     @AppStorage(BookLoomNotificationPreferences.wrapKey) private var wrapNotifications = true
+    @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var draftName: String = ""
     @State private var nameSaved: Bool = false
     @State private var showingResetConfirmation: Bool = false
@@ -40,7 +43,8 @@ struct SettingsView: View {
                         proposalNotifications: $proposalNotifications,
                         selectionNotifications: $selectionNotifications,
                         discussionNotifications: $discussionNotifications,
-                        wrapNotifications: $wrapNotifications
+                        wrapNotifications: $wrapNotifications,
+                        authorizationStatus: notificationAuthorizationStatus
                     )
                 }
 
@@ -99,6 +103,11 @@ struct SettingsView: View {
         }
         .onAppear {
             draftName = memberIdentity.name
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await refreshNotificationAuthorizationStatus()
+            }
         }
         .onChange(of: proposalNotifications) { _, enabled in
             requestNotificationAuthorizationIfNeeded(enabled: enabled) {
@@ -171,14 +180,19 @@ struct SettingsView: View {
         }
     }
 
+    private func refreshNotificationAuthorizationStatus() async {
+        let status = await BookLoomUserNotifications.authorizationStatus()
+        guard !Task.isCancelled else { return }
+        notificationAuthorizationStatus = status
+    }
+
     private func requestNotificationAuthorizationIfNeeded(enabled: Bool, onDenied: @escaping () -> Void) {
         guard enabled else { return }
         Task {
             let granted = await BookLoomUserNotifications.requestAuthorizationIfNeeded()
             if !granted {
-                await MainActor.run {
-                    onDenied()
-                }
+                await refreshNotificationAuthorizationStatus()
+                onDenied()
             }
         }
     }
@@ -311,13 +325,27 @@ private struct RelaunchWelcomeCard: View {
 }
 
 private struct NotificationPreferencesCard: View {
+    @Environment(\.openURL) private var openURL
     @Binding var proposalNotifications: Bool
     @Binding var selectionNotifications: Bool
     @Binding var discussionNotifications: Bool
     @Binding var wrapNotifications: Bool
+    let authorizationStatus: UNAuthorizationStatus
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if BookLoomUserNotifications.showsSystemSettingsNotice(for: authorizationStatus) {
+                Label("Notifications are turned off in system settings.", systemImage: "bell.slash")
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let url = BookLoomUserNotifications.systemNotificationSettingsURL {
+                    Button("Open Settings") {
+                        openURL(url)
+                    }
+                    .buttonStyle(BookLoomSecondaryButtonStyle())
+                }
+            }
+
             Toggle(isOn: $proposalNotifications) {
                 Label("Book proposals", systemImage: "plus.circle")
             }

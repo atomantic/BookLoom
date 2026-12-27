@@ -1,5 +1,4 @@
 import Foundation
-import SwiftData
 import XCTest
 @testable import BookLoom
 
@@ -140,24 +139,15 @@ final class GoodreadsImportInboxTests: XCTestCase {
         XCTAssertEqual(inbox.presentedItem?.url, fresh, "Auto-pop should skip past stale items and surface a freshly enqueued one")
     }
 
-    func test_moveSubmissionToShelfReturnsFalseForNonGoodreadsSubmission() throws {
-        let context = try makeModelContext()
-        let club = BookClub(name: "Test")
-        context.insert(club)
+    func test_stageSubmissionForShelfReturnsNilForNonGoodreadsSubmission() {
         let submission = BookSubmission(title: "Manual Add", externalProvider: "", externalID: "")
-        club.addSubmission(submission)
-        context.insert(submission)
-        let inbox = GoodreadsImportInbox(defaults: defaults)
 
-        XCTAssertFalse(inbox.moveSubmissionToShelf(submission, context: context))
+        XCTAssertNil(GoodreadsImportInbox.stageSubmissionForShelf(submission))
+        XCTAssertFalse(GoodreadsImportInbox.canMoveToShelf(submission))
         XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults), 0)
-        XCTAssertFalse(submission.isDeleted, "A submission that can't be moved should remain in the club")
     }
 
-    func test_moveSubmissionToShelfRebuildsGoodreadsURLAndCopiesMetadata() throws {
-        let context = try makeModelContext()
-        let club = BookClub(name: "Test")
-        context.insert(club)
+    func test_commitStagedShelfImportRebuildsGoodreadsURLAndCopiesMetadata() throws {
         let submission = BookSubmission(
             title: "Piranesi",
             author: "Susanna Clarke",
@@ -168,11 +158,10 @@ final class GoodreadsImportInboxTests: XCTestCase {
             externalProvider: BookMetadataProvider.goodreads.rawValue,
             externalID: "50202953"
         )
-        club.addSubmission(submission)
-        context.insert(submission)
         let inbox = GoodreadsImportInbox(defaults: defaults)
+        let staged = try XCTUnwrap(GoodreadsImportInbox.stageSubmissionForShelf(submission))
 
-        XCTAssertTrue(inbox.moveSubmissionToShelf(submission, context: context))
+        inbox.commitStagedShelfImport(staged)
 
         let queue = SharedImportInbox.peekAll(defaults: defaults)
         XCTAssertEqual(queue.count, 1)
@@ -186,38 +175,155 @@ final class GoodreadsImportInboxTests: XCTestCase {
         XCTAssertTrue(entry.hasResolvedMetadata)
     }
 
-    func test_moveSubmissionToShelfDoesNotImmediatelyAutoPrompt() throws {
-        let context = try makeModelContext()
-        let club = BookClub(name: "Test")
-        context.insert(club)
+    func test_commitStagedShelfImportDoesNotImmediatelyAutoPrompt() throws {
         let submission = BookSubmission(
             title: "Piranesi",
             externalProvider: BookMetadataProvider.goodreads.rawValue,
             externalID: "50202953"
         )
-        club.addSubmission(submission)
-        context.insert(submission)
         let inbox = GoodreadsImportInbox(defaults: defaults)
+        let staged = try XCTUnwrap(GoodreadsImportInbox.stageSubmissionForShelf(submission))
 
-        XCTAssertTrue(inbox.moveSubmissionToShelf(submission, context: context))
+        inbox.commitStagedShelfImport(staged)
         inbox.presentNextIfNeeded()
 
         XCTAssertNil(inbox.presentedItem, "A submission moved to the Shelf is not freshly added — it should not auto-prompt")
     }
 
-    private func makeModelContext() throws -> ModelContext {
-        let container = try ModelContainer(
-            for: BookClub.self,
-            BookSubmission.self,
-            Rating.self,
-            BookNote.self,
-            ClubMeeting.self,
-            MeetingRSVP.self,
-            SelectionPoll.self,
-            BookVote.self,
-            DiscussionPrompt.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
-        )
-        return ModelContext(container)
+    func test_prefetchAllSerializesOverlappingCallsAndUsesEachCallService() async {
+        let first = URL(string: "https://www.goodreads.com/book/show/501")!
+        let second = URL(string: "https://www.goodreads.com/book/show/502")!
+        let firstStarted = expectation(description: "first Goodreads request started")
+        let secondStarted = expectation(description: "second Goodreads request started")
+        let secondStartedWhileFirstHeld = expectation(description: "second request waits for the first response")
+        secondStartedWhileFirstHeld.isInverted = true
+        SerialPrefetchURLProtocol.reset(heldURL: first) { request, sessionLabel, firstIsHeld in
+            if request.url == first && sessionLabel == "first" { firstStarted.fulfill() }
+            if request.url == second && sessionLabel == "second" { secondStarted.fulfill() }
+            if request.url == second && firstIsHeld { secondStartedWhileFirstHeld.fulfill() }
+        }
+        let firstService = makePrefetchService(protocolClass: FirstSerialPrefetchURLProtocol.self)
+        let secondService = makePrefetchService(protocolClass: SecondSerialPrefetchURLProtocol.self)
+        SharedImportInbox.enqueue(first, defaults: defaults)
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+
+        inbox.prefetchAll(metadataService: firstService)
+        await fulfillment(of: [firstStarted], timeout: 2)
+
+        SharedImportInbox.enqueue(second, defaults: defaults)
+        inbox.prefetchAll(metadataService: secondService)
+        await fulfillment(of: [secondStartedWhileFirstHeld], timeout: 0.1)
+
+        SerialPrefetchURLProtocol.releaseHeldRequests()
+        await fulfillment(of: [secondStarted], timeout: 2)
+
+        let snapshot = SerialPrefetchURLProtocol.snapshot()
+        XCTAssertEqual(snapshot.maximumConcurrentRequests, 1)
+        XCTAssertEqual(snapshot.requestCount, 2)
+        XCTAssertEqual(snapshot.requestSessionLabels, ["first", "second"])
     }
+
+    private func makePrefetchService(protocolClass: URLProtocol.Type) -> BookMetadataService {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [protocolClass]
+        return BookMetadataService(urlSession: URLSession(configuration: configuration), cache: nil)
+    }
+}
+
+private class SerialPrefetchURLProtocol: URLProtocol {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var requestStarted: ((URLRequest, String, Bool) -> Void)?
+    nonisolated(unsafe) private static var heldURL: URL?
+    nonisolated(unsafe) private static var heldRequests: [SerialPrefetchURLProtocol] = []
+    nonisolated(unsafe) private static var activeRequests = 0
+    nonisolated(unsafe) private static var maximumConcurrentRequests = 0
+    nonisolated(unsafe) private static var requestCount = 0
+    nonisolated(unsafe) private static var requestSessionLabels: [String] = []
+
+    struct Snapshot: Sendable {
+        let maximumConcurrentRequests: Int
+        let requestCount: Int
+        let requestSessionLabels: [String]
+    }
+
+    class var sessionLabel: String { "shared" }
+
+    static func reset(
+        heldURL: URL,
+        requestStarted: @escaping (URLRequest, String, Bool) -> Void
+    ) {
+        lock.lock()
+        self.heldURL = heldURL
+        heldRequests = []
+        self.requestStarted = requestStarted
+        activeRequests = 0
+        maximumConcurrentRequests = 0
+        requestCount = 0
+        requestSessionLabels = []
+        lock.unlock()
+    }
+
+    static func releaseHeldRequests() {
+        lock.lock()
+        let held = heldRequests
+        heldRequests = []
+        heldURL = nil
+        lock.unlock()
+        held.forEach { $0.finishRequest() }
+    }
+
+    static func snapshot() -> Snapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return Snapshot(
+            maximumConcurrentRequests: maximumConcurrentRequests,
+            requestCount: requestCount,
+            requestSessionLabels: requestSessionLabels
+        )
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        Self.activeRequests += 1
+        Self.requestCount += 1
+        Self.requestSessionLabels.append(type(of: self).sessionLabel)
+        Self.maximumConcurrentRequests = max(Self.maximumConcurrentRequests, Self.activeRequests)
+        let shouldHold = request.url == Self.heldURL
+        if shouldHold { Self.heldRequests.append(self) }
+        let firstIsHeld = !Self.heldRequests.isEmpty
+        let requestStarted = Self.requestStarted
+        Self.lock.unlock()
+
+        requestStarted?(request, type(of: self).sessionLabel, firstIsHeld)
+        if !shouldHold { finishRequest() }
+    }
+
+    private func finishRequest() {
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 502,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data())
+        client?.urlProtocolDidFinishLoading(self)
+
+        Self.lock.lock()
+        Self.activeRequests -= 1
+        Self.lock.unlock()
+    }
+
+    override func stopLoading() {}
+}
+
+private final class FirstSerialPrefetchURLProtocol: SerialPrefetchURLProtocol {
+    override class var sessionLabel: String { "first" }
+}
+
+private final class SecondSerialPrefetchURLProtocol: SerialPrefetchURLProtocol {
+    override class var sessionLabel: String { "second" }
 }

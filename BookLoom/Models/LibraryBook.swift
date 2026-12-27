@@ -248,21 +248,12 @@ extension LibraryBook {
         )
     }
 
-    func matchesPendingImport(_ item: SharedImportInbox.PendingImport) -> Bool {
-        if !sourceURLString.isEmpty, sourceURLString == item.url.absoluteString { return true }
-        guard let provider = item.externalProvider?.trimmedOrNil,
-              let externalID = item.externalID?.trimmedOrNil else {
-            return false
-        }
-        return externalProvider == provider && self.externalID == externalID
-    }
-
     func matchesSubmission(_ submission: BookSubmission) -> Bool {
-        guard !externalProvider.isEmpty,
-              !externalID.isEmpty else {
+        guard let provider = externalProvider.trimmedOrNil,
+              let identifier = externalID.trimmedOrNil else {
             return false
         }
-        return externalProvider == submission.externalProvider && externalID == submission.externalID
+        return provider == submission.externalProvider.trimmedOrNil
+            && identifier == submission.externalID.trimmedOrNil
     }
-
 }

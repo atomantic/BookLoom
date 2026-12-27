@@ -244,6 +244,7 @@ enum SharedClubSync {
 
     private static var queuedPublishes: [String: PublishRequest] = [:]
     private static var activePublishes: [String: Task<Bool, Never>] = [:]
+    private static var activeCleanups: [String: Int] = [:]
     private static var activeRefreshes: [String: Task<Bool, Never>] = [:]
     /// Successful publishes per zone, so a refresh can tell that its batch was
     /// overtaken by one.
@@ -290,18 +291,22 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
         isEnabled: Bool = Features.cloudKitSharing
     ) {
-        guard isEnabled, club.shareIsActive else { return }
+        guard isEnabled, club.modelContext != nil, club.shareIsActive else { return }
         guard !localMemberID.isEmpty else {
             logger.error("Cannot publish snapshot for \(club.name, privacy: .private): localMemberID is empty")
             return
         }
+        let zoneName = club.cloudZoneName
+        // A reset has already erased this zone locally. Stale club instances
+        // must not publish while its remote removal is still pending.
+        guard !BookLoomDataReset.hasPendingCloudKitCleanup(for: zoneName) else { return }
+        // Keep edits retryable if a publish fails or if cleanup suppresses the
+        // write and then fails, leaving the club on this device.
+        PendingPublishStore.insert(zoneName)
+        guard activeCleanups[zoneName] == nil else { return }
         if CoverDataCleanup.clearPersistedCoverData(in: club) {
             saveOrLog(context, club: club, what: "cover-data cleanup")
         }
-        let zoneName = club.cloudZoneName
-        // Marked before the attempt, so a write that fails or is cut off by
-        // termination is retried by a later refresh.
-        PendingPublishStore.insert(zoneName)
         queuedPublishes[zoneName] = PublishRequest(
             club: club,
             context: context,
@@ -323,8 +328,9 @@ enum SharedClubSync {
         while let request = queuedPublishes.removeValue(forKey: zoneName) {
             latestPublishSucceeded = await publish(request)
             if latestPublishSucceeded { completedPublishes[zoneName, default: 0] += 1 }
-            // A write queued while this one was in flight is still unpublished.
-            if latestPublishSucceeded, queuedPublishes[zoneName] == nil {
+            // Cleanup may have discarded a follow-up write. Keep its retry
+            // marker until remote deletion succeeds.
+            if latestPublishSucceeded, queuedPublishes[zoneName] == nil, activeCleanups[zoneName] == nil {
                 PendingPublishStore.remove(zoneName)
             }
         }
@@ -378,7 +384,7 @@ enum SharedClubSync {
                 zoneName: request.zoneName,
                 operation: .publish,
                 error: error,
-                isShareOwner: club.isShareOwner
+                isShareOwner: request.target.isShareOwner
             )
             logger.error("Member snapshot publish failed: \(description, privacy: .public)")
             return false
@@ -682,18 +688,33 @@ enum SharedClubSync {
         }
     }
 
-    static func cleanupBeforeDeleteThrowing(_ target: ClubCleanupTarget, localMemberID: String) async throws {
-        if Features.cloudKitSharing, target.shareIsActive {
+    static func cancelQueuedPublishes(for targets: [ClubCleanupTarget]) {
+        for target in targets {
+            queuedPublishes.removeValue(forKey: target.zoneName)
+        }
+    }
+
+    static func cleanupBeforeDeleteThrowing(
+        _ target: ClubCleanupTarget,
+        localMemberID: String,
+        cleanupCloudKit: @MainActor (ClubCleanupTarget, String) async throws -> Void = removeCloudKitShare
+    ) async throws {
+        let zoneName = target.zoneName
+        // Block new publishes across both awaits, including retries from a
+        // concurrent refresh. The zone stays blocked if another cleanup is running.
+        activeCleanups[zoneName, default: 0] += 1
+        defer {
+            activeCleanups[zoneName, default: 0] -= 1
+            if activeCleanups[zoneName] == 0 {
+                activeCleanups.removeValue(forKey: zoneName)
+            }
+        }
+        queuedPublishes.removeValue(forKey: zoneName)
+        await waitForPendingPublishes(zoneName: zoneName)
+
+        if target.shareIsActive {
             do {
-                if target.isOwner {
-                    try await CloudKitSharingService.shared.deleteSharedZone(zoneName: target.zoneName)
-                } else {
-                    try await CloudKitSharingService.shared.leaveShare(
-                        zoneName: target.zoneName,
-                        ownerUserRecordName: target.ownerUserRecordName,
-                        memberIDs: target.memberIDs.union([localMemberID])
-                    )
-                }
+                try await cleanupCloudKit(target, localMemberID)
             } catch {
                 guard CKZoneAvailability.confirmsRemoval(error) else { throw error }
                 logger.info("CloudKit already confirms \(target.clubName, privacy: .private) is unavailable")
@@ -703,14 +724,26 @@ enum SharedClubSync {
         // Clear local retry state only after CloudKit cleanup succeeded (or
         // confirmed the zone was already gone). A failed leave/delete keeps
         // the complete local club available for the user to retry.
-        SharedClubSyncStatus.shared.clearFailure(zoneName: target.zoneName)
-        StatusOverrideStore.clear(forZone: target.zoneName)
-        SubmissionDetailsOverrideStore.clear(forZone: target.zoneName)
-        SubmissionDeletionStore.clear(forZone: target.zoneName)
-        PendingPublishStore.remove(target.zoneName)
-        PollOverrideStore.clear(forZone: target.zoneName)
-        MeetingOverrideStore.clear(forZone: target.zoneName)
-        queuedPublishes.removeValue(forKey: target.zoneName)
+        SharedClubSyncStatus.shared.clearFailure(zoneName: zoneName)
+        StatusOverrideStore.clear(forZone: zoneName)
+        SubmissionDetailsOverrideStore.clear(forZone: zoneName)
+        SubmissionDeletionStore.clear(forZone: zoneName)
+        PendingPublishStore.remove(zoneName)
+        PollOverrideStore.clear(forZone: zoneName)
+        MeetingOverrideStore.clear(forZone: zoneName)
+    }
+
+    private static func removeCloudKitShare(_ target: ClubCleanupTarget, localMemberID: String) async throws {
+        guard Features.cloudKitSharing else { return }
+        if target.isOwner {
+            try await CloudKitSharingService.shared.deleteSharedZone(zoneName: target.zoneName)
+        } else {
+            try await CloudKitSharingService.shared.leaveShare(
+                zoneName: target.zoneName,
+                ownerUserRecordName: target.ownerUserRecordName,
+                memberIDs: target.memberIDs.union([localMemberID])
+            )
+        }
     }
 }
 

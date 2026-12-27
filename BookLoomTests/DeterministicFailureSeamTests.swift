@@ -519,7 +519,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
         let container = try makeContainer()
         let context = container.mainContext
         let club = BookClub(name: "Offline Delete")
-        club.cloudZoneName = "BookClub-Offline"
+        let zoneName = "BookClub-Offline"
+        club.cloudZoneName = zoneName
+        club.shareIsActive = true
         context.insert(club)
         context.insert(LibraryBook(title: "Offline root"))
         try context.save()
@@ -530,6 +532,31 @@ final class DeterministicFailureSeamTests: XCTestCase {
 
         let identity = StubIdentity(name: "Reader", memberID: "old-id")
         let effects = ResetEffectsRecorder(cloudKitError: TestFailure.expected)
+        let activePublish = PublishThenFetchSnapshotService()
+        SharedClubSync.publishIfNeeded(
+            club, context: context, localMemberID: identity.memberID, localMemberName: identity.name,
+            service: activePublish, isEnabled: true
+        )
+        do {
+            try await waitUntil { activePublish.events == ["publish-start"] }
+        } catch {
+            activePublish.releasePublish()
+            await SharedClubSync.waitForPendingPublishes(zoneName: zoneName)
+            throw error
+        }
+
+        // Retain the service only through the queued request so we can check
+        // whether reset released that request while the active write is blocked.
+        weak var queuedPublish: FailingPublishSnapshotService?
+        do {
+            let service = FailingPublishSnapshotService()
+            queuedPublish = service
+            SharedClubSync.publishIfNeeded(
+                club, context: context, localMemberID: identity.memberID, localMemberName: identity.name,
+                service: service, isEnabled: true
+            )
+        }
+        XCTAssertNotNil(queuedPublish)
 
         var localErasureNotifiedBeforeCloudKit = false
         do {
@@ -550,6 +577,10 @@ final class DeterministicFailureSeamTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
+
+        XCTAssertNil(queuedPublish)
+        activePublish.releasePublish()
+        await SharedClubSync.waitForPendingPublishes(zoneName: zoneName)
 
         XCTAssertTrue(localErasureNotifiedBeforeCloudKit)
         XCTAssertTrue(try context.fetch(FetchDescriptor<BookClub>()).isEmpty)
@@ -832,13 +863,16 @@ final class StubSnapshotQuery: MemberSnapshotQuerying {
 
 @MainActor
 private final class ManualGate {
+    private var isReleased = false
     private var continuation: CheckedContinuation<Void, Never>?
 
     func wait() async {
+        guard !isReleased else { return }
         await withCheckedContinuation { continuation = $0 }
     }
 
     func release() {
+        isReleased = true
         continuation?.resume()
         continuation = nil
     }
