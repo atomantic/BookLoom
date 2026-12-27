@@ -205,7 +205,11 @@ enum ShareAcceptance {
 
         switch classify(error) {
         case .notAuthenticated:
+            #if os(macOS)
+            return "Sign in to iCloud in System Settings, then try joining the book club again."
+            #else
             return "Sign in to iCloud in Settings, then try joining the book club again."
+            #endif
         case .accountTemporarilyUnavailable:
             return "iCloud is temporarily unavailable. Check that iCloud Drive is enabled, then try again."
         case .networkUnavailable:

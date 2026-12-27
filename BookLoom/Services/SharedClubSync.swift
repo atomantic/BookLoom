@@ -210,10 +210,15 @@ struct SyncIssue: Equatable {
                 systemImage: "icloud"
             )
         case CKError.notAuthenticated.rawValue:
+            #if os(macOS)
+            let message = "BookLoom needs an iCloud account to keep this club in sync. Open System Settings → Apple Account → iCloud to sign in."
+            #else
+            let message = "BookLoom needs an iCloud account to keep this club in sync. Open Settings → Apple Account → iCloud to sign in."
+            #endif
             return SyncIssue(
                 severity: .warning,
                 title: "Sign in to iCloud",
-                message: "BookLoom needs an iCloud account to keep this club in sync. Open Settings → iCloud to sign in.",
+                message: message,
                 systemImage: "person.crop.circle.badge.exclamationmark"
             )
         case CKError.accountTemporarilyUnavailable.rawValue:
