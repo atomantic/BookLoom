@@ -1113,6 +1113,54 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 }
 
+@MainActor
+final class DataResetNoticeTests: XCTestCase {
+    func test_cloudKitDeferredNoticeAndDismissal() {
+        let notice = DataResetNotice()
+        notice.present(error: DataResetError.cloudKitDeferred(underlying: TestFailure.expected))
+
+        XCTAssertEqual(notice.title, "Local data deleted")
+        XCTAssertTrue(notice.message?.contains("iCloud cleanup will retry") == true)
+        XCTAssertTrue(notice.isPresented)
+        notice.dismiss()
+        XCTAssertFalse(notice.isPresented)
+        XCTAssertNil(notice.message)
+    }
+
+    func test_cloudKitDeferredWithLocalCleanupError() {
+        let notice = DataResetNotice()
+        notice.present(error: DataResetError.cloudKitDeferred(
+            underlying: TestFailure.expected,
+            localCleanupError: TestFailure.timeout
+        ))
+
+        XCTAssertEqual(notice.title, "Cleanup incomplete")
+        XCTAssertTrue(notice.message?.contains("some local cache files could not be removed") == true)
+        XCTAssertTrue(notice.message?.contains(TestFailure.timeout.localizedDescription) == true)
+        XCTAssertTrue(notice.message?.contains(TestFailure.expected.localizedDescription) == true)
+    }
+
+    func test_localCleanupIncompleteNotice() {
+        let notice = DataResetNotice()
+        notice.present(error: DataResetError.localCleanupIncomplete(underlying: TestFailure.expected))
+
+        XCTAssertEqual(notice.title, "Local cleanup incomplete")
+        XCTAssertTrue(notice.message?.contains("some local cache files could not be removed") == true)
+        XCTAssertTrue(notice.message?.contains(TestFailure.expected.localizedDescription) == true)
+    }
+
+    func test_genericPreCommitErrorNotice() {
+        let notice = DataResetNotice()
+        notice.present(error: TestFailure.expected)
+
+        XCTAssertEqual(notice.title, "Couldn't delete all data")
+        XCTAssertTrue(notice.message?.contains("Nothing else will be cleared") == true)
+        XCTAssertTrue(notice.message?.contains(TestFailure.expected.localizedDescription) == true)
+        notice.dismiss()
+        XCTAssertNil(notice.message)
+    }
+}
+
 private enum TestFailure: Error, Equatable {
     case expected
     case timeout
