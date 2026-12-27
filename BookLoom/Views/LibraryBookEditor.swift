@@ -175,6 +175,13 @@ struct LibraryBookEditor: @unchecked Sendable {
             priceDraft.accept(book)
             return nil
         } catch {
+            // A failed save can leave the registered book showing stale edits
+            // until SwiftData fetches its persisted row after rollback.
+            let id = book.persistentModelID
+            var descriptor = FetchDescriptor<LibraryBook>(predicate: #Predicate { $0.persistentModelID == id })
+            descriptor.includePendingChanges = false
+            _ = try? context.fetchCount(descriptor)
+            _ = try? context.fetch(descriptor)
             priceDraft = ShelfPriceDraft(book)
             return error as? LibraryMutationError
                 ?? LibraryMutationError(operation: "save this book", underlying: error)
