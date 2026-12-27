@@ -37,12 +37,28 @@ struct OverrideRevision: Equatable, Comparable, Sendable {
     let updatedAt: Date
     let actorMemberID: String
 
+    static func bounded(_ updatedAt: Date?, actorMemberID: String, through limit: Date) -> Self? {
+        guard let updatedAt, updatedAt <= limit else { return nil }
+        return Self(updatedAt: updatedAt, actorMemberID: actorMemberID)
+    }
+
+    /// Unversioned values sort before any revision. Compare fields only when revisions match.
+    static func precedes(_ lhs: Self?, _ rhs: Self?, by valuesPrecede: @autoclosure () -> Bool) -> Bool {
+        if lhs == rhs { return valuesPrecede() }
+        guard let rhs else { return false }
+        return lhs.map { $0 < rhs } ?? true
+    }
+
     static func < (lhs: OverrideRevision, rhs: OverrideRevision) -> Bool {
         if lhs.updatedAt != rhs.updatedAt {
             return lhs.updatedAt < rhs.updatedAt
         }
         return lhs.actorMemberID < rhs.actorMemberID
     }
+}
+
+func optionalDateSortKey(_ date: Date?) -> TimeInterval {
+    date?.timeIntervalSinceReferenceDate ?? -Double.infinity
 }
 
 struct PollOverrideEntry: Codable, Equatable {
@@ -333,27 +349,21 @@ extension BookClub {
             statusRaw: canonical.statusRaw,
             winnerSubmissionID: canonical.winnerSubmissionID,
             candidateIDsRaw: canonical.candidateIDsRaw
-        ),
-        let canonicalUpdatedAt = canonical.statusUpdatedAt,
-        canonicalUpdatedAt <= maxRevisionDate else {
-            return nil
+        ) else { return nil }
+        return resolvedCanonicalRevision(
+            at: canonical.statusUpdatedAt,
+            claimedActor: canonical.statusUpdatedByMemberID,
+            canonicalAuthor: canonical.createdByMemberID,
+            maxRevisionDate: maxRevisionDate
+        ) { actor, date in
+            remoteOverrides.contains {
+                $0.actorMemberID == actor
+                    && $0.updatedAt <= maxRevisionDate
+                    && overrideDatesMatch($0.updatedAt, date)
+                    && $0.statusRaw == canonical.statusRaw
+                    && $0.winnerSubmissionID == canonical.winnerSubmissionID
+            }
         }
-        let actor: String
-        if let claimed = canonical.statusUpdatedByMemberID,
-           !claimed.isEmpty,
-           claimed != canonical.createdByMemberID,
-           (claimed < canonical.createdByMemberID || remoteOverrides.contains(where: {
-               $0.actorMemberID == claimed
-                   && $0.updatedAt <= maxRevisionDate
-                   && overrideDatesMatch($0.updatedAt, canonicalUpdatedAt)
-                   && $0.statusRaw == canonical.statusRaw
-                   && $0.winnerSubmissionID == canonical.winnerSubmissionID
-           })) {
-            actor = claimed
-        } else {
-            actor = canonical.createdByMemberID
-        }
-        return OverrideRevision(updatedAt: canonicalUpdatedAt, actorMemberID: actor)
     }
 
     static func canonicalMeetingDetailsRevision(
@@ -361,34 +371,20 @@ extension BookClub {
         remoteOverrides: [MemberShareSnapshot.MeetingOverride],
         maxRevisionDate: Date = .distantFuture
     ) -> OverrideRevision? {
-        guard let canonicalDetailsAt = canonical.detailsUpdatedAt,
-              canonicalDetailsAt <= maxRevisionDate else {
-            return nil
+        resolvedCanonicalRevision(
+            at: canonical.detailsUpdatedAt,
+            claimedActor: canonical.detailsUpdatedByMemberID,
+            canonicalAuthor: canonical.hostMemberID,
+            maxRevisionDate: maxRevisionDate
+        ) { actor, date in
+            remoteOverrides.contains { override in
+                guard override.actorMemberID == actor,
+                      let at = override.effectiveDetailsUpdatedAt,
+                      at <= maxRevisionDate,
+                      overrideDatesMatch(at, date) else { return false }
+                return meetingDetailsTieBreaker(canonical).matchesForConvergence(meetingDetailsTieBreaker(override))
+            }
         }
-        let actor: String
-        if let claimed = canonical.detailsUpdatedByMemberID,
-           !claimed.isEmpty,
-           claimed != canonical.hostMemberID,
-           (claimed < canonical.hostMemberID || remoteOverrides.contains(where: {
-               guard $0.actorMemberID == claimed,
-                     let at = $0.effectiveDetailsUpdatedAt,
-                     at <= maxRevisionDate,
-                     overrideDatesMatch(at, canonicalDetailsAt) else { return false }
-               return canonical.title == $0.title
-                   && overrideDatesMatch(canonical.scheduledAt, $0.scheduledAt)
-                   && canonical.hostName == $0.hostName
-                   && canonical.location == $0.location
-                   && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
-                       == ClubMeeting.sanitizedMeetingURLString($0.meetingURL)
-                   && ClubMeeting.sanitizedReminderOffsetsRaw(canonical.reminderOffsetsRaw)
-                       == ClubMeeting.sanitizedReminderOffsetsRaw($0.reminderOffsetsRaw)
-                   && canonical.agenda == $0.agenda
-           })) {
-            actor = claimed
-        } else {
-            actor = canonical.hostMemberID
-        }
-        return OverrideRevision(updatedAt: canonicalDetailsAt, actorMemberID: actor)
     }
 
     static func canonicalMeetingCompletionRevision(
@@ -396,26 +392,37 @@ extension BookClub {
         remoteOverrides: [MemberShareSnapshot.MeetingOverride],
         maxRevisionDate: Date = .distantFuture
     ) -> OverrideRevision? {
-        guard let canonicalCompletionAt = canonical.completionUpdatedAt,
-              canonicalCompletionAt <= maxRevisionDate else {
-            return nil
+        resolvedCanonicalRevision(
+            at: canonical.completionUpdatedAt,
+            claimedActor: canonical.completionUpdatedByMemberID,
+            canonicalAuthor: canonical.hostMemberID,
+            maxRevisionDate: maxRevisionDate
+        ) { actor, date in
+            remoteOverrides.contains { override in
+                guard override.actorMemberID == actor,
+                      let at = override.effectiveCompletionUpdatedAt,
+                      at <= maxRevisionDate,
+                      overrideDatesMatch(at, date) else { return false }
+                return overrideDatesMatch(canonical.completedAt, override.completedAt)
+            }
         }
-        let actor: String
-        if let claimed = canonical.completionUpdatedByMemberID,
-           !claimed.isEmpty,
-           claimed != canonical.hostMemberID,
-           (claimed < canonical.hostMemberID || remoteOverrides.contains(where: {
-               guard $0.actorMemberID == claimed,
-                     let at = $0.effectiveCompletionUpdatedAt,
-                     at <= maxRevisionDate,
-                     overrideDatesMatch(at, canonicalCompletionAt) else { return false }
-               return overrideDatesMatch(canonical.completedAt, $0.completedAt)
-           })) {
-            actor = claimed
-        } else {
-            actor = canonical.hostMemberID
+    }
+
+    private static func resolvedCanonicalRevision(
+        at updatedAt: Date?,
+        claimedActor: String?,
+        canonicalAuthor: String,
+        maxRevisionDate: Date,
+        hasRemoteEvidence: (String, Date) -> Bool
+    ) -> OverrideRevision? {
+        guard let updatedAt, updatedAt <= maxRevisionDate else { return nil }
+        // A lower-sorting actor cannot inflate the canonical author's revision.
+        // A higher-sorting actor needs corroboration from an authenticated override.
+        if let claimedActor, !claimedActor.isEmpty, claimedActor != canonicalAuthor,
+           claimedActor < canonicalAuthor || hasRemoteEvidence(claimedActor, updatedAt) {
+            return OverrideRevision(updatedAt: updatedAt, actorMemberID: claimedActor)
         }
-        return OverrideRevision(updatedAt: canonicalCompletionAt, actorMemberID: actor)
+        return OverrideRevision(updatedAt: updatedAt, actorMemberID: canonicalAuthor)
     }
 
     /// Carries forward any newer unconverged poll and meeting overrides from
@@ -435,7 +442,23 @@ extension BookClub {
         let localRemoteSnapshots = remoteSnapshots.filter { $0.authorMemberID == localMemberID }
         guard !localRemoteSnapshots.isEmpty else { return }
 
-        // 1. Poll overrides.
+        adoptUnconvergedPollOverrides(
+            from: localRemoteSnapshots, localMemberID: localMemberID, canonicalPolls: canonicalPolls,
+            remoteOverridesByID: remotePollOverridesByID, maxRevisionDate: maxRevisionDate
+        )
+        adoptUnconvergedMeetingOverrides(
+            from: localRemoteSnapshots, localMemberID: localMemberID, canonicalMeetings: canonicalMeetings,
+            remoteOverridesByID: remoteMeetingOverridesByID, maxRevisionDate: maxRevisionDate
+        )
+    }
+
+    private func adoptUnconvergedPollOverrides(
+        from localRemoteSnapshots: [MemberShareSnapshot],
+        localMemberID: String,
+        canonicalPolls: [String: MemberShareSnapshot.PollPayload],
+        remoteOverridesByID: [String: [MemberShareSnapshot.PollOverride]],
+        maxRevisionDate: Date
+    ) {
         let localPollsByID = Dictionary(
             pollOverrideLog
                 .filter { $0.actorMemberID == localMemberID }
@@ -452,25 +475,27 @@ extension BookClub {
                           winnerSubmissionID: override.winnerSubmissionID,
                           candidateIDsRaw: canonical.candidateIDsRaw
                       ) else { continue }
-                if let existing = latestRemotePollsByID[override.pollID] {
-                    if existing.updatedAt > override.updatedAt { continue }
-                    if existing.updatedAt == override.updatedAt,
-                       Self.pollValueKey(statusRaw: existing.statusRaw, winnerSubmissionID: existing.winnerSubmissionID)
-                           >= Self.pollValueKey(statusRaw: override.statusRaw, winnerSubmissionID: override.winnerSubmissionID) {
-                        continue
-                    }
+                if let existing = latestRemotePollsByID[override.pollID],
+                   !OverrideRevision.precedes(
+                       OverrideRevision(updatedAt: existing.updatedAt, actorMemberID: localMemberID),
+                       OverrideRevision(updatedAt: override.updatedAt, actorMemberID: localMemberID),
+                       by: Self.pollValueKey(statusRaw: existing.statusRaw, winnerSubmissionID: existing.winnerSubmissionID)
+                           < Self.pollValueKey(statusRaw: override.statusRaw, winnerSubmissionID: override.winnerSubmissionID)
+                   ) {
+                    continue
                 }
                 latestRemotePollsByID[override.pollID] = override
             }
         }
         for (pollID, remote) in latestRemotePollsByID {
-            if let local = localPollsByID[pollID] {
-                if local.updatedAt > remote.updatedAt { continue }
-                if local.updatedAt == remote.updatedAt,
-                   Self.pollValueKey(statusRaw: local.statusRaw, winnerSubmissionID: local.winnerSubmissionID)
-                       >= Self.pollValueKey(statusRaw: remote.statusRaw, winnerSubmissionID: remote.winnerSubmissionID) {
-                    continue
-                }
+            if let local = localPollsByID[pollID],
+               !OverrideRevision.precedes(
+                   OverrideRevision(updatedAt: local.updatedAt, actorMemberID: localMemberID),
+                   OverrideRevision(updatedAt: remote.updatedAt, actorMemberID: localMemberID),
+                   by: Self.pollValueKey(statusRaw: local.statusRaw, winnerSubmissionID: local.winnerSubmissionID)
+                       < Self.pollValueKey(statusRaw: remote.statusRaw, winnerSubmissionID: remote.winnerSubmissionID)
+               ) {
+                continue
             }
             let candidate = PollOverrideEntry(
                 pollID: remote.pollID,
@@ -482,14 +507,23 @@ extension BookClub {
             if !shouldPrunePollOverride(
                 candidate,
                 canonicalPolls: canonicalPolls,
-                remoteOverridesByID: remotePollOverridesByID,
+                remoteOverridesByID: remoteOverridesByID,
                 maxRevisionDate: maxRevisionDate
             ) {
                 recordPollOverride(candidate)
             }
         }
 
-        // 2. Meeting overrides (retain details and completion revisions independently).
+    }
+
+    /// Retain details and completion revisions independently.
+    private func adoptUnconvergedMeetingOverrides(
+        from localRemoteSnapshots: [MemberShareSnapshot],
+        localMemberID: String,
+        canonicalMeetings: [String: MemberShareSnapshot.MeetingPayload],
+        remoteOverridesByID: [String: [MemberShareSnapshot.MeetingOverride]],
+        maxRevisionDate: Date
+    ) {
         let localMeetingsByID = Dictionary(
             meetingOverrideLog
                 .filter { $0.actorMemberID == localMemberID }
@@ -503,8 +537,11 @@ extension BookClub {
                 if let detailsAt = override.effectiveDetailsUpdatedAt, detailsAt <= maxRevisionDate {
                     let shouldTake: Bool = {
                         guard let existing = remoteDetailsByID[override.meetingID] else { return true }
-                        if existing.1 != detailsAt { return detailsAt > existing.1 }
-                        return Self.meetingDetailsTieBreaker(override) > Self.meetingDetailsTieBreaker(existing.0)
+                        return OverrideRevision.precedes(
+                            OverrideRevision(updatedAt: existing.1, actorMemberID: localMemberID),
+                            OverrideRevision(updatedAt: detailsAt, actorMemberID: localMemberID),
+                            by: Self.meetingDetailsTieBreaker(existing.0) < Self.meetingDetailsTieBreaker(override)
+                        )
                     }()
                     if shouldTake {
                         remoteDetailsByID[override.meetingID] = (override, detailsAt)
@@ -513,9 +550,11 @@ extension BookClub {
                 if let completionAt = override.effectiveCompletionUpdatedAt, completionAt <= maxRevisionDate {
                     let shouldTake: Bool = {
                         guard let existing = remoteCompletionByID[override.meetingID] else { return true }
-                        if existing.1 != completionAt { return completionAt > existing.1 }
-                        return (override.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
-                            > (existing.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                        return OverrideRevision.precedes(
+                            OverrideRevision(updatedAt: existing.1, actorMemberID: localMemberID),
+                            OverrideRevision(updatedAt: completionAt, actorMemberID: localMemberID),
+                            by: optionalDateSortKey(existing.0.completedAt) < optionalDateSortKey(override.completedAt)
+                        )
                     }()
                     if shouldTake {
                         remoteCompletionByID[override.meetingID] = (override, completionAt)
@@ -533,14 +572,19 @@ extension BookClub {
 
             let takeRemoteDetails = remoteDetails.map { rd in
                 guard let localDetailsAt, let local else { return true }
-                if rd.1 != localDetailsAt { return rd.1 > localDetailsAt }
-                return Self.meetingDetailsTieBreaker(rd.0) > Self.meetingDetailsTieBreaker(local)
+                return OverrideRevision.precedes(
+                    OverrideRevision(updatedAt: localDetailsAt, actorMemberID: localMemberID),
+                    OverrideRevision(updatedAt: rd.1, actorMemberID: localMemberID),
+                    by: Self.meetingDetailsTieBreaker(local) < Self.meetingDetailsTieBreaker(rd.0)
+                )
             } ?? false
             let takeRemoteCompletion = remoteCompletion.map { rc in
                 guard let localCompletionAt, let local else { return true }
-                if rc.1 != localCompletionAt { return rc.1 > localCompletionAt }
-                return (rc.0.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
-                    > (local.completedAt?.timeIntervalSinceReferenceDate ?? -Double.infinity)
+                return OverrideRevision.precedes(
+                    OverrideRevision(updatedAt: localCompletionAt, actorMemberID: localMemberID),
+                    OverrideRevision(updatedAt: rc.1, actorMemberID: localMemberID),
+                    by: optionalDateSortKey(local.completedAt) < optionalDateSortKey(rc.0.completedAt)
+                )
             } ?? false
             guard takeRemoteDetails || takeRemoteCompletion else { continue }
 
@@ -567,7 +611,7 @@ extension BookClub {
             if !shouldPruneMeetingOverride(
                 candidate,
                 canonicalMeetings: canonicalMeetings,
-                remoteOverridesByID: remoteMeetingOverridesByID,
+                remoteOverridesByID: remoteOverridesByID,
                 maxRevisionDate: maxRevisionDate
             ) {
                 recordMeetingOverride(candidate)
@@ -625,65 +669,54 @@ extension BookClub {
         let allRemote = remoteOverridesByID[entry.meetingID] ?? []
         let otherRemoteOverrides = allRemote.filter { $0.actorMemberID != entry.actorMemberID }
 
-        let detailsConverged: Bool = {
-            guard let entryDetailsAt = entry.effectiveDetailsUpdatedAt else { return true }
-            let entryRevision = OverrideRevision(updatedAt: entryDetailsAt, actorMemberID: entry.actorMemberID)
-            let remoteDetails = otherRemoteOverrides.compactMap { override -> OverrideRevision? in
-                guard let at = override.effectiveDetailsUpdatedAt, at <= maxRevisionDate else { return nil }
-                return OverrideRevision(updatedAt: at, actorMemberID: override.actorMemberID)
-            }
-            if remoteDetails.contains(where: { $0 > entryRevision }) {
-                return true
-            }
-            guard let canonical,
-                  let canonicalRevision = Self.canonicalMeetingDetailsRevision(
-                      for: canonical,
-                      remoteOverrides: allRemote,
-                      maxRevisionDate: maxRevisionDate
-                  ) else {
-                return false
-            }
-            let valuesMatch = canonical.title == entry.title
-                && Self.overrideDatesMatch(canonical.scheduledAt, entry.scheduledAt)
-                && canonical.hostName == entry.hostName
-                && canonical.location == entry.location
-                && ClubMeeting.sanitizedMeetingURLString(canonical.meetingURL)
-                    == ClubMeeting.sanitizedMeetingURLString(entry.meetingURL)
-                && ClubMeeting.sanitizedReminderOffsetsRaw(canonical.reminderOffsetsRaw)
-                    == ClubMeeting.sanitizedReminderOffsetsRaw(entry.reminderOffsetsRaw)
-                && canonical.agenda == entry.agenda
-            if canonicalRevision > entryRevision {
-                return true
-            }
-            return canonicalRevision == entryRevision && valuesMatch
-        }()
-
-        let completionConverged: Bool = {
-            guard let entryCompletionAt = entry.effectiveCompletionUpdatedAt else { return true }
-            let entryRevision = OverrideRevision(updatedAt: entryCompletionAt, actorMemberID: entry.actorMemberID)
-            let remoteCompletions = otherRemoteOverrides.compactMap { override -> OverrideRevision? in
-                guard let at = override.effectiveCompletionUpdatedAt, at <= maxRevisionDate else { return nil }
-                return OverrideRevision(updatedAt: at, actorMemberID: override.actorMemberID)
-            }
-            if remoteCompletions.contains(where: { $0 > entryRevision }) {
-                return true
-            }
-            guard let canonical,
-                  let canonicalRevision = Self.canonicalMeetingCompletionRevision(
-                      for: canonical,
-                      remoteOverrides: allRemote,
-                      maxRevisionDate: maxRevisionDate
-                  ) else {
-                return false
-            }
-            let valuesMatch = Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
-            if canonicalRevision > entryRevision {
-                return true
-            }
-            return canonicalRevision == entryRevision && valuesMatch
-        }()
-
+        let detailsConverged = isMeetingChannelConverged(
+            entryDate: entry.effectiveDetailsUpdatedAt,
+            actorMemberID: entry.actorMemberID,
+            otherRemoteOverrides: otherRemoteOverrides,
+            remoteDate: \.effectiveDetailsUpdatedAt,
+            maxRevisionDate: maxRevisionDate,
+            canonicalRevision: canonical.flatMap {
+                Self.canonicalMeetingDetailsRevision(for: $0, remoteOverrides: allRemote, maxRevisionDate: maxRevisionDate)
+            },
+            valuesMatch: canonical.map {
+                Self.meetingDetailsTieBreaker($0).matchesForConvergence(Self.meetingDetailsTieBreaker(entry))
+            } ?? false
+        )
+        let completionConverged = isMeetingChannelConverged(
+            entryDate: entry.effectiveCompletionUpdatedAt,
+            actorMemberID: entry.actorMemberID,
+            otherRemoteOverrides: otherRemoteOverrides,
+            remoteDate: \.effectiveCompletionUpdatedAt,
+            maxRevisionDate: maxRevisionDate,
+            canonicalRevision: canonical.flatMap {
+                Self.canonicalMeetingCompletionRevision(for: $0, remoteOverrides: allRemote, maxRevisionDate: maxRevisionDate)
+            },
+            valuesMatch: canonical.map { Self.overrideDatesMatch($0.completedAt, entry.completedAt) } ?? false
+        )
         return detailsConverged && completionConverged
+    }
+
+    private func isMeetingChannelConverged(
+        entryDate: Date?,
+        actorMemberID: String,
+        otherRemoteOverrides: [MemberShareSnapshot.MeetingOverride],
+        remoteDate: (MemberShareSnapshot.MeetingOverride) -> Date?,
+        maxRevisionDate: Date,
+        canonicalRevision: @autoclosure () -> OverrideRevision?,
+        valuesMatch: @autoclosure () -> Bool
+    ) -> Bool {
+        guard let entryDate else { return true }
+        let entryRevision = OverrideRevision(updatedAt: entryDate, actorMemberID: actorMemberID)
+        if otherRemoteOverrides.contains(where: {
+            guard let revision = OverrideRevision.bounded(
+                remoteDate($0), actorMemberID: $0.actorMemberID, through: maxRevisionDate
+            ) else { return false }
+            return revision > entryRevision
+        }) {
+            return true
+        }
+        guard let canonicalRevision = canonicalRevision() else { return false }
+        return canonicalRevision > entryRevision || (canonicalRevision == entryRevision && valuesMatch())
     }
 
     func pruneConvergedPollOverrides(
@@ -733,6 +766,16 @@ extension BookClub {
         let reminderOffsetsRaw: String
         let agenda: String
 
+        func matchesForConvergence(_ other: Self) -> Bool {
+            title == other.title
+                && abs(scheduledAt - other.scheduledAt) < 0.001
+                && hostName == other.hostName
+                && location == other.location
+                && meetingURL == other.meetingURL
+                && reminderOffsetsRaw == other.reminderOffsetsRaw
+                && agenda == other.agenda
+        }
+
         static func < (lhs: Self, rhs: Self) -> Bool {
             if lhs.title != rhs.title { return lhs.title < rhs.title }
             if lhs.scheduledAt != rhs.scheduledAt { return lhs.scheduledAt < rhs.scheduledAt }
@@ -746,6 +789,18 @@ extension BookClub {
 
     static func pollValueKey(statusRaw: String, winnerSubmissionID: String) -> (String, String) {
         (statusRaw, winnerSubmissionID)
+    }
+
+    static func meetingDetailsTieBreaker(_ payload: MemberShareSnapshot.MeetingPayload) -> MeetingDetailsSortKey {
+        MeetingDetailsSortKey(
+            title: payload.title,
+            scheduledAt: payload.scheduledAt.timeIntervalSinceReferenceDate,
+            hostName: payload.hostName,
+            location: payload.location,
+            meetingURL: ClubMeeting.sanitizedMeetingURLString(payload.meetingURL),
+            reminderOffsetsRaw: ClubMeeting.sanitizedReminderOffsetsRaw(payload.reminderOffsetsRaw),
+            agenda: payload.agenda
+        )
     }
 
     static func meetingDetailsTieBreaker(_ override: MemberShareSnapshot.MeetingOverride) -> MeetingDetailsSortKey {
