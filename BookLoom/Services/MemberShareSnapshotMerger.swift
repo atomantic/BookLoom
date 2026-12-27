@@ -1,6 +1,20 @@
 import Foundation
 import SwiftData
 
+@MainActor
+protocol MemberShareLocalFetching {
+    func fetch<Model: PersistentModel>(_ descriptor: FetchDescriptor<Model>) throws -> [Model]
+}
+
+@MainActor
+private struct ModelContextMemberShareLocalFetcher: MemberShareLocalFetching {
+    let context: ModelContext
+
+    func fetch<Model: PersistentModel>(_ descriptor: FetchDescriptor<Model>) throws -> [Model] {
+        try context.fetch(descriptor)
+    }
+}
+
 extension MemberShareSnapshotStore {
     /// Additive merge. Reconciles SwiftData rows with the union of all member
     /// snapshots. Local items authored by `localMemberID` are preserved as-is
@@ -19,6 +33,7 @@ extension MemberShareSnapshotStore {
         reactivatedMemberIDs: Set<String> = [],
         retiredAdminMemberIDs: Set<String> = [],
         preservingMemberIDs: Set<String> = [],
+        localFetcher: (any MemberShareLocalFetching)? = nil,
         save: (() throws -> Void)? = nil,
         notify: ([BookLoomNotificationEvent]) -> Void = { events in
             Task { await BookLoomUserNotifications.schedule(events) }
@@ -38,7 +53,9 @@ extension MemberShareSnapshotStore {
         )
         reconcileClubNameProposals(for: club, members: members, localMemberID: localMemberID, now: now)
 
-        var index = try fetchLocalClubIndex(for: club, in: context)
+        var index = try fetchLocalClubIndex(
+            for: club, using: localFetcher ?? ModelContextMemberShareLocalFetcher(context: context)
+        )
         let maxOverrideRevisionDate = now.addingTimeInterval(300)
         let canonical = collectCanonicalPayloads(
             from: members.snapshots, activeRemoteSnapshots: members.remoteSnapshots,
@@ -391,19 +408,18 @@ extension MemberShareSnapshotStore {
         club.shareIsActive = true
     }
 
-    private static func fetchLocalClubIndex(for club: BookClub, in context: ModelContext) throws -> LocalClubIndex {
+    private static func fetchLocalClubIndex(
+        for club: BookClub, using fetcher: any MemberShareLocalFetching
+    ) throws -> LocalClubIndex {
         // 2. Index existing local rows by stable ID for upsert.
         //
         // Predicate-scope each fetch to this club so SQLite filters server-side
         // instead of loading every row and filtering in memory (these run on
-        // every CloudKit sync tick). The fetches use `try` rather than `try?`:
-        // a failing/migrating store must propagate out of the throwing `merge()`
-        // — swallowing it would hand the delete passes below (steps 5/6/7/8) an
-        // empty "existing" index against a full canonical set, mass-deleting
-        // remote-authored rows on a transient read failure.
+        // every CloudKit sync tick). Propagate fetch errors so reconciliation
+        // cannot delete rows after building an incomplete local index.
         let clubID = club.persistentModelID
         let submissionPredicate = #Predicate<BookSubmission> { $0.bookClub?.persistentModelID == clubID }
-        let localSubmissions = try context.fetch(FetchDescriptor<BookSubmission>(predicate: submissionPredicate))
+        let localSubmissions = try fetcher.fetch(FetchDescriptor<BookSubmission>(predicate: submissionPredicate))
         var submissionsByID: [String: BookSubmission] = [:]
         for sub in localSubmissions where !sub.selectionID.isEmpty {
             submissionsByID[sub.selectionID] = sub
@@ -413,21 +429,21 @@ extension MemberShareSnapshotStore {
         let previousCurrentID = localSubmissions.filter { $0.status == .current }
             .max { $0.currentPickOrder < $1.currentPickOrder }?.selectionID
         let promptPredicate = #Predicate<DiscussionPrompt> { $0.submission?.bookClub?.persistentModelID == clubID }
-        let localPrompts = try context.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
+        let localPrompts = try fetcher.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
         var promptsByID: [String: DiscussionPrompt] = [:]
         for prompt in localPrompts where !prompt.promptID.isEmpty {
             promptsByID[prompt.promptID] = prompt
         }
         let preMergePromptIDs = Set(promptsByID.keys)
         let pollPredicate = #Predicate<SelectionPoll> { $0.bookClub?.persistentModelID == clubID }
-        let localPolls = try context.fetch(FetchDescriptor<SelectionPoll>(predicate: pollPredicate))
+        let localPolls = try fetcher.fetch(FetchDescriptor<SelectionPoll>(predicate: pollPredicate))
         var pollsByID: [String: SelectionPoll] = [:]
         for poll in localPolls where !poll.pollID.isEmpty {
             pollsByID[poll.pollID] = poll
         }
         let preMergePollIDs = Set(pollsByID.keys)
         let meetingPredicate = #Predicate<ClubMeeting> { $0.bookClub?.persistentModelID == clubID }
-        let localMeetings = try context.fetch(FetchDescriptor<ClubMeeting>(predicate: meetingPredicate))
+        let localMeetings = try fetcher.fetch(FetchDescriptor<ClubMeeting>(predicate: meetingPredicate))
         var meetingsByID: [String: ClubMeeting] = [:]
         for meeting in localMeetings where !meeting.meetingID.isEmpty {
             meetingsByID[meeting.meetingID] = meeting
