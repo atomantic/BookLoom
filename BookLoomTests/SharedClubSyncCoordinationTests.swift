@@ -255,47 +255,34 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         let (context, club) = try makeStoredSharedClub()
         club.ownerUserRecordName = "cloud-owner"
         let zoneName = club.cloudZoneName
-        let now = Date(timeIntervalSince1970: 1_000)
-        StatusOverrideStore.append(StatusOverrideEntry(
-            submissionSelectionID: "submission", statusRaw: "reading", pickedAt: now,
-            completedAt: nil, occurredAt: now, actorMemberID: "member-eve"
-        ), forZone: zoneName)
-        SubmissionDetailsOverrideStore.append(SubmissionDetailsOverrideEntry(
-            submissionSelectionID: "submission", title: "Local title", author: "Local author",
-            isbn: "", bookDescription: "", publishedYear: nil, coverURL: "",
-            externalProvider: "", externalID: "", updatedAt: now, actorMemberID: "member-eve"
-        ), forZone: zoneName)
-        SubmissionDeletionStore.append(SubmissionDeletionEntry(
-            submissionSelectionID: "deleted", deletedAt: now, actorMemberID: "member-eve"
-        ), forZone: zoneName)
-        PollOverrideStore.append(PollOverrideEntry(
-            pollID: "poll", statusRaw: "open", winnerSubmissionID: "", updatedAt: now,
-            actorMemberID: "member-eve"
-        ), forZone: zoneName)
-        MeetingOverrideStore.append(MeetingOverrideEntry(
-            meetingID: "meeting", title: "Local meeting", scheduledAt: now,
-            hostName: "Eve", location: "Home", meetingURL: "https://example.test",
-            reminderOffsetsRaw: "", agenda: "Agenda", completedAt: nil,
-            updatedAt: now, actorMemberID: "member-eve"
-        ), forZone: zoneName)
-        for storeHasEntries in [
-            !StatusOverrideStore.entries(forZone: zoneName).isEmpty,
-            !SubmissionDetailsOverrideStore.entries(forZone: zoneName).isEmpty,
-            !SubmissionDeletionStore.entries(forZone: zoneName).isEmpty,
-            !PollOverrideStore.entries(forZone: zoneName).isEmpty,
-            !MeetingOverrideStore.entries(forZone: zoneName).isEmpty
-        ] {
-            XCTAssertTrue(storeHasEntries)
-        }
+        seedPerZoneOverrides(zoneName: zoneName)
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
 
         let isAvailable = await refresh(club, context: context, service: MissingZoneSnapshotService())
 
         XCTAssertFalse(isAvailable)
-        XCTAssertTrue(StatusOverrideStore.entries(forZone: zoneName).isEmpty)
-        XCTAssertTrue(SubmissionDetailsOverrideStore.entries(forZone: zoneName).isEmpty)
-        XCTAssertTrue(SubmissionDeletionStore.entries(forZone: zoneName).isEmpty)
-        XCTAssertTrue(PollOverrideStore.entries(forZone: zoneName).isEmpty)
-        XCTAssertTrue(MeetingOverrideStore.entries(forZone: zoneName).isEmpty)
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [0, 0, 0, 0, 0])
+    }
+
+    func test_refreshResult_preservesPerZoneOverridesWhenOrphanDeletionSaveFails() async throws {
+        let (context, club) = try makeStoredSharedClub()
+        club.ownerUserRecordName = "cloud-owner"
+        let zoneName = club.cloudZoneName
+        seedPerZoneOverrides(zoneName: zoneName)
+        defer { SharedClubSync.clearLocalZoneSyncState(zoneName: zoneName) }
+
+        let result = await SharedClubSync.refreshResult(
+            club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
+            service: MissingZoneSnapshotService(), isEnabled: true,
+            saveOrphanDeletion: { _ in throw CocoaError(.fileWriteOutOfSpace) }
+        )
+
+        guard case .failed(false) = result else {
+            XCTFail("Expected a failed orphan deletion")
+            return
+        }
+        XCTAssertEqual(perZoneOverrideCounts(zoneName: zoneName), [1, 1, 1, 1, 1])
     }
 
     func test_cleanupBeforeDelete_clearsPendingPublishMarker() async throws {
@@ -1098,6 +1085,42 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func seedPerZoneOverrides(zoneName: String) {
+        let now = Date(timeIntervalSince1970: 1_000)
+        StatusOverrideStore.append(StatusOverrideEntry(
+            submissionSelectionID: "submission", statusRaw: "reading", pickedAt: now,
+            completedAt: nil, occurredAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        SubmissionDetailsOverrideStore.append(SubmissionDetailsOverrideEntry(
+            submissionSelectionID: "submission", title: "Local title", author: "Local author",
+            isbn: "", bookDescription: "", publishedYear: nil, coverURL: "",
+            externalProvider: "", externalID: "", updatedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        SubmissionDeletionStore.append(SubmissionDeletionEntry(
+            submissionSelectionID: "deleted", deletedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        PollOverrideStore.append(PollOverrideEntry(
+            pollID: "poll", statusRaw: "open", winnerSubmissionID: "", updatedAt: now,
+            actorMemberID: "member-eve"
+        ), forZone: zoneName)
+        MeetingOverrideStore.append(MeetingOverrideEntry(
+            meetingID: "meeting", title: "Local meeting", scheduledAt: now,
+            hostName: "Eve", location: "Home", meetingURL: "https://example.test",
+            reminderOffsetsRaw: "", agenda: "Agenda", completedAt: nil,
+            updatedAt: now, actorMemberID: "member-eve"
+        ), forZone: zoneName)
+    }
+
+    private func perZoneOverrideCounts(zoneName: String) -> [Int] {
+        [
+            StatusOverrideStore.entries(forZone: zoneName).count,
+            SubmissionDetailsOverrideStore.entries(forZone: zoneName).count,
+            SubmissionDeletionStore.entries(forZone: zoneName).count,
+            PollOverrideStore.entries(forZone: zoneName).count,
+            MeetingOverrideStore.entries(forZone: zoneName).count
+        ]
+    }
 
     private func makeStoredSharedClub() throws -> (ModelContext, BookClub) {
         let context = try makeContext()

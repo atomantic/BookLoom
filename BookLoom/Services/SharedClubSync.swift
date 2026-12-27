@@ -294,9 +294,14 @@ enum SharedClubSync {
     /// deletes); a failure means in-memory state has diverged from disk, so we
     /// surface it via `SharedClubSyncStatus` rather than letting it vanish.
     @discardableResult
-    private static func saveOrLog(_ context: ModelContext, club: BookClub, what: String) -> Bool {
+    private static func saveOrLog(
+        _ context: ModelContext,
+        club: BookClub,
+        what: String,
+        save: @MainActor (ModelContext) throws -> Void = { try $0.save() }
+    ) -> Bool {
         do {
-            try context.save()
+            try save(context)
             return true
         } catch {
             SharedClubSyncStatus.shared.recordFailure(
@@ -461,7 +466,8 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing = CloudKitSharingService.shared,
         isEnabled: Bool = Features.cloudKitSharing,
         removeUnavailableClub: Bool = true,
-        refreshAfterActive: Bool = false
+        refreshAfterActive: Bool = false,
+        saveOrphanDeletion: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }
     ) async -> SharedClubRefreshResult {
         guard isEnabled, club.shareIsActive else { return .skipped }
         let zoneName = club.cloudZoneName
@@ -483,7 +489,8 @@ enum SharedClubSync {
                 localMemberName: localMemberName,
                 service: service,
                 isEnabled: isEnabled,
-                removeUnavailableClub: removeUnavailableClub
+                removeUnavailableClub: removeUnavailableClub,
+                saveOrphanDeletion: saveOrphanDeletion
             )
         }
         activeRefreshes[zoneName] = refresh
@@ -497,7 +504,8 @@ enum SharedClubSync {
         localMemberName: String,
         service: any MemberSnapshotSyncing,
         isEnabled: Bool,
-        removeUnavailableClub: Bool
+        removeUnavailableClub: Bool,
+        saveOrphanDeletion: @MainActor (ModelContext) throws -> Void
     ) async -> SharedClubRefreshResult {
         guard isEnabled, club.shareIsActive else { return .skipped }
         let target = MemberSnapshotSyncTarget(club)
@@ -549,7 +557,7 @@ enum SharedClubSync {
                     for: club.meetings ?? [], discardingAmbiguousLegacy: true
                 )
                 context.delete(club)
-                if saveOrLog(context, club: club, what: "orphan-club delete") {
+                if saveOrLog(context, club: club, what: "orphan-club delete", save: saveOrphanDeletion) {
                     clearPerZoneOverrideStores(forZone: zoneName)
                     PendingPublishStore.remove(zoneName)
                     MeetingReminderScheduler.removeClubReminders(zoneName: zoneName, matching: reminderMarkers)
