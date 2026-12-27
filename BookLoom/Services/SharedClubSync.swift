@@ -628,6 +628,9 @@ enum SharedClubSync {
                     reminderUpdate = MeetingReminderScheduler.enqueueMergeUpdate(changes, zoneName: zoneName)
                 }
             )
+            let activityNotifications = Task { @MainActor [events] in
+                await BookLoomUserNotifications.schedule(events)
+            }
             let membershipMetadataChanged = bindingsChanged
                 || !authorization.reactivatedMemberIDs.isEmpty
                 || !authorization.retiredAdminMemberIDs.isEmpty
@@ -659,7 +662,7 @@ enum SharedClubSync {
             }
             logger.info("Merged \(authorization.snapshots.count) authenticated member snapshot(s) for \(target.zoneName, privacy: .private)")
             // Finish scheduling before a completed background fetch permits suspension.
-            await BookLoomUserNotifications.schedule(events)
+            await activityNotifications.value
             await reminderUpdate?.value
             return saved ? .refreshed : .failed(isAvailable: true)
         } catch {

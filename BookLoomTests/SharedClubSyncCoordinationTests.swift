@@ -159,7 +159,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         }
         var startIterator = starting.makeAsyncIterator()
         _ = await startIterator.next()
-        release.yield(())
+        release.finish()
 
         let olderResult = await older.value
         let pushResult = await push.value
