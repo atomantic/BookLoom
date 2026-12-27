@@ -2638,6 +2638,40 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(club.meetingOverrideLog.count, 1)
         XCTAssertEqual(nextExport.pollOverrides?.map(\.pollID), [poll.pollID])
         XCTAssertEqual(nextExport.meetingOverrides?.map(\.meetingID), [meeting.meetingID])
+
+        // A newer remote override can supersede an edit even while the parent is unpublished.
+        let remoteRevision = Date.now.addingTimeInterval(1)
+        let ownerEdits = MemberShareSnapshot(
+            authorMemberID: "member-owner",
+            authorName: "Owner",
+            pollOverrides: [MemberShareSnapshot.PollOverride(
+                pollID: poll.pollID,
+                statusRaw: SelectionPollStatus.closed.rawValue,
+                winnerSubmissionID: "sel-b",
+                updatedAt: remoteRevision,
+                actorMemberID: "member-owner"
+            )],
+            meetingOverrides: [MemberShareSnapshot.MeetingOverride(
+                meetingID: meeting.meetingID,
+                title: "New Meeting Title",
+                scheduledAt: meeting.scheduledAt,
+                hostName: meeting.hostName,
+                location: meeting.location,
+                meetingURL: meeting.meetingURL,
+                reminderOffsetsRaw: meeting.reminderOffsetsRaw,
+                agenda: meeting.agenda,
+                completedAt: nil,
+                updatedAt: remoteRevision,
+                actorMemberID: "member-owner",
+                detailsUpdatedAt: remoteRevision
+            )]
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [ownerEdits], localSnapshot: local, into: club, context: context,
+            localMemberID: "member-lena", updateMeetingReminders: { _, _ in }
+        )
+        XCTAssertTrue(club.pollOverrideLog.isEmpty)
+        XCTAssertTrue(club.meetingOverrideLog.isEmpty)
     }
 
     private func addPollAndMeeting(

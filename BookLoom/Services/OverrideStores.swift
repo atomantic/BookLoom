@@ -583,9 +583,6 @@ extension BookClub {
         localPollIDs: Set<String> = [],
         maxRevisionDate: Date
     ) -> Bool {
-        guard let canonical = canonicalPolls[entry.pollID] else {
-            return allowPruning && !localPollIDs.contains(entry.pollID)
-        }
         let entryRevision = OverrideRevision(updatedAt: entry.updatedAt, actorMemberID: entry.actorMemberID)
         let allRemote = remoteOverridesByID[entry.pollID] ?? []
         let otherRemoteOverrides = allRemote
@@ -594,6 +591,9 @@ extension BookClub {
             OverrideRevision(updatedAt: $0.updatedAt, actorMemberID: $0.actorMemberID) > entryRevision
         }) {
             return true
+        }
+        guard let canonical = canonicalPolls[entry.pollID] else {
+            return allowPruning && !localPollIDs.contains(entry.pollID)
         }
         guard let canonicalRevision = Self.canonicalPollRevision(
             for: canonical,
@@ -618,8 +618,9 @@ extension BookClub {
         localMeetingIDs: Set<String> = [],
         maxRevisionDate: Date
     ) -> Bool {
-        guard let canonical = canonicalMeetings[entry.meetingID] else {
-            return allowPruning && !localMeetingIDs.contains(entry.meetingID)
+        let canonical = canonicalMeetings[entry.meetingID]
+        if canonical == nil, allowPruning, !localMeetingIDs.contains(entry.meetingID) {
+            return true
         }
         let allRemote = remoteOverridesByID[entry.meetingID] ?? []
         let otherRemoteOverrides = allRemote.filter { $0.actorMemberID != entry.actorMemberID }
@@ -634,11 +635,12 @@ extension BookClub {
             if remoteDetails.contains(where: { $0 > entryRevision }) {
                 return true
             }
-            guard let canonicalRevision = Self.canonicalMeetingDetailsRevision(
-                for: canonical,
-                remoteOverrides: allRemote,
-                maxRevisionDate: maxRevisionDate
-            ) else {
+            guard let canonical,
+                  let canonicalRevision = Self.canonicalMeetingDetailsRevision(
+                      for: canonical,
+                      remoteOverrides: allRemote,
+                      maxRevisionDate: maxRevisionDate
+                  ) else {
                 return false
             }
             let valuesMatch = canonical.title == entry.title
@@ -666,11 +668,12 @@ extension BookClub {
             if remoteCompletions.contains(where: { $0 > entryRevision }) {
                 return true
             }
-            guard let canonicalRevision = Self.canonicalMeetingCompletionRevision(
-                for: canonical,
-                remoteOverrides: allRemote,
-                maxRevisionDate: maxRevisionDate
-            ) else {
+            guard let canonical,
+                  let canonicalRevision = Self.canonicalMeetingCompletionRevision(
+                      for: canonical,
+                      remoteOverrides: allRemote,
+                      maxRevisionDate: maxRevisionDate
+                  ) else {
                 return false
             }
             let valuesMatch = Self.overrideDatesMatch(canonical.completedAt, entry.completedAt)
