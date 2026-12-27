@@ -6,7 +6,7 @@
 #   ./take_screenshots.sh
 #   ./take_screenshots.sh --iphone-only
 #   ./take_screenshots.sh --ipad-only
-#   ./take_screenshots.sh --screen 01_clubs
+#   ./take_screenshots.sh --screen 01_books
 #   ./take_screenshots.sh en
 #
 
@@ -18,11 +18,14 @@ SCHEME="BookLoom_iOS"
 SCREENSHOTS_DIR="$PROJECT_DIR/screenshots"
 CONFIG_FILE_PROJECT="$PROJECT_DIR/.screenshot_config.json"
 CONFIG_FILE_TMP="/tmp/bookloom_screenshot_config.json"
+trap 'rm -f "$CONFIG_FILE_PROJECT" "$CONFIG_FILE_TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 DERIVED_DATA="$PROJECT_DIR/.build/DerivedData"
 
 # Format: "Simulator Name|OS version|folder_name|test_method"
-IPHONE_DEVICE="${BOOKLOOM_IPHONE_DEVICE:-iPhone 16 Pro Max}|${BOOKLOOM_IPHONE_OS:-18.6}|iphone_6.7|testCaptureIPhoneScreenshots"
-IPAD_DEVICE="${BOOKLOOM_IPAD_DEVICE:-iPad Pro 13-inch (M4)}|${BOOKLOOM_IPAD_OS:-18.6}|ipad_13|testCaptureIPadScreenshots"
+IPHONE_DEVICE="${BOOKLOOM_IPHONE_DEVICE:-iPhone 16 Pro Max}|${BOOKLOOM_IPHONE_OS:-}|iphone_6.7|testCaptureIPhoneScreenshots"
+IPAD_DEVICE="${BOOKLOOM_IPAD_DEVICE:-iPad Pro 13-inch (M4)}|${BOOKLOOM_IPAD_OS:-}|ipad_13|testCaptureIPadScreenshots"
 
 ALL_LANGUAGES=("en")
 
@@ -34,7 +37,14 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --iphone-only) DEVICES=("$IPHONE_DEVICE"); shift ;;
         --ipad-only) DEVICES=("$IPAD_DEVICE"); shift ;;
-        --screen) SCREEN="$2"; shift 2 ;;
+        --screen)
+            if [[ $# -lt 2 || "$2" == -* ]]; then
+                echo "Error: --screen requires a screen name." >&2
+                exit 2
+            fi
+            SCREEN="$2"
+            shift 2
+            ;;
         --help|-h)
             echo "Usage: $0 [--iphone-only|--ipad-only] [--screen <name>] [locale ...]"
             echo "Screens: 01_books 02_shelf 03_import 04_current_read 05_polls 06_vote 07_discussions 08_schedule 09_meeting 10_add_book"
@@ -47,6 +57,14 @@ done
 
 [[ ${#LANGUAGES[@]} -eq 0 ]] && LANGUAGES=("${ALL_LANGUAGES[@]}")
 [[ ${#DEVICES[@]} -eq 0 ]] && DEVICES=("$IPHONE_DEVICE" "$IPAD_DEVICE")
+
+if [[ ! -d "$PROJECT" ]]; then
+    if ! command -v xcodegen >/dev/null 2>&1; then
+        echo "Error: xcodegen is required to generate $PROJECT." >&2
+        exit 1
+    fi
+    (cd "$PROJECT_DIR" && xcodegen generate >/dev/null)
+fi
 
 echo "=========================================="
 echo "  BookLoom iOS Screenshot Capture"
@@ -63,15 +81,14 @@ write_config() {
     local device="$2"
     local output="$3"
 
-    cat > "$CONFIG_FILE_PROJECT" <<JSONEOF
-{
-    "locale": "$locale",
-    "device": "$device",
-    "output_dir": "$output",
-    "target_screen": "$SCREEN"
-}
-JSONEOF
-    cp "$CONFIG_FILE_PROJECT" "$CONFIG_FILE_TMP" 2>/dev/null || true
+    python3 - "$locale" "$device" "$output" "$SCREEN" > "$CONFIG_FILE_PROJECT" <<'PYTHON'
+import json
+import sys
+
+keys = ("locale", "device", "output_dir", "target_screen")
+json.dump(dict(zip(keys, sys.argv[1:])), sys.stdout)
+PYTHON
+    cp "$CONFIG_FILE_PROJECT" "$CONFIG_FILE_TMP"
 }
 
 destination_for() {
@@ -120,8 +137,6 @@ for device_spec in "${DEVICES[@]}"; do
         fi
     done
 done
-
-rm -f "$CONFIG_FILE_PROJECT" "$CONFIG_FILE_TMP"
 
 echo ""
 echo "=========================================="
