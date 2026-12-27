@@ -49,8 +49,11 @@ final class BookMetadataServiceTests: XCTestCase {
         await expiredCache.store(candidate, isbn: "9780000000000", now: now.addingTimeInterval(-120))
         let file = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: base.appendingPathComponent("BookMetadataCache"), includingPropertiesForKeys: nil).first)
 
-        let sweepCache = BookMetadataCache(rootURL: base, timeToLive: 60)
-        let unrelatedLookup = await sweepCache.cachedResults(title: "Different title", author: "Different author", now: now)
+        let unrelatedLookup = await expiredCache.cachedResults(
+            title: "Different title",
+            author: "Different author",
+            now: now.addingTimeInterval(60 * 60 * 24 + 1)
+        )
         XCTAssertNil(unrelatedLookup)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }

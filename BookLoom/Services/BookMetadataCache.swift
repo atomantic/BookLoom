@@ -18,7 +18,8 @@ actor BookMetadataCache {
     private let fileManager: FileManager
     private let rootURL: URL
     private let timeToLive: TimeInterval
-    private var didSweepExpiredFiles = false
+    private let expirationSweepInterval: TimeInterval = 60 * 60 * 24
+    private var lastExpiredFileSweepAt: Date?
 
     init(
         rootURL: URL? = nil,
@@ -37,9 +38,9 @@ actor BookMetadataCache {
         sweepExpiredFilesIfNeeded(now: now)
         let url = searchURL(title: title, author: author)
         guard let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-              !isExpired(payload, now: now) else {
-            removeExpiredFile(at: url, now: now)
+              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { return nil }
+        guard !isExpired(payload, now: now) else {
+            try? fileManager.removeItem(at: url)
             return nil
         }
         return payload.candidates
@@ -57,9 +58,9 @@ actor BookMetadataCache {
         sweepExpiredFilesIfNeeded(now: now)
         let url = isbnURL(isbn)
         guard let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
-              !isExpired(payload, now: now) else {
-            removeExpiredFile(at: url, now: now)
+              let payload = try? JSONDecoder().decode(SearchPayload.self, from: data) else { return nil }
+        guard !isExpired(payload, now: now) else {
+            try? fileManager.removeItem(at: url)
             return nil
         }
         return payload.candidates.first
@@ -89,11 +90,23 @@ actor BookMetadataCache {
     }
 
     private func sweepExpiredFilesIfNeeded(now: Date) {
-        guard !didSweepExpiredFiles else { return }
-        didSweepExpiredFiles = true
-        guard let files = try? fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) else { return }
+        if let lastExpiredFileSweepAt, now.timeIntervalSince(lastExpiredFileSweepAt) < expirationSweepInterval { return }
+        let files: [URL]
+        do {
+            files = try fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == CocoaError.fileNoSuchFile.rawValue {
+                lastExpiredFileSweepAt = now
+            }
+            return
+        }
+        lastExpiredFileSweepAt = now
         for file in files where file.pathExtension == "json" {
-            removeExpiredFile(at: file, now: now)
+            guard let data = try? Data(contentsOf: file),
+                  let payload = try? JSONDecoder().decode(SearchPayload.self, from: data),
+                  isExpired(payload, now: now) else { continue }
+            try? fileManager.removeItem(at: file)
         }
     }
 
