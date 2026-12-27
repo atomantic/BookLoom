@@ -306,15 +306,18 @@ enum SharedClubSync {
         what: String,
         save: @MainActor (ModelContext) throws -> Void = { try $0.save() }
     ) -> Bool {
+        let zoneName = club.cloudZoneName
+        let isShareOwner = club.isShareOwner
         do {
             try save(context)
             return true
         } catch {
+            context.rollbackFailedSave()
             SharedClubSyncStatus.shared.recordFailure(
-                zoneName: club.cloudZoneName,
+                zoneName: zoneName,
                 operation: .publish,
                 error: error,
-                isShareOwner: club.isShareOwner
+                isShareOwner: isShareOwner
             )
             logger.error("Failed to save \(what, privacy: .public) for shared club: \(error.localizedDescription, privacy: .public)")
             return false
@@ -325,10 +328,11 @@ enum SharedClubSync {
         context: ModelContext,
         club: BookClub,
         localMemberID: String,
-        localMemberName: String
+        localMemberName: String,
+        save: (() throws -> Void)? = nil
     ) throws {
         CoverDataCleanup.clearPersistedCoverData(in: club)
-        try context.save()
+        try context.saveOrRollback(save)
         publishIfNeeded(club, context: context, localMemberID: localMemberID, localMemberName: localMemberName)
     }
 
@@ -473,9 +477,10 @@ enum SharedClubSync {
         isEnabled: Bool = Features.cloudKitSharing,
         removeUnavailableClub: Bool = true,
         refreshAfterActive: Bool = false,
+        saveMergedSnapshot: (@MainActor () throws -> Void)? = nil,
         saveOrphanDeletion: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }
     ) async -> SharedClubRefreshResult {
-        guard isEnabled, club.shareIsActive else { return .skipped }
+        guard isEnabled, club.isAttachedToContext, club.shareIsActive else { return .skipped }
         let zoneName = club.cloudZoneName
         if refreshAfterActive {
             // A pre-push refresh may have already captured its reply. The
@@ -488,6 +493,7 @@ enum SharedClubSync {
                 return await refreshResult(
                     club, context: context, localMemberID: localMemberID, localMemberName: localMemberName,
                     service: service, isEnabled: isEnabled, removeUnavailableClub: removeUnavailableClub,
+                    saveMergedSnapshot: saveMergedSnapshot,
                     saveOrphanDeletion: saveOrphanDeletion
                 )
             }
@@ -510,7 +516,8 @@ enum SharedClubSync {
                 service: service,
                 isEnabled: isEnabled,
                 removeUnavailableClub: removeUnavailableClub,
-                saveOrphanDeletion: saveOrphanDeletion
+                saveOrphanDeletion: saveOrphanDeletion,
+                saveMergedSnapshot: saveMergedSnapshot
             )
         }
         activeRefreshes[zoneName] = refresh
@@ -525,9 +532,10 @@ enum SharedClubSync {
         service: any MemberSnapshotSyncing,
         isEnabled: Bool,
         removeUnavailableClub: Bool,
-        saveOrphanDeletion: @MainActor (ModelContext) throws -> Void
+        saveOrphanDeletion: @MainActor (ModelContext) throws -> Void,
+        saveMergedSnapshot: (@MainActor () throws -> Void)?
     ) async -> SharedClubRefreshResult {
-        guard isEnabled, club.shareIsActive else { return .skipped }
+        guard isEnabled, club.isAttachedToContext, club.shareIsActive else { return .skipped }
         let target = MemberSnapshotSyncTarget(club)
 
         // Refreshes can arrive from the scene timer, a CloudKit push, or the
@@ -585,7 +593,7 @@ enum SharedClubSync {
                 }
                 return .failed(isAvailable: false)
             }
-            recordRefreshFailure(error, for: club)
+            recordRefreshFailure(error, for: target)
             logger.error("Member snapshot refresh failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return .failed(isAvailable: true)
         }
@@ -612,7 +620,7 @@ enum SharedClubSync {
                 let error = MemberSnapshotAuthorizationError(
                     rejectedRecordNames: authorization.rejectedRecordNames
                 )
-                recordRefreshFailure(error, for: club)
+                recordRefreshFailure(error, for: target)
                 logger.error("Snapshot authorization failed for \(club.name, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 return .failed(isAvailable: false)
             }
@@ -652,6 +660,7 @@ enum SharedClubSync {
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
                 retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
                 preservingMemberIDs: authorization.missingMemberIDs,
+                save: saveMergedSnapshot,
                 notify: { events = $0 },
                 updateMeetingReminders: { changes, zoneName in
                     reminderUpdate = MeetingReminderScheduler.enqueueMergeUpdate(changes, zoneName: zoneName)
@@ -663,21 +672,21 @@ enum SharedClubSync {
             let membershipMetadataChanged = bindingsChanged
                 || !authorization.reactivatedMemberIDs.isEmpty
                 || !authorization.retiredAdminMemberIDs.isEmpty
-            if membershipMetadataChanged {
-                if club.isShareOwner {
+            let acceptedCount = try? await service.fetchAcceptedParticipantCount(target: target)
+            var saved = true
+            if club.isAttachedToContext, club.shareIsActive {
+                let participantCountChanged = acceptedCount.map { $0 != club.shareParticipantCount } ?? false
+                if let acceptedCount, participantCountChanged {
+                    club.shareParticipantCount = acceptedCount
+                }
+                if membershipMetadataChanged, club.isShareOwner {
                     club.advanceClubMetaUpdatedAt()
                 }
-            }
-            var saved = true
-            if let acceptedCount = try? await service.fetchAcceptedParticipantCount(target: target),
-               club.modelContext != nil, club.shareIsActive,
-               acceptedCount != club.shareParticipantCount {
-                club.shareParticipantCount = acceptedCount
-                saved = saveOrLog(context, club: club, what: "participant-count update")
-            }
-            if club.modelContext != nil, club.shareIsActive, membershipMetadataChanged {
-                let savedMembership = saveOrLog(context, club: club, what: "member identity membership")
-                if club.isShareOwner {
+                if membershipMetadataChanged || participantCountChanged {
+                    let change = membershipMetadataChanged ? "member identity membership" : "participant-count update"
+                    saved = saveOrLog(context, club: club, what: change)
+                }
+                if saved, membershipMetadataChanged, club.isShareOwner {
                     publishIfNeeded(
                         club,
                         context: context,
@@ -687,7 +696,6 @@ enum SharedClubSync {
                         isEnabled: isEnabled
                     )
                 }
-                saved = savedMembership && saved
             }
             logger.info("Merged \(authorization.snapshots.count) authenticated member snapshot(s) for \(target.zoneName, privacy: .private)")
             // Finish scheduling before a completed background fetch permits suspension.
@@ -695,11 +703,8 @@ enum SharedClubSync {
             await reminderUpdate?.value
             return saved ? .refreshed : .failed(isAvailable: true)
         } catch {
-            // A merge failure now includes a failed local fetch/save (see
-            // MemberShareSnapshotStore.merge). Surface it instead of silently
-            // diverging — the merge aborted before any delete pass ran, so no
-            // remote-authored rows were dropped on a corrupted local read.
-            recordRefreshFailure(error, for: club)
+            context.rollbackFailedSave()
+            recordRefreshFailure(error, for: target)
             logger.error("Member snapshot merge failed: \(CloudKitErrorDescriber.describe(error), privacy: .public)")
             return .failed(isAvailable: true)
         }
@@ -732,26 +737,24 @@ enum SharedClubSync {
                 context.delete(club)
                 return true
             } catch {
-                recordRefreshFailure(error, for: club)
+                recordRefreshFailure(error, for: MemberSnapshotSyncTarget(club))
                 logger.error("Failed to fetch shared club for orphan deletion: \(error.localizedDescription, privacy: .public)")
                 return false
             }
         }
 
         context.delete(club)
-        let saved = saveOrLog(context, club: club, what: "orphan-club delete", save: save)
-        if !saved { context.rollbackFailedSave() }
-        return saved
+        return saveOrLog(context, club: club, what: "orphan-club delete", save: save)
     }
 
     /// While a write is still unpublished, its publish failure stays visible.
-    private static func recordRefreshFailure(_ error: Error, for club: BookClub) {
-        guard !PendingPublishStore.contains(club.cloudZoneName) else { return }
+    private static func recordRefreshFailure(_ error: Error, for target: MemberSnapshotSyncTarget) {
+        guard !PendingPublishStore.contains(target.zoneName) else { return }
         SharedClubSyncStatus.shared.recordFailure(
-            zoneName: club.cloudZoneName,
+            zoneName: target.zoneName,
             operation: .refresh,
             error: error,
-            isShareOwner: club.isShareOwner
+            isShareOwner: target.isShareOwner
         )
     }
 
@@ -1082,24 +1085,30 @@ enum ClubAdminService {
         context: ModelContext,
         localMemberID: String,
         activeClubStore: ActiveClubStore,
-        sideEffects: ClubAdminSideEffects = .production
+        sideEffects: ClubAdminSideEffects = .production,
+        save: (() throws -> Void)? = nil
     ) async throws {
         guard club.isAttachedToContext else { return }
         let zoneName = club.cloudZoneName
-        let isActive = zoneName == activeClubStore.activeClubZoneName
+        func clearActiveClubIfSelected() {
+            if activeClubStore.activeClubZoneName == zoneName {
+                activeClubStore.clearActiveClub()
+            }
+        }
         try await sideEffects.cleanupClub(ClubCleanupTarget(club, localMemberID: localMemberID), localMemberID)
-        guard club.isAttachedToContext else { return }
+        guard club.isAttachedToContext else {
+            clearActiveClubIfSelected()
+            return
+        }
         let coverURLs = club.submissions?.map(\.coverURL) ?? []
         let reminderMarkers = MeetingReminderScheduler.cancellationMarkers(
             for: club.meetings ?? [], discardingAmbiguousLegacy: true
         )
         context.delete(club)
-        try context.save()
+        try context.saveOrRollback(save)
         sideEffects.removeClubReminders(zoneName, reminderMarkers)
         BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
-        if isActive {
-            activeClubStore.clearActiveClub()
-        }
+        clearActiveClubIfSelected()
     }
 
     /// Owner-only: revoke the participant's CloudKit access first, then commit
@@ -1110,7 +1119,8 @@ enum ClubAdminService {
         context: ModelContext,
         localMemberID: String,
         localMemberName: String,
-        sideEffects: ClubAdminSideEffects = .production
+        sideEffects: ClubAdminSideEffects = .production,
+        save: (() throws -> Void)? = nil
     ) async throws {
         guard club.isAttachedToContext else { return }
         let relatedMemberIDs = club.relatedMemberIDs(to: memberID)
@@ -1127,7 +1137,8 @@ enum ClubAdminService {
             context: context,
             club: club,
             localMemberID: localMemberID,
-            localMemberName: localMemberName
+            localMemberName: localMemberName,
+            save: save
         )
         // With the revoked snapshots gone, reconcile immediately so the
         // removed person's activity rows clear from the owner's current UI.
@@ -1149,16 +1160,18 @@ enum ClubAdminService {
         in club: BookClub,
         context: ModelContext,
         localMemberID: String,
-        localMemberName: String
+        localMemberName: String,
+        save: (() throws -> Void)? = nil
     ) throws {
-        guard club.isOwner else { return }
+        guard club.isAttachedToContext, club.isOwner else { return }
         club.setAdmin(isAdmin, memberID: memberID)
         club.advanceClubMetaUpdatedAt()
         try SharedClubSync.saveAndPublish(
             context: context,
             club: club,
             localMemberID: localMemberID,
-            localMemberName: localMemberName
+            localMemberName: localMemberName,
+            save: save
         )
     }
 
@@ -1169,9 +1182,11 @@ enum ClubAdminService {
         to proposedName: String,
         context: ModelContext,
         localMemberID: String,
-        localMemberName: String
+        localMemberName: String,
+        save: (() throws -> Void)? = nil
     ) throws -> Bool {
-        guard club.isOwner || club.isAdmin(memberID: localMemberID),
+        guard club.isAttachedToContext,
+              club.isOwner || club.isAdmin(memberID: localMemberID),
               let trimmed = proposedName.trimmedOrNil,
               trimmed != club.name else { return false }
         club.name = trimmed
@@ -1193,7 +1208,8 @@ enum ClubAdminService {
             context: context,
             club: club,
             localMemberID: localMemberID,
-            localMemberName: localMemberName
+            localMemberName: localMemberName,
+            save: save
         )
         return true
     }
@@ -1202,15 +1218,21 @@ enum ClubAdminService {
     /// because only the local CKShare owner can have created the club. Logs on
     /// save failure rather than throwing — it runs from `.task` and a miss just
     /// retries on next open.
-    static func backfillCreatorIfNeeded(_ club: BookClub, context: ModelContext, localMemberID: String) {
-        guard club.creatorMemberID.isEmpty,
+    static func backfillCreatorIfNeeded(
+        _ club: BookClub,
+        context: ModelContext,
+        localMemberID: String,
+        save: (() throws -> Void)? = nil
+    ) {
+        guard club.isAttachedToContext,
+              club.creatorMemberID.isEmpty,
               club.isOwner,
               !localMemberID.isEmpty
         else { return }
         club.creatorMemberID = localMemberID
         club.advanceClubMetaUpdatedAt()
         do {
-            try context.save()
+            try context.saveOrRollback(save)
         } catch {
             logger.error("Failed to backfill creator: \(error.localizedDescription, privacy: .public)")
         }

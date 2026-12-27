@@ -12,6 +12,15 @@ struct LibraryMutationError: LocalizedError, Identifiable {
 }
 
 extension ModelContext {
+    func saveOrRollback(_ save: (() throws -> Void)? = nil) throws {
+        do {
+            try (save ?? { try self.save() })()
+        } catch {
+            rollbackFailedSave()
+            throw error
+        }
+    }
+
     /// Discards the changes a failed `save()` left behind.
     ///
     /// On iOS and macOS 26 the first query after such a rollback still returns

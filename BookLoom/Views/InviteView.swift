@@ -17,7 +17,13 @@ extension CloudKitSharingService: ClubSharingProviding {}
 
 @MainActor
 enum ClubSharingState {
-    static func recordSavedShare(_ share: CKShare, for club: BookClub, context: ModelContext) throws {
+    static func recordSavedShare(
+        _ share: CKShare,
+        for club: BookClub,
+        context: ModelContext,
+        save: (() throws -> Void)? = nil
+    ) throws {
+        guard club.isAttachedToContext else { return }
         club.shareIsActive = true
         club.shareAwaitingInitialSync = false
         club.shareParticipantCount = max(
@@ -26,15 +32,17 @@ enum ClubSharingState {
                 $0.role == .owner || $0.acceptanceStatus == .accepted
             }.count
         )
-        try context.save()
+        try context.saveOrRollback(save)
         SharedClubSync.cancelStoppedZoneCleanup(club.cloudZoneName)
     }
 
     static func recordStoppedSharing(
         for club: BookClub,
         context: ModelContext,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        save: (() throws -> Void)? = nil
     ) throws {
+        guard club.isAttachedToContext else { return }
         guard club.isOwner else { throw SharingError.notOwner }
         // Write the retry marker before committing so startup can verify
         // iCloud's sharing state if the app exits before the local save.
@@ -45,7 +53,7 @@ enum ClubSharingState {
         club.inviteURLString = ""
         club.lastSharedSnapshotAt = nil
         club.publishedWrapData = nil
-        try context.save()
+        try context.saveOrRollback(save)
         SharedClubSync.clearLocalZoneSyncState(zoneName: club.cloudZoneName)
     }
 }
@@ -113,7 +121,9 @@ struct InviteView: View {
 
     @ViewBuilder
     private var content: some View {
-        if !Features.cloudKitSharing {
+        if !club.isAttachedToContext {
+            EmptyView()
+        } else if !Features.cloudKitSharing {
             comingSoonView
         } else if !club.isOwner {
             InviteStatusView(
@@ -224,7 +234,7 @@ struct InviteView: View {
     }
 
     private func shareSaved(_ savedShare: CKShare) {
-        guard !didStopSharing else { return }
+        guard club.isAttachedToContext, !didStopSharing else { return }
         do {
             try ClubSharingState.recordSavedShare(savedShare, for: club, context: context)
             share = savedShare
@@ -234,6 +244,7 @@ struct InviteView: View {
     }
 
     private func sharingStopped() {
+        guard club.isAttachedToContext else { return }
         do {
             try ClubSharingState.recordStoppedSharing(for: club, context: context)
             share = nil
@@ -257,7 +268,7 @@ struct InviteView: View {
     }
 
     private func loadShare(force: Bool = false) async {
-        guard Features.cloudKitSharing, club.isOwner else { return }
+        guard Features.cloudKitSharing, club.isAttachedToContext, club.isOwner else { return }
         guard force || share == nil else { return }
         isLoading = true
         loadError = nil
@@ -272,23 +283,27 @@ struct InviteView: View {
                 ownerMemberID: memberIdentity.memberID,
                 ownerName: memberIdentity.name
             )
-            try context.save()
+            guard club.isAttachedToContext else { return }
+            try context.saveOrRollback()
             self.share = s
         } catch {
+            guard club.isAttachedToContext else { return }
             self.loadError = InviteLoadError.from(error)
         }
     }
 
     private func migrateLegacyShare() async {
-        guard let share else { return }
+        guard club.isAttachedToContext, let share else { return }
         isLoading = true
         loadError = nil
         defer { isLoading = false }
         do {
             let migratedShare = try await sharingService.migrateShareToPrivate(share, for: club)
-            try context.save()
+            guard club.isAttachedToContext else { return }
+            try context.saveOrRollback()
             self.share = migratedShare
         } catch {
+            guard club.isAttachedToContext else { return }
             loadError = InviteLoadError.from(error)
         }
     }

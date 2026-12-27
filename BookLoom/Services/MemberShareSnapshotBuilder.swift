@@ -13,7 +13,8 @@ enum MemberShareSnapshotStore {
         authorMemberID: String,
         authorName: String,
         includeClubMeta: Bool,
-        capturedAt: Date = .now
+        capturedAt: Date = .now,
+        shareParticipantCount: Int? = nil
     ) -> MemberShareSnapshot {
         let clubID = club.persistentModelID
         let submissions = fetchedClubChildren(
@@ -152,7 +153,7 @@ enum MemberShareSnapshotStore {
                 name: club.name,
                 createdAt: club.createdAt,
                 cloudZoneName: club.cloudZoneName,
-                shareParticipantCount: club.shareParticipantCount,
+                shareParticipantCount: shareParticipantCount ?? club.shareParticipantCount,
                 creatorMemberID: club.creatorMemberID.trimmedOrNil,
                 adminMemberIDs: club.adminMemberIDs.sorted(),
                 removedMemberIDs: club.removedMemberIDs.sorted(),
