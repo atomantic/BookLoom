@@ -29,7 +29,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A merge of an up-to-date pull request has the same tree the pull request
+  # already tested. Any doubt, including an API error, leaves the result false.
+  already-tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Check for tested tree
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+
+    steps:
+      - name: Look for a parent with the same tree and a passing run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          result=false
+          if ! commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA"); then
+            echo "result=$result" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tree=$(jq -er .tree.sha <<<"$commit")
+          for parent in $(jq -r '.parents[].sha' <<<"$commit"); do
+            parent_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$parent" --jq .tree.sha) || continue
+            [[ "$parent_tree" == "$tree" ]] || continue
+            # app_id 15368 is GitHub Actions. Every matching run must have passed.
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$parent/check-runs?check_name=Build%20%26%20Test&app_id=15368&per_page=100" \
+              --jq '.total_count > 0 and all(.check_runs[]; .conclusion == "success")') || continue
+            if [[ "$passed" == true ]]; then
+              echo "Tree $tree already passed Build & Test on $parent"
+              result=true
+            fi
+          done
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.result != 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     name: Build & Test
