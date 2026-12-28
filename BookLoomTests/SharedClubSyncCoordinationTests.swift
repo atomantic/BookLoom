@@ -1743,13 +1743,13 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
     }
 
     /// One row of every authored kind, plus a starter prompt that names no one.
-    private func addRows(by memberID: String, to club: BookClub) {
-        let book = BookSubmission(title: "Piranesi", submittedBy: "Eve", submittedByMemberID: memberID)
+    private func addRows(by memberID: String, named name: String = "Eve", to club: BookClub) {
+        let book = BookSubmission(title: "Piranesi", submittedBy: name, submittedByMemberID: memberID)
         club.addSubmission(book)
-        let rating = Rating(memberID: memberID, memberName: "Eve", stars: 4)
+        let rating = Rating(memberID: memberID, memberName: name, stars: 4)
         rating.submission = book
         book.ratings = [rating]
-        let note = BookNote(memberID: memberID, memberName: "Eve", text: "Loved it")
+        let note = BookNote(memberID: memberID, memberName: name, text: "Loved it")
         note.submission = book
         book.notes = [note]
         let prompt = DiscussionPrompt(question: "Why the statues?")
@@ -1759,14 +1759,14 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         starter.submission = book
         book.discussionPrompts = [prompt, starter]
 
-        let meeting = ClubMeeting(title: "Kickoff", hostName: "Eve", hostMemberID: memberID)
+        let meeting = ClubMeeting(title: "Kickoff", hostName: name, hostMemberID: memberID)
         club.addMeeting(meeting)
-        meeting.upsertRSVP(memberID: memberID, memberName: "Eve", status: .attending)
+        meeting.upsertRSVP(memberID: memberID, memberName: name, status: .attending)
 
         let poll = SelectionPoll(title: "Next read", candidates: [book])
         poll.createdByMemberID = memberID
         club.addSelectionPoll(poll)
-        poll.replaceVote(memberID: memberID, memberName: "Eve", rankedSubmissionIDs: [book.selectionID])
+        poll.replaceVote(memberID: memberID, memberName: name, rankedSubmissionIDs: [book.selectionID])
     }
 
     /// Stored author IDs for books, meetings, polls, custom prompts, ratings,
@@ -1784,6 +1784,118 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             try context.fetch(FetchDescriptor<MeetingRSVP>()).map(\.memberID)
         ]
         return ids.map(Set.init)
+    }
+
+    // MARK: - History from a stopped share
+
+    func test_stopAndReinvite_keepsFormerMembersRowsAndTheOwnersIDs() async throws {
+        // Without the stop-time pass, as for a club stopped by an older build.
+        for recordsStop in [true, false] {
+            let (context, club) = try makeClubSharedWithKim()
+            let zone = club.cloudZoneName
+            defer { SharedClubSync.cancelStoppedZoneCleanup(zone) }
+            let before = try authorNames(in: context)
+            if recordsStop {
+                try ClubSharingState.recordStoppedSharing(for: club, context: context, localMemberID: "member-eve")
+                XCTAssertEqual(try authorIDs(in: context), historyIDs)
+            }
+
+            // What creating the new share does.
+            club.shareIsActive = false
+            MemberShareSnapshotStore.keepFormerMemberRows(in: club, context: context, localMemberID: "member-eve")
+            try MemberShareSnapshotStore.claimRowsForFirstShare(of: club, context: context, ownerMemberID: "member-eve")
+            club.shareIsActive = true
+            try context.save()
+            SharedClubSync.cancelStoppedZoneCleanup(zone)
+
+            let service = FlakyPublishSnapshotService()
+            service.publishError = nil
+            await publish(club, context: context, service: service)
+            await refresh(club, context: context, service: service)
+            await refresh(club, context: context, service: service)
+            await SharedClubSync.waitForPendingPublishes(zoneName: zone)
+            XCTAssertEqual(try authorIDs(in: context), historyIDs, "records stop: \(recordsStop)")
+            XCTAssertEqual(try authorNames(in: context), before)
+            XCTAssertNil(club.memberIdentityBindings["member-kim"])
+            let former = try XCTUnwrap(club.memberDigests.first(where: \.isFormerMember))
+            XCTAssertEqual(former.name, "Kim")
+            XCTAssertEqual(club.memberDigests.count, 2, "Eve and Kim's history")
+
+            // Kim rejoins on the same device, which has nothing left to publish.
+            service.participants = [emptySnapshot(by: "member-kim")]
+            await refresh(club, context: context, service: service)
+            await refresh(club, context: context, service: service)
+            await SharedClubSync.waitForPendingPublishes(zoneName: zone)
+
+            XCTAssertEqual(club.memberIdentityBindings["member-kim"], "kim-user")
+            XCTAssertEqual(try authorIDs(in: context), historyIDs)
+            XCTAssertEqual(try authorNames(in: context), before)
+        }
+    }
+
+    /// Kim's device never saw the share end, so it still holds and publishes her rows.
+    func test_rejoin_takesBackHistoryThatTheMemberStillPublishes() async throws {
+        let (context, club) = try makeClubSharedWithKim()
+        let zone = club.cloudZoneName
+        defer { SharedClubSync.cancelStoppedZoneCleanup(zone) }
+        let kimsCopy = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-kim",
+            authorName: "Kim", includeClubMeta: false
+        )
+        let ratingCount = try context.fetchCount(FetchDescriptor<Rating>())
+        let noteCount = try context.fetchCount(FetchDescriptor<BookNote>())
+        try ClubSharingState.recordStoppedSharing(for: club, context: context, localMemberID: "member-eve")
+        club.shareIsActive = true
+        try context.save()
+        SharedClubSync.cancelStoppedZoneCleanup(zone)
+
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+        service.participants = [kimsCopy]
+        await publish(club, context: context, service: service)
+        await refresh(club, context: context, service: service)
+        await SharedClubSync.waitForPendingPublishes(zoneName: zone)
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Rating>()), ratingCount)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<BookNote>()), noteCount)
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<Rating>()).map(\.memberID)),
+            ["member-eve", "member-eve-mac", "member-kim"]
+        )
+    }
+
+    private var historyIDs: [Set<String>] {
+        Array(repeating: ["member-eve", "member-eve-mac", "former:member-kim"], count: 8)
+    }
+
+    /// Rows by the owner on two devices and by one other member.
+    private func makeClubSharedWithKim() throws -> (ModelContext, BookClub) {
+        let (context, club) = try makeStoredSharedClub()
+        club.creatorMemberID = "member-eve"
+        club.memberIdentityBindings = [
+            "member-eve": "owner-user", "member-eve-mac": "owner-user", "member-kim": "kim-user"
+        ]
+        club.knownMemberRoster = ["member-kim": "Kim"]
+        for (memberID, name) in [("member-eve", "Eve"), ("member-eve-mac", "Eve"), ("member-kim", "Kim")] {
+            addRows(by: memberID, named: name, to: club)
+        }
+        try context.save()
+        return (context, club)
+    }
+
+    private func authorNames(in context: ModelContext) throws -> [[String]] {
+        [
+            try context.fetch(FetchDescriptor<BookSubmission>()).map(\.submittedBy).sorted(),
+            try context.fetch(FetchDescriptor<ClubMeeting>()).map(\.hostName).sorted(),
+            try context.fetch(FetchDescriptor<Rating>()).map(\.memberName).sorted(),
+            try context.fetch(FetchDescriptor<BookNote>()).map(\.memberName).sorted(),
+            try context.fetch(FetchDescriptor<BookVote>()).map(\.memberName).sorted(),
+            try context.fetch(FetchDescriptor<MeetingRSVP>()).map(\.memberName).sorted()
+        ]
+    }
+
+    private func emptySnapshot(by memberID: String) -> MemberShareSnapshot {
+        MemberShareSnapshot(capturedAt: .now, authorMemberID: memberID, authorName: "Kim")
     }
 
     // MARK: - SharedClubSyncStatus coordination
@@ -2028,6 +2140,8 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
     var duringFetch: (() async -> Void)?
     var duringPublish: (() async -> Void)?
     private var accepted: [ProvenancedMemberSnapshot] = []
+    /// Snapshots published by Kim, once she has joined the share.
+    var participants: [MemberShareSnapshot] = []
 
     func publishMemberSnapshot(
         _ snapshot: MemberShareSnapshot,
@@ -2057,7 +2171,21 @@ private final class FlakyPublishSnapshotService: MemberSnapshotSyncing {
 
     func fetchMemberSnapshotBatch(target: MemberSnapshotSyncTarget) async throws -> MemberSnapshotBatch {
         events.append("fetch")
-        let batch = MemberSnapshotBatch(ownerUserRecordName: "owner-user", approvedParticipantUserRecordNames: ["owner-user"], snapshots: accepted)
+        let joined = participants.map { snapshot in
+            ProvenancedMemberSnapshot(
+                snapshot: snapshot,
+                provenance: .init(
+                    recordName: "MemberSnapshot-\(snapshot.authorMemberID)",
+                    creatorUserRecordName: "kim-user",
+                    lastModifiedUserRecordName: "kim-user"
+                )
+            )
+        }
+        let batch = MemberSnapshotBatch(
+            ownerUserRecordName: "owner-user",
+            approvedParticipantUserRecordNames: joined.isEmpty ? ["owner-user"] : ["owner-user", "kim-user"],
+            snapshots: accepted + joined
+        )
         let hook = duringFetch
         duringFetch = nil
         await hook?()

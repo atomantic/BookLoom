@@ -204,7 +204,10 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
         }
 
         // Commit before saving the share: once it exists, a retry reuses it and
-        // never reaches this line.
+        // never reaches these lines. Nobody has access without a share, including
+        // after a stop that this device didn't record.
+        MemberShareSnapshotStore.keepFormerMemberRows(in: club, context: context, localMemberID: ownerMemberID)
+        try context.saveOrRollback()
         try MemberShareSnapshotStore.claimRowsForFirstShare(of: club, context: context, ownerMemberID: ownerMemberID)
 
         let rootRecord = CKRecord(recordType: Self.rootRecordType, recordID: rootID)

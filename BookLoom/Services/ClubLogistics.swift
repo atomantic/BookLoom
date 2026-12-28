@@ -638,6 +638,8 @@ struct ClubMemberDigest: Identifiable, Equatable {
     let activityCount: Int
 
     var isNameOnly: Bool { memberIDs.isEmpty }
+    /// Listed only for the history they left, so there is no access or role to manage.
+    var isFormerMember: Bool { !isNameOnly && memberIDs.allSatisfy(FormerMemberID.matches) }
 }
 
 enum ClubMemberCollector {

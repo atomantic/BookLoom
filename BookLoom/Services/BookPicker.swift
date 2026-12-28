@@ -26,7 +26,8 @@ enum BookPicker {
 
     private static func proposerKey(for submission: BookSubmission) -> String {
         if let memberID = submission.submittedByMemberID.trimmedOrNil {
-            return "id:\(memberID)"
+            // A rejoined member's earlier proposals don't earn them a second turn.
+            return "id:\(FormerMemberID.original(memberID))"
         }
         if let name = submission.submittedBy.trimmedOrNil {
             return "name:\(name.lowercased())"
