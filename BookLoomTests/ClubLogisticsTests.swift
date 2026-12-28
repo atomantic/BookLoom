@@ -469,26 +469,16 @@ final class ClubLogisticsTests: XCTestCase {
         club.addMeeting(meeting)
         try context.save()
 
-        // Edit Meeting opens: each field is loaded into its own draft.
-        var scheduledAt = SyncedDraft(meeting.scheduledAt)
-        var location = SyncedDraft("")
-        location.load(meeting.location)
-        var agenda = SyncedDraft("")
-        agenda.load(meeting.agenda)
-
-        // The member edits only the agenda.
-        agenda.value = "Chapters 1-3"
+        var draft = MeetingFormDraft()
+        draft.load(MeetingFormDraft.Stored(meeting))
+        draft.agenda.value = "Chapters 1-3"
 
         // Another member's change syncs in underneath the open form.
         meeting.scheduledAt = Date(timeIntervalSince1970: 90_000)
         meeting.location = "Cafe"
-        scheduledAt.load(meeting.scheduledAt)
-        location.load(meeting.location)
+        draft.load(MeetingFormDraft.Stored(meeting))
 
-        // Save writes every field from its draft, as ScheduleMeetingView.update does.
-        meeting.scheduledAt = scheduledAt.value
-        meeting.location = location.value.trimmed
-        meeting.agenda = agenda.value.trimmed
+        draft.write(to: meeting, fallbackHostName: "Maya")
         try ClubMeetingEditor.saveDetailsEdit(
             meeting, in: club, context: context, actorMemberID: "maya", actorMemberName: "Maya"
         )
