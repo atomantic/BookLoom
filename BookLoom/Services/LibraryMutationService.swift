@@ -204,6 +204,13 @@ enum LibraryMutationService {
                     existing.externalProvider = candidateProvider
                     existing.externalID = externalID
                 }
+                // Repairs a book saved before its details loaded, without replacing anything already set.
+                if existing.title.trimmedOrNil == nil { existing.title = candidateBook.title }
+                if existing.author.trimmedOrNil == nil { existing.author = candidateBook.author }
+                if existing.isbn.trimmedOrNil == nil { existing.isbn = candidateBook.isbn }
+                if existing.bookDescription.trimmedOrNil == nil { existing.bookDescription = candidateBook.bookDescription }
+                if existing.publishedYear == nil { existing.publishedYear = candidateBook.publishedYear }
+                if existing.coverURL.trimmedOrNil == nil { existing.coverURL = candidateBook.coverURL }
                 existing.updatedAt = now
                 savedBook = existing
             } else {
