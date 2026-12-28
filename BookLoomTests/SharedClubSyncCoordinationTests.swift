@@ -1562,6 +1562,174 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<BookClub>()).count, 0)
     }
 
+    // MARK: - Rows written under another member ID
+
+    func test_firstShare_publishesAndKeepsRowsWrittenUnderAnotherID() async throws {
+        let (context, club) = try makeStoredNeverSharedClub(rowsBy: "member-old")
+        let service = FlakyPublishSnapshotService()
+        service.publishError = nil
+
+        try MemberShareSnapshotStore.claimRowsForFirstShare(of: club, context: context, ownerMemberID: "member-eve")
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(club.creatorMemberID, "member-eve")
+        club.shareIsActive = true
+        let first = MemberShareSnapshotStore.snapshot(
+            from: club, context: context, authorMemberID: "member-eve",
+            authorName: "Eve", includeClubMeta: true
+        )
+        XCTAssertEqual(
+            [
+                first.submissions.count, first.meetings.count, first.polls.count, first.prompts.count,
+                first.ratings.count, first.notes.count, first.votes.count, first.rsvps.count
+            ],
+            Array(repeating: 1, count: 8)
+        )
+        service.accept(first)
+        await refresh(club, context: context, service: service)
+        await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+
+        XCTAssertEqual(try authorIDs(in: context), Array(repeating: ["member-eve"], count: 8))
+        let starters = try context.fetch(FetchDescriptor<DiscussionPrompt>()).filter { $0.source == .starter }
+        XCTAssertEqual(starters.map(\.createdByMemberID), [""])
+    }
+
+    func test_firstShare_leavesAuthorsAloneUnlessTheOwnersClubWasNeverShared() throws {
+        let cases: [(String, (BookClub) -> Void)] = [
+            ("active share without bindings", { $0.shareIsActive = true }),
+            ("stopped share", { $0.memberIdentityBindings = ["member-eve": "owner-user"] }),
+            ("joined club", { $0.ownerUserRecordName = "someone-else" }),
+            ("removed member", { $0.removedMemberIDs = ["member-old"] })
+        ]
+        for (label, configure) in cases {
+            let (context, club) = try makeStoredNeverSharedClub(rowsBy: "member-old")
+            configure(club)
+            club.creatorMemberID = "member-eve"
+            try context.save()
+
+            try MemberShareSnapshotStore.claimRowsForFirstShare(of: club, context: context, ownerMemberID: "member-eve")
+
+            XCTAssertEqual(try authorIDs(in: context), Array(repeating: ["member-old"], count: 8), label)
+        }
+    }
+
+    func test_firstShare_restoresAuthorsWhenTheSaveFails() throws {
+        let (context, club) = try makeStoredNeverSharedClub(rowsBy: "member-old")
+        let metadataUpdatedAt = club.clubMetaUpdatedAt
+
+        XCTAssertThrowsError(try MemberShareSnapshotStore.claimRowsForFirstShare(
+            of: club, context: context, ownerMemberID: "member-eve",
+            save: { throw CocoaError(.fileWriteOutOfSpace) }
+        ))
+
+        XCTAssertEqual(try authorIDs(in: context), Array(repeating: ["member-old"], count: 8))
+        XCTAssertEqual(club.creatorMemberID, "member-old")
+        XCTAssertEqual(club.clubMetaUpdatedAt, metadataUpdatedAt)
+    }
+
+    /// The owner's other device has not published, so no binding names it yet.
+    func test_refresh_keepsRowsFromAnIDThatWasNeverLinked() async throws {
+        for alreadyBound in [false, true] {
+            let (context, club) = try makeStoredSharedClub()
+            let service = FlakyPublishSnapshotService()
+            service.publishError = nil
+            await publish(club, context: context, service: service)
+            if alreadyBound {
+                await refresh(club, context: context, service: service)
+                await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+                XCTAssertEqual(club.memberIdentityBindings, ["member-eve": "owner-user"])
+            }
+            addRows(by: "member-other-device", to: club)
+            try context.save()
+
+            await refresh(club, context: context, service: service)
+            await refresh(club, context: context, service: service)
+            await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+
+            XCTAssertEqual(
+                try authorIDs(in: context), Array(repeating: ["member-other-device"], count: 8),
+                "already bound: \(alreadyBound)"
+            )
+        }
+    }
+
+    func test_refresh_deletesRowsFromMembersWhoLeftOrWereRemoved() async throws {
+        for memberID in ["member-left", "member-removed", "member-removed-unbound"] {
+            let (context, club) = try makeStoredSharedClub()
+            club.memberIdentityBindings = [
+                "member-eve": "owner-user",
+                "member-left": "left-user",
+                "member-removed": "removed-user"
+            ]
+            club.removedMemberIDs = ["member-removed", "member-removed-unbound"]
+            try context.save()
+            let service = FlakyPublishSnapshotService()
+            service.publishError = nil
+            await publish(club, context: context, service: service)
+            addRows(by: memberID, to: club)
+            try context.save()
+
+            await refresh(club, context: context, service: service)
+            await SharedClubSync.waitForPendingPublishes(zoneName: club.cloudZoneName)
+
+            // Only the starter prompt could remain, and its book went too.
+            XCTAssertEqual(try authorIDs(in: context), Array(repeating: [], count: 8), memberID)
+        }
+    }
+
+    private func makeStoredNeverSharedClub(rowsBy memberID: String) throws -> (ModelContext, BookClub) {
+        let context = try makeContext()
+        let club = BookClub(name: "Sunday Pages")
+        context.insert(club)
+        club.creatorMemberID = memberID
+        addRows(by: memberID, to: club)
+        try context.save()
+        return (context, club)
+    }
+
+    /// One row of every authored kind, plus a starter prompt that names no one.
+    private func addRows(by memberID: String, to club: BookClub) {
+        let book = BookSubmission(title: "Piranesi", submittedBy: "Eve", submittedByMemberID: memberID)
+        club.addSubmission(book)
+        let rating = Rating(memberID: memberID, memberName: "Eve", stars: 4)
+        rating.submission = book
+        book.ratings = [rating]
+        let note = BookNote(memberID: memberID, memberName: "Eve", text: "Loved it")
+        note.submission = book
+        book.notes = [note]
+        let prompt = DiscussionPrompt(question: "Why the statues?")
+        prompt.createdByMemberID = memberID
+        prompt.submission = book
+        let starter = DiscussionPrompt(question: "Favorite part?", source: .starter)
+        starter.submission = book
+        book.discussionPrompts = [prompt, starter]
+
+        let meeting = ClubMeeting(title: "Kickoff", hostName: "Eve", hostMemberID: memberID)
+        club.addMeeting(meeting)
+        meeting.upsertRSVP(memberID: memberID, memberName: "Eve", status: .attending)
+
+        let poll = SelectionPoll(title: "Next read", candidates: [book])
+        poll.createdByMemberID = memberID
+        club.addSelectionPoll(poll)
+        poll.replaceVote(memberID: memberID, memberName: "Eve", rankedSubmissionIDs: [book.selectionID])
+    }
+
+    /// Stored author IDs for books, meetings, polls, custom prompts, ratings,
+    /// notes, votes and RSVPs, in that order. Sets, because a refresh can copy
+    /// a prompt (#254).
+    private func authorIDs(in context: ModelContext) throws -> [Set<String>] {
+        let ids: [[String]] = [
+            try context.fetch(FetchDescriptor<BookSubmission>()).map(\.submittedByMemberID),
+            try context.fetch(FetchDescriptor<ClubMeeting>()).map(\.hostMemberID),
+            try context.fetch(FetchDescriptor<SelectionPoll>()).map(\.createdByMemberID),
+            try context.fetch(FetchDescriptor<DiscussionPrompt>()).map(\.createdByMemberID).filter { !$0.isEmpty },
+            try context.fetch(FetchDescriptor<Rating>()).map(\.memberID),
+            try context.fetch(FetchDescriptor<BookNote>()).map(\.memberID),
+            try context.fetch(FetchDescriptor<BookVote>()).map(\.memberID),
+            try context.fetch(FetchDescriptor<MeetingRSVP>()).map(\.memberID)
+        ]
+        return ids.map(Set.init)
+    }
+
     // MARK: - SharedClubSyncStatus coordination
 
     /// Recording then reading a failure round-trips by zone, and `issue(for:)`

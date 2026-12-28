@@ -203,6 +203,10 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             return existing.share
         }
 
+        // Commit before saving the share: once it exists, a retry reuses it and
+        // never reaches this line.
+        try MemberShareSnapshotStore.claimRowsForFirstShare(of: club, context: context, ownerMemberID: ownerMemberID)
+
         let rootRecord = CKRecord(recordType: Self.rootRecordType, recordID: rootID)
         applyClubMeta(to: rootRecord, club: club)
         guard club.isAttachedToContext else { throw CancellationError() }

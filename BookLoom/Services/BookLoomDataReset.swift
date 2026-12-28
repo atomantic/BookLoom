@@ -32,6 +32,8 @@ protocol DataResetStore {
 @MainActor
 struct ModelContextDataResetStore: DataResetStore {
     let context: ModelContext
+    /// Replaces the context's own save, so tests can fail it.
+    var commit: (() throws -> Void)? = nil
 
     func fetchClubs() throws -> [BookClub] {
         try context.fetch(FetchDescriptor<BookClub>())
@@ -43,7 +45,7 @@ struct ModelContextDataResetStore: DataResetStore {
 
     func delete(_ club: BookClub) { context.delete(club) }
     func delete(_ book: LibraryBook) { context.delete(book) }
-    func save() throws { try context.save() }
+    func save() throws { try context.saveOrRollback(commit) }
 }
 
 @MainActor
