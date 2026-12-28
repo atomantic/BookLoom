@@ -183,25 +183,29 @@ enum LibraryMutationService {
         let saveClubs = try destinationClubs.map { club in
             try clubForSave(club, isolated: isolated, operation: operation)
         }
-        let (savedBook, pendingStatusOverrides) = try applyGoodreadsImport(
-            pendingItem: pendingItem,
-            candidate: candidate,
-            saveToShelf: saveToShelf,
-            destinationClubs: saveClubs,
-            asRead: asRead,
-            memberID: memberID,
-            memberName: memberName,
-            context: saveContext,
-            now: now
-        )
-        try commitClubs(operation, clubs: saveClubs, context: saveContext)
+        let overrideLogs = saveClubs.map { OverrideLogCheckpoint(zone: $0.cloudZoneName) }
+        let savedBook: LibraryBook?
+        do {
+            savedBook = try applyGoodreadsImport(
+                pendingItem: pendingItem,
+                candidate: candidate,
+                saveToShelf: saveToShelf,
+                destinationClubs: saveClubs,
+                asRead: asRead,
+                memberID: memberID,
+                memberName: memberName,
+                context: saveContext,
+                now: now
+            )
+            try commitClubs(operation, clubs: saveClubs, context: saveContext)
+        } catch {
+            overrideLogs.forEach { $0.restore() }
+            throw error
+        }
         if isolated != nil {
             refreshSubmissions(of: destinationClubs, in: context)
         }
 
-        for (index, entry) in pendingStatusOverrides {
-            destinationClubs[index].recordStatusOverride(entry)
-        }
         for club in destinationClubs {
             publishClub(club, context: context, memberID: memberID, memberName: memberName)
         }
@@ -220,7 +224,7 @@ enum LibraryMutationService {
         memberName: String,
         context: ModelContext,
         now: Date
-    ) throws -> (LibraryBook?, [(Int, StatusOverrideEntry)]) {
+    ) throws -> LibraryBook? {
         let candidateProvider = candidate.provider.rawValue
         let resolvedExternalID = effectiveExternalID(for: pendingItem, candidate: candidate)
         let normalizedExternalID = resolvedExternalID ?? ""
@@ -267,9 +271,7 @@ enum LibraryMutationService {
             }
         }
 
-        var pendingStatusOverrides: [(Int, StatusOverrideEntry)] = []
-
-        for (index, club) in destinationClubs.enumerated() {
+        for club in destinationClubs {
             let matchingSubmissions = (club.submissions ?? []).filter { submission in
                 submission.matchesLibraryBook(candidateBook)
                     || (existingShelfBook.map { submission.matchesLibraryBook($0) } ?? false)
@@ -278,25 +280,7 @@ enum LibraryMutationService {
                 if asRead,
                    !matchingSubmissions.contains(where: { $0.status == .completed }),
                    let target = matchingSubmissions.max(by: { $0.submittedAt < $1.submittedAt }) {
-                    let completedAt = target.completedAt ?? now
-                    target.status = .completed
-                    target.completedAt = completedAt
-                    if let pickedAt = target.pickedAt, pickedAt > now {
-                        target.pickedAt = nil
-                    }
-                    pendingStatusOverrides.append(
-                        (
-                            index,
-                            StatusOverrideEntry(
-                                submissionSelectionID: target.selectionID,
-                                statusRaw: BookSubmissionStatus.completed.rawValue,
-                                pickedAt: target.pickedAt,
-                                completedAt: completedAt,
-                                occurredAt: now,
-                                actorMemberID: memberID
-                            )
-                        )
-                    )
+                    BookSubmissionStatusEditor.markComplete(target, in: club, actorMemberID: memberID, now: now)
                 }
                 continue
             }
@@ -322,7 +306,7 @@ enum LibraryMutationService {
             context.insert(submission)
         }
 
-        return (savedBook, pendingStatusOverrides)
+        return savedBook
     }
 
     static func savePendingImport(

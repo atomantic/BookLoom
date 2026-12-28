@@ -1237,6 +1237,44 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(overrides.first?.actorMemberID, "bob")
     }
 
+    func test_failedGoodreadsImportAsReadLeavesStatusOverrideLogUnchanged() throws {
+        let zoneName = "test-goodreads-failed-override-\(UUID().uuidString)"
+        defer { StatusOverrideStore.clear(forZone: zoneName) }
+        let container = try makeReadOnlyContainer { context in
+            let club = BookClub(name: "Shared Club")
+            club.cloudZoneName = zoneName
+            let submission = BookSubmission(
+                title: "Piranesi",
+                author: "Susanna Clarke",
+                externalProvider: BookMetadataProvider.goodreads.rawValue,
+                externalID: "50202953",
+                status: .proposed
+            )
+            club.addSubmission(submission)
+            context.insert(club)
+            context.insert(submission)
+        }
+        let context = ModelContext(container)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let (item, candidate) = try makeGoodreadsFixture()
+
+        assertRollsBack("save this import", context: context) {
+            try LibraryMutationService.saveGoodreadsImport(
+                pendingItem: item,
+                candidate: candidate,
+                saveToShelf: false,
+                destinationClubs: [club],
+                asRead: true,
+                memberID: "member-1",
+                memberName: "Alex",
+                context: context
+            )
+        }
+
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+        XCTAssertEqual(try persisted(BookSubmission.self, in: container).first?.status, .proposed)
+    }
+
     func test_goodreadsImportWithoutIDReusesIDLessShelfRowWhenURLMatchesConflictingIDs() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
