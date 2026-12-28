@@ -38,17 +38,22 @@ struct MemberSnapshotBatch: Equatable, Sendable {
     /// share. An unbound snapshot can be enrolled only for one of these users.
     let approvedParticipantUserRecordNames: Set<String>
     let snapshots: [ProvenancedMemberSnapshot]
+    /// Accepted participant count read from the same share as `snapshots`.
+    /// Nil when the fetch did not read a share.
+    let acceptedParticipantCount: Int?
 
     init(
         ownerUserRecordName: String,
         currentUserRecordName: String? = nil,
         approvedParticipantUserRecordNames: Set<String>,
-        snapshots: [ProvenancedMemberSnapshot]
+        snapshots: [ProvenancedMemberSnapshot],
+        acceptedParticipantCount: Int? = nil
     ) {
         self.ownerUserRecordName = ownerUserRecordName
         self.currentUserRecordName = currentUserRecordName
         self.approvedParticipantUserRecordNames = approvedParticipantUserRecordNames
         self.snapshots = snapshots
+        self.acceptedParticipantCount = acceptedParticipantCount
     }
 }
 

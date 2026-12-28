@@ -344,7 +344,7 @@ extension MemberShareSnapshotStore {
         // proposals or building canonical sets — otherwise a removed account's
         // sibling device could rename the club or step 5's delete pass would
         // re-import their rows on every merge.
-        let memberKey: (String) -> String = { club.canonicalMemberKey(for: $0) }
+        let memberKey = club.canonicalMemberKeyResolver()
         let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
         let preservedPersonKeys = Set(preservingMemberIDs.filter { !$0.isEmpty }.map(memberKey))
         let removedAuthors = club.removedMemberIDs
