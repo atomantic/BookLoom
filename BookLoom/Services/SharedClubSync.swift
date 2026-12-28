@@ -639,6 +639,8 @@ enum SharedClubSync {
                 logger.error("Snapshot authorization failed for \(club.name, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 return .failed(isAvailable: false)
             }
+            // Before the snapshot below, which would otherwise carry every copy.
+            try DuplicateRowCombiner.combineItems(in: club, context: context)
             // Always include the local member's freshly-built snapshot in the
             // merge so locally-authored items survive the additive reconcile
             // even if they haven't reached CloudKit yet. Capture it before
@@ -793,7 +795,8 @@ enum SharedClubSync {
         localMemberID: String,
         localMemberName: String
     ) async {
-        for club in clubs where club.shareIsActive {
+        combineDuplicatesIfPossible(in: context)
+        for club in clubs where club.isAttachedToContext && club.shareIsActive {
             await refreshIfNeeded(club, context: context, localMemberID: localMemberID, localMemberName: localMemberName)
         }
     }
@@ -852,11 +855,33 @@ enum SharedClubSync {
         localMemberID: String,
         localMemberName: String
     ) async {
+        combineDuplicatesIfPossible(in: context, includingItems: true)
         do {
             let clubs = try context.fetch(FetchDescriptor<BookClub>())
             await synchronizeIfNeeded(clubs, context: context, localMemberID: localMemberID, localMemberName: localMemberName)
         } catch {
             logger.error("Failed to fetch shared clubs for synchronization: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Combines repeated rows for the same club. A club that is being left or
+    /// deleted is skipped, because that flow still holds its row.
+    static func combineDuplicateClubs(in context: ModelContext) throws {
+        try DuplicateRowCombiner.combineClubs(in: context, excludingZones: Set(activeCleanups.keys))
+    }
+
+    /// A failure leaves the copies for the next attempt, so syncing can go on.
+    /// `includingItems` also covers clubs that no refresh will reach, such as
+    /// when offline or after sharing stopped.
+    static func combineDuplicatesIfPossible(in context: ModelContext, includingItems: Bool = false) {
+        do {
+            try combineDuplicateClubs(in: context)
+            guard includingItems else { return }
+            for club in try context.fetch(FetchDescriptor<BookClub>()) {
+                try DuplicateRowCombiner.combineItems(in: club, context: context)
+            }
+        } catch {
+            logger.error("Failed to combine duplicate rows: \(error.localizedDescription, privacy: .public)")
         }
     }
 

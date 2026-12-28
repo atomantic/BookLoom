@@ -645,6 +645,7 @@ extension MemberShareSnapshotStore {
                 submission = existing
             } else {
                 submission = BookSubmission()
+                submission.mirrorKey = MirrorKey.make()
                 context.insert(submission)
                 club.addSubmission(submission)
                 index.submissionsByID[selectionID] = submission
@@ -728,6 +729,7 @@ extension MemberShareSnapshotStore {
                 prompt = existing
             } else {
                 prompt = DiscussionPrompt()
+                prompt.mirrorKey = MirrorKey.make()
                 context.insert(prompt)
             }
             prompt.promptID = payload.promptID
@@ -779,6 +781,7 @@ extension MemberShareSnapshotStore {
                 isNewPoll = false
             } else {
                 poll = SelectionPoll()
+                poll.mirrorKey = MirrorKey.make()
                 context.insert(poll)
                 club.addSelectionPoll(poll)
                 pollsByID[pollID] = poll
@@ -939,6 +942,7 @@ extension MemberShareSnapshotStore {
                 isNewMeeting = false
             } else {
                 meeting = ClubMeeting()
+                meeting.mirrorKey = MirrorKey.make()
                 context.insert(meeting)
                 club.addMeeting(meeting)
                 index.meetingsByID[meetingID] = meeting

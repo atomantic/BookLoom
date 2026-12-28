@@ -266,35 +266,15 @@ struct ScheduleMeetingView: View {
 
     private func createMeeting() {
         guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
-        let meeting = ClubMeeting(
-            title: draft.title.value.trimmed,
-            scheduledAt: draft.scheduledAt.value,
-            hostName: draft.hostName.value.trimmedOrNil ?? memberIdentity.name,
-            hostMemberID: memberIdentity.memberID,
-            location: draft.location.value.trimmed,
-            meetingURL: draft.meetingURL.value.trimmed,
-            reminderOffsets: Array(draft.reminderOffsets.value),
-            agenda: draft.agenda.value.trimmed
-        )
-        context.insert(meeting)
-        club.addMeeting(meeting)
-        meeting.upsertRSVP(
-            memberID: memberIdentity.memberID,
-            memberName: memberIdentity.name,
-            status: .attending
-        )
-        if let currentSubmission, currentSubmission.isAttachedToContext {
-            meeting.bookSubmission = currentSubmission
-            DiscussionPromptLibrary.ensureStarterPrompts(for: currentSubmission, context: context)
-        }
         do {
-            try SharedClubSync.saveAndPublish(
+            try ClubItemCreation.scheduleMeeting(
+                draft,
+                currentSubmission: currentSubmission,
+                in: club,
                 context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
             )
-            MeetingReminderScheduler.scheduleReminders(for: meeting, zoneName: club.cloudZoneName)
         } catch {
             meetingLogger.error("Failed to save meeting: \(error.localizedDescription)")
             saveErrorMessage = "Your meeting wasn't saved. Please try again."

@@ -129,19 +129,15 @@ struct DiscussionPromptCard: View {
 
     private func addPrompt() {
         guard submission.isAttachedToContext, let question = draftPrompt.trimmedOrNil else { return }
-        var prompts = submission.discussionPrompts ?? []
-        let prompt = DiscussionPrompt(
-            question: question,
-            orderIndex: prompts.count,
-            source: .custom
-        )
-        prompt.submission = submission
-        prompt.createdByMemberID = memberIdentity.memberID
-        context.insert(prompt)
-        prompts.append(prompt)
-        submission.discussionPrompts = prompts
-        if saveDiscussionChanges() {
+        do {
+            try ClubItemCreation.addPrompt(
+                question, to: submission, context: context,
+                actorMemberID: memberIdentity.memberID, actorMemberName: memberIdentity.name
+            )
             draftPrompt = ""
+        } catch {
+            Self.logger.error("Failed to save discussion changes: \(error.localizedDescription)")
+            saveErrorMessage = "Your discussion prompts weren't saved. Please try again."
         }
     }
 
@@ -158,15 +154,12 @@ struct DiscussionPromptCard: View {
         }
     }
 
-    @discardableResult
-    private func saveDiscussionChanges() -> Bool {
+    private func saveDiscussionChanges() {
         do {
             try context.saveAndPublishIfNeeded(club: submission.bookClub, memberIdentity: memberIdentity)
-            return true
         } catch {
             Self.logger.error("Failed to save discussion changes: \(error.localizedDescription)")
             saveErrorMessage = "Your discussion prompts weren't saved. Please try again."
-            return false
         }
     }
 }

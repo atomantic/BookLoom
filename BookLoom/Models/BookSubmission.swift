@@ -22,6 +22,9 @@ enum BookSubmissionStatus: String, CaseIterable, Identifiable {
 @Model
 final class BookSubmission {
     var selectionID: String = UUID().uuidString
+    /// Tells this row apart from the copies the person's other devices insert for
+    /// the same shared item. See `DuplicateRowCombiner`.
+    var mirrorKey: String = ""
     var title: String = ""
     var author: String = ""
     var isbn: String = ""

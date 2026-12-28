@@ -221,18 +221,22 @@ struct BookLoomApp: App {
     /// `openWindow(id:)` (Dock click, Show Main Window) and restored reliably.
     private static let mainWindowID = "main"
 
-    static let appSchema = Schema([
-        BookClub.self,
-        BookSubmission.self,
-        LibraryBook.self,
-        Rating.self,
-        BookNote.self,
-        ClubMeeting.self,
-        MeetingRSVP.self,
-        SelectionPoll.self,
-        BookVote.self,
-        DiscussionPrompt.self,
-    ])
+    static var modelTypes: [any PersistentModel.Type] {
+        [
+            BookClub.self,
+            BookSubmission.self,
+            LibraryBook.self,
+            Rating.self,
+            BookNote.self,
+            ClubMeeting.self,
+            MeetingRSVP.self,
+            SelectionPoll.self,
+            BookVote.self,
+            DiscussionPrompt.self,
+        ]
+    }
+
+    static let appSchema = Schema(modelTypes)
 
     private static func makeModelBootstrap() -> ModelBootstrap {
         ModelBootstrap.make(

@@ -40,6 +40,9 @@ final class ClubMeeting {
     /// Stable cross-account identifier. Generated at insert; preserved across
     /// CKShare snapshot merges so two devices reconcile to one row.
     var meetingID: String = UUID().uuidString
+    /// Tells this row apart from the copies the person's other devices insert for
+    /// the same shared item. See `DuplicateRowCombiner`.
+    var mirrorKey: String = ""
     var title: String = ""
     var scheduledAt: Date = Date.now
     var hostName: String = ""
