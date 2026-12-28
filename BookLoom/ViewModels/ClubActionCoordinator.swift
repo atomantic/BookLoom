@@ -142,7 +142,7 @@ final class ClubActionCoordinator {
     }
 
     @discardableResult
-    private func delete(_ submissions: [BookSubmission], in club: BookClub) -> Bool {
+    func delete(_ submissions: [BookSubmission], in club: BookClub) -> Bool {
         let coverURLs = submissions.map(\.coverURL)
         let saved = saveClubChanges(club) {
             for submission in submissions {

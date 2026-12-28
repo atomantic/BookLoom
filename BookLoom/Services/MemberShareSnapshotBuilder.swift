@@ -288,6 +288,32 @@ enum MemberShareSnapshotStore {
         }
     }
 
+    /// Keeps other people's rows as history once their share has ended. Their
+    /// devices drop their copies, so after a new invitation their empty (or
+    /// missing) snapshots would otherwise delete the only ones left. Call when
+    /// sharing stops and again before a new share is created. Doesn't save.
+    static func keepFormerMemberRows(in club: BookClub, context: ModelContext, localMemberID: String) {
+        guard club.isOwner else { return }
+        let bindings = club.memberIdentityBindings
+        // Every ID on the owner's Apple ID stays as it is. Without one to
+        // recognise that account by, nobody can be told apart from the owner.
+        let ownerUsers = Set([club.creatorMemberID, localMemberID].compactMap { bindings[$0] })
+        guard !ownerUsers.isEmpty else { return }
+        // Removed members' rows are meant to go.
+        let removed = club.removedMemberIDs
+        let formerIDs = Set(bindings.filter { !ownerUsers.contains($0.value) && !removed.contains($0.key) }.keys)
+        guard !formerIDs.isEmpty else { return }
+
+        let roster = club.knownMemberRoster
+        var keptRoster = roster.filter { !formerIDs.contains($0.key) }
+        for field in authorFields(in: club, context: context) where formerIDs.contains(field.memberID) {
+            let formerID = FormerMemberID.make(field.memberID)
+            field.assign(formerID)
+            keptRoster[formerID] = roster[field.memberID]
+        }
+        if keptRoster != roster { club.knownMemberRoster = keptRoster }
+    }
+
     private struct AuthorField {
         let memberID: String
         let assign: (String) -> Void

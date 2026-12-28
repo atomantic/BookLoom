@@ -279,7 +279,18 @@ final class BookClub {
     /// Stable person-level key used only for local reconciliation. The raw
     /// CloudKit user record name never leaves the existing trusted binding map.
     func canonicalMemberKey(for memberID: String) -> String {
-        if let cloudUser = memberIdentityBindings[memberID] {
+        Self.personKey(for: memberID, bindings: memberIdentityBindings)
+    }
+
+    /// Same keys as `canonicalMemberKey(for:)`, but decodes the identity map once.
+    /// Use it in loops over ratings, notes, votes, or rows.
+    func canonicalMemberKeyResolver() -> (String) -> String {
+        let bindings = memberIdentityBindings
+        return { Self.personKey(for: $0, bindings: bindings) }
+    }
+
+    private static func personKey(for memberID: String, bindings: [String: String]) -> String {
+        if let cloudUser = bindings[memberID] {
             return "cloud:\(cloudUser)"
         }
         return "member:\(memberID)"

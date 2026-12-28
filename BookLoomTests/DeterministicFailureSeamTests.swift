@@ -287,9 +287,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_stoppedZoneRetrySurvivesResetAndSkipsResharedClubs() async throws {
-        let suite = UUID().uuidString
+        let suite = TemporaryDefaults.suiteName("DeterministicFailureSeamTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TemporaryDefaults.remove(suite) }
         let container = try makeContainer()
         let context = container.mainContext
         let stopped = BookClub(name: "Stopped")
@@ -341,9 +341,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_interruptedStopWaitsForCloudKitConfirmationBeforeRepairingLocalState() async throws {
-        let suite = UUID().uuidString
+        let suite = TemporaryDefaults.suiteName("DeterministicFailureSeamTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TemporaryDefaults.remove(suite) }
         let container = try makeContainer()
         let context = container.mainContext
         let club = BookClub(name: "Interrupted stop")
@@ -427,9 +427,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
         context.insert(club)
         try context.save()
         let zone = club.cloudZoneName
-        let suite = "stopped-zone-reshare-\(UUID().uuidString)"
+        let suite = TemporaryDefaults.suiteName("stopped-zone-reshare")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TemporaryDefaults.remove(suite) }
         try ClubSharingState.recordStoppedSharing(for: club, context: context, defaults: defaults)
 
         do {
@@ -895,9 +895,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_clearOwnedDefaultsRemovesLegacyActiveClubAndRapidReaderKeysWhilePreservingPendingCleanup() throws {
-        let suiteName = "BookLoomDataResetTests.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoomDataResetTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
 
         let keysToClear = [
             "net.shadowpuppet.PlotLoom.appearance",
@@ -937,9 +937,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
         context.insert(LibraryBook(title: "Offline root"))
         try context.save()
 
-        let suiteName = "BookLoomOfflineReset.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoomOfflineReset")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
 
         let identity = StubIdentity(name: "Reader", memberID: "old-id")
         let effects = ResetEffectsRecorder(cloudKitError: TestFailure.expected)
@@ -1068,9 +1068,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_resetAllDataPersistsLocalCleanupCheckpointAndRetriesOnNextLaunch() async throws {
-        let suiteName = "BookLoomLocalCleanupCheckpoint.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoomLocalCleanupCheckpoint")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
 
         let store = StubResetStore(clubs: [], books: [], failure: .none)
         let identity = StubIdentity(name: "Reader", memberID: "old-id")
@@ -1164,9 +1164,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
         // Purging an already absent cache succeeds without error.
         try AccelerandoBookService.purgeCache(cacheURL: cacheFile)
 
-        let suiteName = "BookLoomResetInbox.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoomResetInbox")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
         let queueFile = tempDir.appendingPathComponent(SharedImportInbox.queueFileName)
         let lockFile = queueFile.appendingPathExtension("lock")
         let url = try XCTUnwrap(URL(string: "https://www.goodreads.com/book/show/12345"))
@@ -1182,9 +1182,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_restorationSkipsCommittedResetZonesUntilCleanupSucceeds() async throws {
-        let suiteName = "BookLoomRestorationCleanupTests.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoomRestorationCleanupTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
 
         let deletedClub = BookClub(name: "Deleted Club")
         deletedClub.cloudZoneName = "BookClub-Deleted"
@@ -1254,9 +1254,9 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_retryPendingCloudKitCleanupRemovesLegacySingleRecordAfterSuccess() async throws {
-        let suiteName = "BookLoomLegacyCleanupTests.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoomLegacyCleanupTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
 
         let club = BookClub(name: "Legacy Club")
         club.cloudZoneName = "BookClub-Legacy"

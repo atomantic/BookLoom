@@ -152,7 +152,7 @@ GitHub Actions only builds and tests — TestFlight uploads happen locally via `
 ./deploy.sh --skip-tests   # skip test step
 ```
 
-The script auto-bumps `CURRENT_PROJECT_VERSION` in `project.yml`, regenerates the Xcode project, archives and exports, verifies CloudKit and App Group entitlements in the exported iOS IPA signatures and provisioning profiles, and uploads via `altool`. Build number bump is rolled back automatically if any step fails.
+The script auto-bumps `CURRENT_PROJECT_VERSION` in `project.yml`, regenerates the Xcode project, archives and exports, verifies CloudKit and App Group entitlements in the exported iOS IPA signatures and provisioning profiles, and uploads via `altool`. Build number bump is rolled back automatically if any step fails, unless an upload already succeeded; then the new build number is kept.
 
 ## License
 

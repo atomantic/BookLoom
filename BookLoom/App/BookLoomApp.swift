@@ -243,11 +243,13 @@ struct BookLoomApp: App {
     static let appSchema = Schema(modelTypes)
 
     private static func makeModelBootstrap() -> ModelBootstrap {
+        // The unit-test host gets an in-memory store so it never opens the
+        // unsandboxed default.store shared by other SwiftData apps on the Mac.
         ModelBootstrap.make(
             schema: appSchema,
-            sampleDataEnabled: AppLaunchOptions.isSampleDataEnabled,
+            sampleDataEnabled: AppLaunchOptions.isSampleDataEnabled || Features.isRunningTests,
             factory: ProductionModelContainerFactory(),
-            populateSampleData: ScreenshotSampleData.populate
+            populateSampleData: AppLaunchOptions.isSampleDataEnabled ? ScreenshotSampleData.populate : { _ in }
         )
     }
 

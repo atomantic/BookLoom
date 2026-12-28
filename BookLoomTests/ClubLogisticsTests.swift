@@ -582,4 +582,16 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(saved.location, "Cafe")
         XCTAssertEqual(saved.agenda, "Chapters 1-3")
     }
+
+    func test_canonicalMemberKeyResolver_matchesPerCallKeys() {
+        let club = BookClub(name: "Tuesday")
+        club.memberIdentityBindings = ["phone-maya": "cloud-maya", "mac-maya": "cloud-maya", "lena": "cloud-lena"]
+        let memberKey = club.canonicalMemberKeyResolver()
+
+        for memberID in ["phone-maya", "mac-maya", "lena", "unbound", ""] {
+            XCTAssertEqual(memberKey(memberID), club.canonicalMemberKey(for: memberID), memberID)
+        }
+        XCTAssertEqual(memberKey("phone-maya"), memberKey("mac-maya"))
+        XCTAssertEqual(memberKey("unbound"), "member:unbound")
+    }
 }

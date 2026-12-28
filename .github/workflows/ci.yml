@@ -10,6 +10,8 @@ on:
       - '.gitignore'
       - 'scripts/**'
       - 'take_screenshots*.sh'
+      - 'deploy.sh'
+      - '.github/workflows/native-script-tests.yml'
   push:
     branches: [main]
     paths-ignore:
@@ -20,6 +22,8 @@ on:
       - '.gitignore'
       - 'scripts/**'
       - 'take_screenshots*.sh'
+      - 'deploy.sh'
+      - '.github/workflows/native-script-tests.yml'
 
 permissions:
   contents: read
@@ -129,6 +133,15 @@ jobs:
               reverse=True,
           )
           devices = data.get("devices", {})
+
+          # iPhone 16e on iOS 26.2 reaches its first test minutes sooner on hosted
+          # runners than the newest device and runtime (#272).
+          for runtime in runtimes:
+              if runtime.endswith(".iOS-26-2"):
+                  for device in devices[runtime]:
+                      if device.get("isAvailable") and device.get("name") == "iPhone 16e":
+                          print(device["udid"])
+                          sys.exit(0)
 
           for name in preferred:
               for runtime in runtimes:

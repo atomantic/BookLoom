@@ -39,6 +39,7 @@ enum ClubSharingState {
     static func recordStoppedSharing(
         for club: BookClub,
         context: ModelContext,
+        localMemberID: String = "",
         defaults: UserDefaults = .standard,
         save: (() throws -> Void)? = nil
     ) throws {
@@ -53,6 +54,7 @@ enum ClubSharingState {
         club.inviteURLString = ""
         club.lastSharedSnapshotAt = nil
         club.publishedWrapData = nil
+        MemberShareSnapshotStore.keepFormerMemberRows(in: club, context: context, localMemberID: localMemberID)
         try context.saveOrRollback(save)
         SharedClubSync.clearLocalZoneSyncState(zoneName: club.cloudZoneName)
     }
@@ -246,7 +248,9 @@ struct InviteView: View {
     private func sharingStopped() {
         guard club.isAttachedToContext else { return }
         do {
-            try ClubSharingState.recordStoppedSharing(for: club, context: context)
+            try ClubSharingState.recordStoppedSharing(
+                for: club, context: context, localMemberID: memberIdentity.memberID
+            )
             share = nil
             didStopSharing = true
             let zoneName = club.cloudZoneName

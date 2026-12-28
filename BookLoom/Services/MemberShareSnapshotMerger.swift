@@ -67,6 +67,7 @@ extension MemberShareSnapshotStore {
         var index = try fetchLocalClubIndex(
             for: club, using: localFetcher ?? ModelContextMemberShareLocalFetcher(context: context)
         )
+        reclaimRepublishedRows(in: index, from: members.remoteSnapshots)
         let maxOverrideRevisionDate = now.addingTimeInterval(300)
         let canonical = collectCanonicalPayloads(
             from: members.snapshots, activeRemoteSnapshots: members.remoteSnapshots,
@@ -122,7 +123,9 @@ extension MemberShareSnapshotStore {
                 preservedLocalSubmissionIDs: Set(index.submissionsByID.values.compactMap { submission in
                     members.isPreservedAuthor(submission.submittedByMemberID) ? submission.selectionID : nil
                 }),
-                allowPruning: preservingMemberIDs.isEmpty, maxOverrideRevisionDate: maxOverrideRevisionDate
+                // History rows never publish, so they can't hold pruning back.
+                allowPruning: preservingMemberIDs.allSatisfy(FormerMemberID.matches),
+                maxOverrideRevisionDate: maxOverrideRevisionDate
             )
         }
         BookCoverCache.pruneUnreferencedManualCovers(previously: deletedCoverURLs, in: context)
@@ -341,7 +344,7 @@ extension MemberShareSnapshotStore {
         // proposals or building canonical sets — otherwise a removed account's
         // sibling device could rename the club or step 5's delete pass would
         // re-import their rows on every merge.
-        let memberKey: (String) -> String = { club.canonicalMemberKey(for: $0) }
+        let memberKey = club.canonicalMemberKeyResolver()
         let localPersonKey = localMemberID.isEmpty ? nil : memberKey(localMemberID)
         let preservedPersonKeys = Set(preservingMemberIDs.filter { !$0.isEmpty }.map(memberKey))
         let removedAuthors = club.removedMemberIDs
@@ -1149,6 +1152,35 @@ extension MemberShareSnapshotStore {
             meeting.update(\.completionUpdatedByMemberID, to: latest.1.actorMemberID)
         }
         meeting.update(\.meetingURL, to: ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL))
+    }
+
+    /// A member who accepts a new invitation before their device noticed the old
+    /// share end publishes the same rows that were kept as their history. Hand
+    /// those back, or they'd appear twice. Books, meetings, polls and prompts
+    /// have stable IDs, so the merge already does that for them.
+    private static func reclaimRepublishedRows(in index: LocalClubIndex, from snapshots: [MemberShareSnapshot]) {
+        let ratings = index.localSubmissions.flatMap { $0.ratings ?? [] }
+        let notes = index.localSubmissions.flatMap { $0.notes ?? [] }
+        let votes = index.pollsByID.values.flatMap { $0.votes ?? [] }
+        let rsvps = index.meetingsByID.values.flatMap { $0.rsvps ?? [] }
+        for snapshot in snapshots {
+            let memberID = snapshot.authorMemberID
+            let formerID = FormerMemberID.make(memberID)
+            // The timestamp tells a republished row from a new one.
+            func reclaim<Row: AnyObject>(
+                _ rows: [Row], _ author: ReferenceWritableKeyPath<Row, String>,
+                _ timestamp: KeyPath<Row, Date>, published: [Date]
+            ) {
+                let published = Set(published)
+                for row in rows where row[keyPath: author] == formerID && published.contains(row[keyPath: timestamp]) {
+                    row[keyPath: author] = memberID
+                }
+            }
+            reclaim(ratings, \.memberID, \.createdAt, published: snapshot.ratings.map(\.createdAt))
+            reclaim(notes, \.memberID, \.createdAt, published: snapshot.notes.map(\.createdAt))
+            reclaim(votes, \.memberID, \.updatedAt, published: snapshot.votes.map(\.updatedAt))
+            reclaim(rsvps, \.memberID, \.updatedAt, published: snapshot.rsvps.map(\.updatedAt))
+        }
     }
 
     private static func finalizeMerge(

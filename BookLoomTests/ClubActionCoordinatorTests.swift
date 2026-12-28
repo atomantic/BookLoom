@@ -164,9 +164,9 @@ final class ClubActionCoordinatorTests: XCTestCase {
         let zone = "BookClub-MoveToImports-\(UUID().uuidString)"
         defer { SubmissionDeletionStore.clear(forZone: zone) }
 
-        let suiteName = "ClubActionCoordinatorTests.Imports.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("ClubActionCoordinatorTests.Imports")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
         let inbox = GoodreadsImportInbox(defaults: defaults)
 
         let club = BookClub(name: "Tuesday")
@@ -235,9 +235,9 @@ final class ClubActionCoordinatorTests: XCTestCase {
 
     func test_moveSubmissionToImportsSkipsQueuedPublishAfterLiveClubDeletion() async throws {
         let context = try makeContext()
-        let suiteName = "ClubActionCoordinatorTests.Imports.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("ClubActionCoordinatorTests.Imports")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
         let inbox = GoodreadsImportInbox(defaults: defaults)
         let club = BookClub(name: "Tuesday")
         club.shareIsActive = true
@@ -290,9 +290,9 @@ final class ClubActionCoordinatorTests: XCTestCase {
 
     func test_moveSubmissionToImportsPublishesTombstoneWithoutThePreviouslyLoadedSubmission() async throws {
         let context = try makeContext()
-        let suiteName = "ClubActionCoordinatorTests.Imports.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("ClubActionCoordinatorTests.Imports")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
         let inbox = GoodreadsImportInbox(defaults: defaults)
         let club = BookClub(name: "Tuesday")
         club.shareIsActive = true
@@ -349,9 +349,9 @@ final class ClubActionCoordinatorTests: XCTestCase {
         let zone = "BookClub-MoveToImports-NonGR-\(UUID().uuidString)"
         defer { SubmissionDeletionStore.clear(forZone: zone) }
 
-        let suiteName = "ClubActionCoordinatorTests.NonGR.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("ClubActionCoordinatorTests.NonGR")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
         let inbox = GoodreadsImportInbox(defaults: defaults)
 
         let club = BookClub(name: "Tuesday")

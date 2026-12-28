@@ -638,6 +638,8 @@ struct ClubMemberDigest: Identifiable, Equatable {
     let activityCount: Int
 
     var isNameOnly: Bool { memberIDs.isEmpty }
+    /// Listed only for the history they left, so there is no access or role to manage.
+    var isFormerMember: Bool { !isNameOnly && memberIDs.allSatisfy(FormerMemberID.matches) }
 }
 
 enum ClubMemberCollector {
@@ -651,14 +653,15 @@ enum ClubMemberCollector {
 
     static func collect(from club: BookClub) -> [ClubMemberDigest] {
         var members: [String: Accumulator] = [:]
-        let removedPersonKeys = Set(club.removedMemberIDs.map(club.canonicalMemberKey))
+        let memberKey = club.canonicalMemberKeyResolver()
+        let removedPersonKeys = Set(club.removedMemberIDs.map(memberKey))
 
         /// `memberName` is nil when the row's name belongs to someone else (a meeting's typed host).
         /// Such rows still count as activity for `memberID`, but never supply its name.
         func insert(memberID: String, memberName: String?, activity: Int = 1, isRoster: Bool = false) {
             let trimmedName = memberName?.trimmedOrNil
             let resolvedMemberID = memberID.trimmedOrNil
-            let key = resolvedMemberID.map(club.canonicalMemberKey)
+            let key = resolvedMemberID.map(memberKey)
                 ?? "\(ClubMemberDigest.nameOnlyPrefix)\((trimmedName ?? "Unknown member").lowercased())"
             guard !removedPersonKeys.contains(key) else { return }
             let existing = members[key]
