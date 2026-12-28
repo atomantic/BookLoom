@@ -697,11 +697,10 @@ enum SharedClubSync {
             let membershipMetadataChanged = bindingsChanged
                 || !authorization.reactivatedMemberIDs.isEmpty
                 || !authorization.retiredAdminMemberIDs.isEmpty
-            let acceptedCount = try? await service.fetchAcceptedParticipantCount(target: target)
             var saved = true
             if club.isAttachedToContext, club.shareIsActive {
-                let participantCountChanged = acceptedCount.map { $0 != club.shareParticipantCount } ?? false
-                if let acceptedCount, participantCountChanged {
+                let participantCountChanged = remoteBatch.acceptedParticipantCount.map { $0 != club.shareParticipantCount } ?? false
+                if let acceptedCount = remoteBatch.acceptedParticipantCount, participantCountChanged {
                     club.shareParticipantCount = acceptedCount
                 }
                 if membershipMetadataChanged, club.isShareOwner {

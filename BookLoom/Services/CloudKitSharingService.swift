@@ -1001,7 +1001,8 @@ final class CloudKitSharingService: MemberSnapshotSyncing {
             ownerUserRecordName: ownerUserRecordName,
             currentUserRecordName: currentUserRecordName,
             approvedParticipantUserRecordNames: approvedParticipantUserRecordNames,
-            snapshots: snapshots
+            snapshots: snapshots,
+            acceptedParticipantCount: Self.acceptedParticipantCount(in: share)
         )
     }
 
