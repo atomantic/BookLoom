@@ -121,9 +121,22 @@ struct BookMetadataService: Sendable {
             return cached
         }
 
-        let openLibrary = try await searchOpenLibrary(title: trimmedTitle, author: trimmedAuthor)
+        // An Open Library failure still lets Google Books answer; the search is
+        // then incomplete, so it is shown but never cached.
+        var openLibraryFailed = false
+        let openLibrary: [BookMetadataCandidate]
+        do {
+            openLibrary = try await searchOpenLibrary(title: trimmedTitle, author: trimmedAuthor)
+        } catch {
+            try Task.checkCancellation()
+            openLibraryFailed = true
+            openLibrary = []
+        }
         // A result missing any provider answer is shown but never cached.
         var (candidates, isComplete) = await enrichOpenLibraryCandidates(openLibrary)
+        if openLibraryFailed {
+            isComplete = false
+        }
 
         if candidates.prefix(Self.descriptionProbeCount).allSatisfy({ ($0.description ?? "").isEmpty }) {
             do {

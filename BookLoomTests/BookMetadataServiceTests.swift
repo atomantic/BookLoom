@@ -707,6 +707,41 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertEqual(healthy.first?.description, "A labyrinthine novel.")
     }
 
+    private static let googleItem = Data(#"{"items":[{"id":"G1","volumeInfo":{"title":"Piranesi","authors":["Susanna Clarke"],"description":"From Google Books."}}]}"#.utf8)
+
+    private func requestCount(for url: String) -> Int {
+        MockURLProtocol.requests.withLock { $0.filter { $0.url?.absoluteString == url }.count }
+    }
+
+    func test_search_openLibraryDownFallsBackToGoogleBooksAndIsNotCached() async throws {
+        MockURLProtocol.responses = [Self.searchURL: Self.oneDoc, Self.googleSearchURL: Self.googleItem]
+        MockURLProtocol.statusCodes = [Self.searchURL: 503]
+        let service = makeCachedService()
+        let fallback = try await service.search(title: "Piranesi", author: "")
+        XCTAssertEqual(fallback.first?.provider, .googleBooks)
+        XCTAssertEqual(fallback.first?.description, "From Google Books.")
+
+        MockURLProtocol.statusCodes = [:]
+        MockURLProtocol.responses[Self.searchURL] = Self.oneDoc
+        MockURLProtocol.responses[Self.workURL] = Self.workDetail
+        let healthy = try await service.search(title: "Piranesi", author: "")
+        XCTAssertEqual(healthy.first?.provider, .openLibrary)
+        XCTAssertEqual(requestCount(for: Self.searchURL), 2, "Open Library must be asked again after a fallback result")
+    }
+
+    func test_search_openLibraryAndGoogleBooksDownThrowsRequestFailedAndRetries() async throws {
+        MockURLProtocol.responses = [Self.searchURL: Self.oneDoc, Self.googleSearchURL: Self.googleItem]
+        MockURLProtocol.statusCodes = [Self.searchURL: 503, Self.googleSearchURL: 503]
+        let service = makeCachedService()
+        await assertThrowsBookMetadataError(.requestFailed) {
+            _ = try await service.search(title: "Piranesi", author: "")
+        }
+
+        MockURLProtocol.statusCodes = [:]
+        let results = try await service.search(title: "Piranesi", author: "")
+        XCTAssertEqual(results.first?.provider, .googleBooks)
+    }
+
     func test_search_cancelledSearchSavesNothing() async throws {
         for gatedURL in [Self.workURL, Self.googleSearchURL] {
             MockURLProtocol.responses = [
