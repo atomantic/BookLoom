@@ -654,6 +654,10 @@ enum SharedClubSync {
                 authorName: localMemberName,
                 includeClubMeta: club.isShareOwner
             )
+            let unlinkedMemberIDs = MemberShareSnapshotStore.unlinkedAuthorIDs(
+                in: club, context: context,
+                authorizedBindings: authorization.bindings, localMemberID: localMemberID
+            )
             let bindingsChanged = authorization.bindingsChanged
             if bindingsChanged {
                 // The merger uses this authenticated map to collapse multiple
@@ -676,7 +680,7 @@ enum SharedClubSync {
                 localMemberID: localMemberID,
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
                 retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
-                preservingMemberIDs: authorization.missingMemberIDs,
+                preservingMemberIDs: authorization.missingMemberIDs.union(unlinkedMemberIDs),
                 save: saveMergedSnapshot,
                 notify: { events = $0 },
                 updateMeetingReminders: { changes, zoneName in

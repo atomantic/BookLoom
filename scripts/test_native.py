@@ -28,6 +28,7 @@ class NativeScriptTests(unittest.TestCase):
         self.root.mkdir()
         (self.root / "scripts").mkdir()
         shutil.copy(SCRIPT, self.root / "scripts" / "test-native.sh")
+        shutil.copy(SCRIPT.with_name("native-xcode-runner.sh"), self.root / "scripts" / "native-xcode-runner.sh")
         self.home = Path(self.tmp.name) / "home"
         self.home.mkdir()
         self.bin = Path(self.tmp.name) / "bin"

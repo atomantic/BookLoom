@@ -428,6 +428,33 @@ final class ShareAcceptanceQueueTests: XCTestCase {
         XCTAssertFalse(club.shareAwaitingInitialSync)
     }
 
+    func testReacceptKeepsRowsFromThisPersonsUnpublishedOtherDevice() async throws {
+        let context = try makeContext()
+        let (club, _) = try makeJoinedClub(in: context)
+        defer { clearPendingChanges(forZone: club.cloudZoneName) }
+        let other = BookSubmission(title: "Added On My Phone", coverURL: "")
+        other.selectionID = "from-phone"
+        other.submittedByMemberID = "member-eve-phone"
+        context.insert(other)
+        club.addSubmission(other)
+        try context.save()
+
+        _ = try await ShareAcceptance.importAcceptedShare(
+            joinedInfo(
+                zoneName: club.cloudZoneName,
+                snapshots: [(ownerSnapshot(submissions: [submissionPayload("edited")]), "cloud-owner")]
+            ),
+            context: context,
+            localMemberID: "member-eve",
+            localMemberName: "Eve"
+        )
+
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<BookSubmission>()).map(\.selectionID)),
+            ["edited", "from-phone"]
+        )
+    }
+
     func testAcceptedShareRollsBackFailedSaveBeforeRetry() async throws {
         for hasSnapshot in [false, true] {
             let context = try makeContext()

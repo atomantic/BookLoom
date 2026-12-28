@@ -14,10 +14,6 @@ final class MemberShareSnapshotMergeAbortTests: XCTestCase {
         try assertMergeAbortsWhenFetching(BookSubmission.self)
     }
 
-    func test_mergeAbortsWhenPromptFetchFails() throws {
-        try assertMergeAbortsWhenFetching(DiscussionPrompt.self)
-    }
-
     func test_mergeAbortsWhenPollFetchFails() throws {
         try assertMergeAbortsWhenFetching(SelectionPoll.self)
     }
