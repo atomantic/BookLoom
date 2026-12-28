@@ -93,9 +93,24 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      # A cold simulator takes minutes to boot. `simctl boot` returns while the
-      # boot continues, so it overlaps the macOS tests and the iOS build.
-      - name: Start iOS simulator
+      - name: Run macOS tests
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project BookLoom.xcodeproj \
+            -scheme BookLoom_macOS \
+            -only-testing:BookLoomTests_macOS \
+            -destination 'platform=macOS' \
+            -configuration Debug \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            | xcbeautify
+
+      - name: Run iOS tests
         shell: bash
         run: |
           set -o pipefail
@@ -119,6 +134,15 @@ jobs:
           )
           devices = data.get("devices", {})
 
+          # iPhone 16e on iOS 26.2 reaches its first test minutes sooner on hosted
+          # runners than the newest device and runtime (#272).
+          for runtime in runtimes:
+              if runtime.endswith(".iOS-26-2"):
+                  for device in devices[runtime]:
+                      if device.get("isAvailable") and device.get("name") == "iPhone 16e":
+                          print(device["udid"])
+                          sys.exit(0)
+
           for name in preferred:
               for runtime in runtimes:
                   for device in devices[runtime]:
@@ -134,32 +158,7 @@ jobs:
 
           sys.exit("No available iPhone simulator was found in any installed iOS runtime.")
           ')
-          echo "IOS_SIMULATOR_ID=$DEVICE_INFO" >> "$GITHUB_ENV"
-          xcrun simctl boot "$DEVICE_INFO"
-
-      - name: Run macOS tests
-        shell: bash
-        run: |
-          set -o pipefail
-          xcodebuild test \
-            -project BookLoom.xcodeproj \
-            -scheme BookLoom_macOS \
-            -only-testing:BookLoomTests_macOS \
-            -destination 'platform=macOS' \
-            -configuration Debug \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            | xcbeautify
-
-      - name: Run iOS tests
-        shell: bash
-        run: |
-          set -o pipefail
-          xcrun simctl bootstatus "$IOS_SIMULATOR_ID" -b
-          DESTINATION="platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
+          DESTINATION="platform=iOS Simulator,id=$DEVICE_INFO"
 
           xcodebuild test \
             -project BookLoom.xcodeproj \
