@@ -89,24 +89,9 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Run macOS tests
-        shell: bash
-        run: |
-          set -o pipefail
-          xcodebuild test \
-            -project BookLoom.xcodeproj \
-            -scheme BookLoom_macOS \
-            -only-testing:BookLoomTests_macOS \
-            -destination 'platform=macOS' \
-            -configuration Debug \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            | xcbeautify
-
-      - name: Run iOS tests
+      # A cold simulator takes minutes to boot. `simctl boot` returns while the
+      # boot continues, so it overlaps the macOS tests and the iOS build.
+      - name: Start iOS simulator
         shell: bash
         run: |
           set -o pipefail
@@ -145,7 +130,32 @@ jobs:
 
           sys.exit("No available iPhone simulator was found in any installed iOS runtime.")
           ')
-          DESTINATION="platform=iOS Simulator,id=$DEVICE_INFO"
+          echo "IOS_SIMULATOR_ID=$DEVICE_INFO" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE_INFO"
+
+      - name: Run macOS tests
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project BookLoom.xcodeproj \
+            -scheme BookLoom_macOS \
+            -only-testing:BookLoomTests_macOS \
+            -destination 'platform=macOS' \
+            -configuration Debug \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            | xcbeautify
+
+      - name: Run iOS tests
+        shell: bash
+        run: |
+          set -o pipefail
+          xcrun simctl bootstatus "$IOS_SIMULATOR_ID" -b
+          DESTINATION="platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
 
           xcodebuild test \
             -project BookLoom.xcodeproj \
