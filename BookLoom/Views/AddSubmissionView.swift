@@ -289,8 +289,6 @@ struct BookMetadataSearchControls: View {
 
     var tint = BookLoomStyle.indigo
     var showsSummary = true
-    var findButtonTitle = "Search for Cover and Details"
-    var changeButtonTitle = "Search for Cover and Details"
     var fillsAvailableWidth = false
 
     @State private var showingMetadataSearch = false
@@ -315,7 +313,7 @@ struct BookMetadataSearchControls: View {
         Button {
             showingMetadataSearch = true
         } label: {
-            Label(selectedMetadata == nil ? findButtonTitle : changeButtonTitle, systemImage: "magnifyingglass")
+            Label("Search for Cover and Details", systemImage: "magnifyingglass")
                 .symbolRenderingMode(.monochrome)
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)

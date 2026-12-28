@@ -88,13 +88,6 @@ enum SharedImportInbox {
         }
     }
 
-    static func peekNext(
-        defaults: UserDefaults? = SharedImportInbox.defaults,
-        fileURL: URL? = nil
-    ) -> URL? {
-        peekAll(defaults: defaults, fileURL: fileURL).first?.url
-    }
-
     static func remove(
         _ url: URL,
         defaults: UserDefaults? = SharedImportInbox.defaults,

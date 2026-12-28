@@ -24,7 +24,7 @@ final class SharedImportInboxTests: XCTestCase {
         SharedImportInbox.enqueue(url, defaults: defaults)
 
         XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults), 1)
-        XCTAssertEqual(SharedImportInbox.peekNext(defaults: defaults), url)
+        XCTAssertEqual(SharedImportInbox.peekAll(defaults: defaults).first?.url, url)
     }
 
     func test_peekAllWithoutFileMirrorDoesNotRewriteDefaults() {

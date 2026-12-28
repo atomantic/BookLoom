@@ -11,7 +11,6 @@ enum BookLoomStyle {
         dark: RGB(0.97, 0.92, 0.84)
     )
     static let paper = Color(red: 0.965, green: 0.898, blue: 0.804)
-    static let parchment = Color(red: 0.91, green: 0.80, blue: 0.64)
     static let indigo = adaptiveColor(
         light: RGB(0.13, 0.18, 0.38),
         dark: RGB(0.58, 0.65, 0.94)

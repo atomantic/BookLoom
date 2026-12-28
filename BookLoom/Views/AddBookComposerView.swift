@@ -366,8 +366,6 @@ struct AddBookComposerView: View {
                 isbn: $draft.isbn,
                 selectedMetadata: $draft.selectedMetadata,
                 showsSummary: false,
-                findButtonTitle: "Search for Cover and Details",
-                changeButtonTitle: "Search for Cover and Details",
                 fillsAvailableWidth: true
             )
         }

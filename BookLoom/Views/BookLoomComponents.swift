@@ -392,16 +392,6 @@ struct BookLoomCompactTextField: View {
     #endif
 }
 
-struct CountBadge: View {
-    let value: Int
-    let label: String
-    let tint: Color
-
-    var body: some View {
-        TintedCapsuleLabel(text: "\(value) \(label)", tint: tint, horizontalPadding: 8, verticalPadding: 5)
-    }
-}
-
 struct MetricTile: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

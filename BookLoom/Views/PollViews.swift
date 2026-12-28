@@ -119,7 +119,6 @@ struct StartPollView: View {
             )
         } catch {
             pollLogger.error("Failed to save poll: \(error.localizedDescription)")
-            context.rollbackFailedSave()
             saveErrorMessage = "Your poll wasn't started. Please try again."
             return
         }
@@ -453,7 +452,6 @@ struct SelectionPollDetailView: View {
             return true
         } catch {
             pollLogger.error("Failed to save poll changes: \(error.localizedDescription)")
-            context.rollbackFailedSave()
             saveErrorMessage = "Your poll changes weren't saved. Please try again."
             return false
         }
