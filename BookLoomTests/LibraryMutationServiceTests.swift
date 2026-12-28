@@ -16,9 +16,8 @@ final class LibraryMutationServiceTests: XCTestCase {
         try makeContainer(ModelConfiguration(schema: BookLoomApp.appSchema, isStoredInMemoryOnly: true))
     }
 
-    /// Writes `seed` to an on-disk store, then reopens it read-only so that
-    /// every later `save()` genuinely fails.
-    private func makeReadOnlyContainer(seed: (ModelContext) -> Void) throws -> ModelContainer {
+    /// Writes `seed` to a new on-disk store and returns its URL.
+    private func makeSeededStoreURL(seed: (ModelContext) -> Void) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("LibraryMutationServiceTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -31,10 +30,43 @@ final class LibraryMutationServiceTests: XCTestCase {
         let context = ModelContext(writable)
         seed(context)
         try context.save()
+        return url
+    }
 
+    /// Writes `seed` to an on-disk store, then reopens it read-only so that
+    /// every later `save()` genuinely fails.
+    private func makeReadOnlyContainer(seed: (ModelContext) -> Void) throws -> ModelContainer {
+        let url = try makeSeededStoreURL(seed: seed)
         return try makeContainer(
             ModelConfiguration(schema: BookLoomApp.appSchema, url: url, allowsSave: false, cloudKitDatabase: .none)
         )
+    }
+
+    /// A club with two submissions, a Lena vote, an attending RSVP and a
+    /// two-star rating from Lena on "Piranesi".
+    private func seedMemberContributions(_ context: ModelContext) {
+        let club = BookClub(name: "Tuesday")
+        context.insert(club)
+        let book = BookSubmission(title: "Piranesi")
+        let other = BookSubmission(title: "Other")
+        context.insert(book)
+        context.insert(other)
+        club.addSubmission(book)
+        club.addSubmission(other)
+
+        let poll = SelectionPoll(title: "Next", candidates: [book, other])
+        context.insert(poll)
+        club.addSelectionPoll(poll)
+        _ = poll.replaceVote(memberID: "member-lena", memberName: "Lena", rankedSubmissionIDs: [book.selectionID])
+
+        let meeting = ClubMeeting(title: "Meet")
+        context.insert(meeting)
+        club.addMeeting(meeting)
+        _ = meeting.upsertRSVP(memberID: "member-lena", memberName: "Lena", status: .attending)
+
+        let rating = Rating(memberID: "member-lena", memberName: "Lena", stars: 2)
+        context.insert(rating)
+        rating.submission = book
     }
 
     private func persisted<Model: PersistentModel>(_ type: Model.Type, in container: ModelContainer) throws -> [Model] {
@@ -675,30 +707,7 @@ final class LibraryMutationServiceTests: XCTestCase {
     }
 
     func test_failedMemberEditsRollBackVoteRSVPRatingAndTitle() throws {
-        let container = try makeReadOnlyContainer { context in
-            let club = BookClub(name: "Tuesday")
-            context.insert(club)
-            let book = BookSubmission(title: "Piranesi")
-            let other = BookSubmission(title: "Other")
-            context.insert(book)
-            context.insert(other)
-            club.addSubmission(book)
-            club.addSubmission(other)
-
-            let poll = SelectionPoll(title: "Next", candidates: [book, other])
-            context.insert(poll)
-            club.addSelectionPoll(poll)
-            _ = poll.replaceVote(memberID: "member-lena", memberName: "Lena", rankedSubmissionIDs: [book.selectionID])
-
-            let meeting = ClubMeeting(title: "Meet")
-            context.insert(meeting)
-            club.addMeeting(meeting)
-            _ = meeting.upsertRSVP(memberID: "member-lena", memberName: "Lena", status: .attending)
-
-            let rating = Rating(memberID: "member-lena", memberName: "Lena", stars: 2)
-            context.insert(rating)
-            rating.submission = book
-        }
+        let container = try makeReadOnlyContainer(seed: seedMemberContributions)
         let context = ModelContext(container)
         let books = try context.fetch(FetchDescriptor<BookSubmission>())
         let book = try XCTUnwrap(books.first { $0.title == "Piranesi" })
@@ -722,6 +731,59 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(rsvp.bringingNote, "")
         XCTAssertEqual(rating.stars, 2)
         XCTAssertEqual(book.title, "Piranesi")
+    }
+
+    func test_failedMemberEditsThenLaterSaveKeepsOriginalValuesOnDisk() throws {
+        let url = try makeSeededStoreURL(seed: seedMemberContributions)
+        let container = try makeContainer(
+            ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)
+        )
+        let context = ModelContext(container)
+        let books = try context.fetch(FetchDescriptor<BookSubmission>())
+        let book = try XCTUnwrap(books.first { $0.title == "Piranesi" })
+        let other = try XCTUnwrap(books.first { $0.title == "Other" })
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let poll = try XCTUnwrap(club.selectionPolls?.first)
+        let vote = try XCTUnwrap(poll.votes?.first)
+        let meeting = try XCTUnwrap(club.meetings?.first)
+        let rsvp = try XCTUnwrap(meeting.rsvps?.first)
+        let rating = try XCTUnwrap(book.ratings?.first)
+
+        enum SimulatedSaveError: Error { case diskFull }
+        _ = poll.replaceVote(memberID: "member-lena", memberName: "Lena", rankedSubmissionIDs: [other.selectionID])
+        _ = meeting.upsertRSVP(memberID: "member-lena", memberName: "Lena", status: .declined, bringingNote: "Pie")
+        rating.stars = 5
+        book.title = "Edited Title"
+        XCTAssertThrowsError(try context.saveOrRollback { throw SimulatedSaveError.diskFull })
+        XCTAssertFalse(context.hasChanges)
+
+        XCTAssertEqual(vote.rankedSubmissionIDs, [book.selectionID])
+        XCTAssertEqual(rsvp.status, .attending)
+        XCTAssertEqual(rsvp.bringingNote, "")
+        XCTAssertEqual(rating.stars, 2)
+        XCTAssertEqual(book.title, "Piranesi")
+
+        // A later real save of other fields on the same rows must not write the rejected values.
+        book.author = "Susanna Clarke"
+        poll.title = "Next Pick"
+        meeting.title = "Tuesday Meet"
+        rating.memberName = "Lena B"
+        try context.save()
+
+        let fresh = ModelContext(container)
+        let freshBook = try XCTUnwrap(fresh.fetch(FetchDescriptor<BookSubmission>()).first { $0.title == "Piranesi" })
+        XCTAssertEqual(freshBook.author, "Susanna Clarke")
+        let freshClub = try XCTUnwrap(fresh.fetch(FetchDescriptor<BookClub>()).first)
+        let freshPoll = try XCTUnwrap(freshClub.selectionPolls?.first)
+        XCTAssertEqual(freshPoll.title, "Next Pick")
+        XCTAssertEqual(freshPoll.votes?.first?.rankedSubmissionIDs, [freshBook.selectionID])
+        let freshMeeting = try XCTUnwrap(freshClub.meetings?.first)
+        XCTAssertEqual(freshMeeting.title, "Tuesday Meet")
+        XCTAssertEqual(freshMeeting.rsvps?.first?.status, .attending)
+        XCTAssertEqual(freshMeeting.rsvps?.first?.bringingNote, "")
+        let freshRating = try XCTUnwrap(freshBook.ratings?.first)
+        XCTAssertEqual(freshRating.stars, 2)
+        XCTAssertEqual(freshRating.memberName, "Lena B")
     }
 
     func test_failedClubAddRollsBackBookAndSubmission() throws {
