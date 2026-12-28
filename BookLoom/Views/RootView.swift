@@ -103,6 +103,7 @@ private struct MainTabs: View {
     @Environment(SharingStartupState.self) private var sharingStartupState
     @Query(sort: \BookClub.createdAt, order: .reverse) private var clubs: [BookClub]
     @State private var coordinator = NavigationCoordinator()
+    @State private var unsentDrafts = UnsentDrafts()
     // Passive background sync; real-time updates arrive via the CloudKit push path
     // (CloudKitChangeInbox), so this only needs to be an occasional safety net.
     private let sharedSyncTimer = Timer.publish(every: 90, on: .main, in: .common).autoconnect()
@@ -174,6 +175,7 @@ private struct MainTabs: View {
             }
             #endif
         }
+        .environment(unsentDrafts)
         .task {
             activeClubStore.reconcileWithVisibleClubs(visibleClubs)
             await refreshSharedClubs()
