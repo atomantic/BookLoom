@@ -29,6 +29,16 @@ final class MemberShareSnapshotCodableTests: XCTestCase {
         XCTAssertFalse(original.hasSameContent(as: snapshot(at: 1, stars: [3, 5, 5])))
     }
 
+    func test_hasSameContent_countsADifferentUnicodeEncodingAsAChange() {
+        func snapshot(authorName: String) -> MemberShareSnapshot {
+            MemberShareSnapshot(
+                capturedAt: Date(timeIntervalSince1970: 1), authorMemberID: "member-rene", authorName: authorName
+            )
+        }
+
+        XCTAssertFalse(snapshot(authorName: "Ren\u{E9}").hasSameContent(as: snapshot(authorName: "Rene\u{301}")))
+    }
+
     private func makeFullyPopulatedSnapshot() -> MemberShareSnapshot {
         MemberShareSnapshot(
             schemaVersion: MemberShareSnapshot.schemaVersion,

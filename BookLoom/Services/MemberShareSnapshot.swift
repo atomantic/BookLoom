@@ -93,7 +93,8 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
     /// added later counts without being listed here.
     func hasSameContent(as other: Self) -> Bool {
         guard let content = canonicalContent else { return false }
-        return content == other.canonicalContent
+        // Bytes, because `String ==` also matches different Unicode encodings.
+        return other.canonicalContent.map { content.utf8.elementsEqual($0.utf8) } ?? false
     }
 
     private var canonicalContent: String? {
@@ -112,7 +113,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         }
         if let array = value as? [Any] {
             let elements = array.compactMap(canonicalJSON)
-            return elements.count == array.count ? "[\(elements.sorted().joined(separator: ","))]" : nil
+            return elements.count == array.count ? "[\(elements.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }.joined(separator: ","))]" : nil
         }
         return (try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed))
             .map { String(decoding: $0, as: UTF8.self) }
