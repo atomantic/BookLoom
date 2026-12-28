@@ -411,9 +411,7 @@ enum ClubItemCreation {
         actorMemberName: String,
         save: (() throws -> Void)? = nil,
         publish: Publish = LibraryMutationService.publishClub,
-        scheduleReminders: @MainActor (ClubMeeting, String) -> Void = {
-            MeetingReminderScheduler.scheduleReminders(for: $0, zoneName: $1)
-        }
+        scheduleReminders: @MainActor (ClubMeeting, String) -> Void = MeetingReminderScheduler.updateAfterLocalChange
     ) throws -> ClubMeeting {
         let meeting = ClubMeeting(hostMemberID: actorMemberID)
         draft.write(to: meeting, fallbackHostName: actorMemberName)
@@ -564,7 +562,8 @@ enum ClubMeetingEditor {
         actorMemberID: String,
         actorMemberName: String,
         updatedAt: Date = .now,
-        save: (() throws -> Void)? = nil
+        save: (() throws -> Void)? = nil,
+        scheduleReminders: @MainActor (ClubMeeting, String) -> Void = MeetingReminderScheduler.updateAfterLocalChange
     ) throws {
         try OverrideSaveTransaction.perform(
             in: club,
@@ -574,6 +573,7 @@ enum ClubMeetingEditor {
             save: save,
             mutation: { recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) }
         )
+        scheduleReminders(meeting, club.cloudZoneName)
     }
 
     @MainActor
@@ -584,7 +584,8 @@ enum ClubMeetingEditor {
         actorMemberID: String,
         actorMemberName: String,
         updatedAt: Date = .now,
-        save: (() throws -> Void)? = nil
+        save: (() throws -> Void)? = nil,
+        scheduleReminders: @MainActor (ClubMeeting, String) -> Void = MeetingReminderScheduler.updateAfterLocalChange
     ) throws {
         try OverrideSaveTransaction.perform(
             in: club,
@@ -594,6 +595,8 @@ enum ClubMeetingEditor {
             save: save,
             mutation: { recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) }
         )
+        // Completing cancels pending reminders; reopening restores future ones.
+        scheduleReminders(meeting, club.cloudZoneName)
     }
 }
 
@@ -772,6 +775,8 @@ struct MeetingReminderNotifications {
     let deliveredIdentifiers: () async -> [String]
     let removeDelivered: ([String]) -> Void
     let canSchedule: () async -> Bool
+    /// Prompts the user if needed. Only a change made on this device may ask.
+    let requestPermission: () async -> Bool
     let add: (UNNotificationRequest) async throws -> Void
 
     static var system: Self {
@@ -782,6 +787,7 @@ struct MeetingReminderNotifications {
             deliveredIdentifiers: { await center.deliveredNotifications().map(\.request.identifier) },
             removeDelivered: center.removeDeliveredNotifications(withIdentifiers:),
             canSchedule: BookLoomUserNotifications.notificationsCanBeDelivered,
+            requestPermission: { (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true },
             add: { try await center.add($0) }
         )
     }
@@ -830,18 +836,30 @@ enum MeetingReminderScheduler {
         return task
     }
 
+    /// What every change to a meeting made on this device runs once it is saved.
     @MainActor
-    static func scheduleReminders(for meeting: ClubMeeting, zoneName: String) {
+    static func updateAfterLocalChange(_ meeting: ClubMeeting, zoneName: String) {
+        scheduleReminders(for: meeting, zoneName: zoneName)
+    }
+
+    @MainActor
+    @discardableResult
+    static func scheduleReminders(
+        for meeting: ClubMeeting,
+        zoneName: String,
+        using notifications: MeetingReminderNotifications = .system,
+        defaults: UserDefaults = .standard
+    ) -> Task<Void, Never> {
         let schedule = schedule(for: meeting)
-        enqueue {
+        return enqueue {
             pendingUpdates[zoneName]?.removeAll { $0.meetingID == schedule.meetingID }
-            updateCompletionRecord(zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false)
-            let notifications = MeetingReminderNotifications.system
+            updateCompletionRecord(
+                zoneName: zoneName, meetingID: schedule.meetingID, restoreOnReopen: false, defaults: defaults
+            )
             await removeReminders(matching: schedule.cancellationMarkers, using: notifications)
             // A completed meeting, or one without reminders, must not prompt for permission.
             guard !schedule.identifiers.isEmpty else { return }
-            let center = UNUserNotificationCenter.current()
-            guard (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true else { return }
+            guard await notifications.requestPermission() else { return }
             _ = await addReminders(for: schedule, using: notifications)
         }
     }

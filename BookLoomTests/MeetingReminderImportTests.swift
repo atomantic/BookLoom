@@ -200,6 +200,133 @@ final class MeetingReminderImportTests: XCTestCase {
         XCTAssertTrue(reminders.added.isEmpty)
     }
 
+    // MARK: - Changes made on this device
+
+    private func saveLocally(
+        _ meeting: ClubMeeting,
+        _ reminders: Reminders,
+        completion: Bool = false,
+        save: (() throws -> Void)? = nil
+    ) async throws {
+        var scheduling: Task<Void, Never>?
+        let schedule: @MainActor (ClubMeeting, String) -> Void = {
+            scheduling = MeetingReminderScheduler.scheduleReminders(
+                for: $0, zoneName: $1, using: reminders.client, defaults: self.defaults
+            )
+        }
+        let edit = completion ? ClubMeetingEditor.saveCompletionToggle : ClubMeetingEditor.saveDetailsEdit
+        try edit(meeting, club, context, "maya", "Maya", .now, save, schedule)
+        await scheduling?.value
+    }
+
+    func test_localEditLeavesOnlyRemindersForTheNewTime() async throws {
+        let moved = try meeting("moved")
+        let book = BookSubmission(title: "Piranesi")
+        context.insert(book)
+        club.addSubmission(book)
+        moved.bookSubmission = book
+        let old = MeetingReminderScheduler.identifiers(for: moved)
+        let reminders = Reminders(pending: old + ["unrelated.pending"])
+        let newStart = start.addingTimeInterval(86_400)
+        moved.scheduledAt = newStart
+        moved.reminderOffsets = [60, 15]
+
+        try await saveLocally(moved, reminders)
+
+        XCTAssertEqual(reminders.pending, ["unrelated.pending"] + MeetingReminderScheduler.identifiers(for: moved))
+        XCTAssertEqual(
+            triggerDates(reminders),
+            [components(minutesBefore: 60, newStart), components(minutesBefore: 15, newStart)]
+        )
+        XCTAssertTrue(reminders.added.allSatisfy { $0.content.body.contains("Piranesi") })
+    }
+
+    func test_localCompletionRemovesRemindersAndReopeningRestoresThem() async throws {
+        let toggled = try meeting("toggled")
+        let expected = MeetingReminderScheduler.identifiers(for: toggled)
+        let reminders = Reminders(pending: expected)
+        reminders.delivered = [expected[0]]
+
+        toggled.completedAt = .now
+        try await saveLocally(toggled, reminders, completion: true)
+
+        XCTAssertTrue(reminders.pending.isEmpty)
+        XCTAssertTrue(reminders.delivered.isEmpty)
+        XCTAssertEqual(reminders.permissionRequests, 0)
+
+        toggled.completedAt = nil
+        try await saveLocally(toggled, reminders, completion: true)
+
+        XCTAssertEqual(reminders.pending, expected)
+        XCTAssertEqual(reminders.permissionRequests, 1)
+    }
+
+    func test_localEditWithoutRemindersNeverAsksForPermission() async throws {
+        let silenced = try meeting("silenced")
+        let reminders = Reminders(pending: MeetingReminderScheduler.identifiers(for: silenced))
+        silenced.reminderOffsets = []
+
+        try await saveLocally(silenced, reminders)
+
+        XCTAssertTrue(reminders.pending.isEmpty)
+        XCTAssertTrue(reminders.added.isEmpty)
+        XCTAssertEqual(reminders.permissionRequests, 0)
+    }
+
+    func test_refusedPermissionSchedulesNothing() async throws {
+        let edited = try meeting("refused")
+        let reminders = Reminders(pending: [])
+        reminders.allowsPermission = false
+
+        try await saveLocally(edited, reminders)
+
+        XCTAssertEqual(reminders.permissionRequests, 1)
+        XCTAssertTrue(reminders.added.isEmpty)
+    }
+
+    func test_localEditReplacesAnEarlierFailedSyncUpdate() async throws {
+        let moved = try meeting("moved", offsets: [60])
+        let reminders = Reminders(pending: MeetingReminderScheduler.identifiers(for: moved))
+        func applySync(_ changes: [MeetingReminderChange]) async {
+            await MeetingReminderScheduler.enqueue {
+                await MeetingReminderScheduler.applyWithRetries(
+                    changes, zoneName: self.zone, using: reminders.client, defaults: self.defaults
+                )
+            }.value
+        }
+        moved.scheduledAt = start.addingTimeInterval(3_600)
+        reminders.allowsScheduling = false
+        await applySync([.updated(MeetingReminderScheduler.schedule(for: moved))])
+        XCTAssertTrue(reminders.added.isEmpty)
+
+        let newStart = start.addingTimeInterval(86_400)
+        moved.scheduledAt = newStart
+        try await saveLocally(moved, reminders)
+        reminders.allowsScheduling = true
+        await applySync([])
+
+        XCTAssertEqual(triggerDates(reminders), [components(minutesBefore: 60, newStart)])
+    }
+
+    func test_failedLocalSaveChangesNoReminders() async throws {
+        let unsaved = try meeting("unsaved")
+        let pending = MeetingReminderScheduler.identifiers(for: unsaved)
+        let reminders = Reminders(pending: pending)
+        struct SaveFailure: Error {}
+
+        for completion in [false, true] {
+            unsaved.completedAt = completion ? .now : nil
+            do {
+                try await saveLocally(unsaved, reminders, completion: completion, save: { throw SaveFailure() })
+                XCTFail("Expected the save to fail")
+            } catch is SaveFailure {}
+        }
+
+        XCTAssertEqual(reminders.pending, pending)
+        XCTAssertTrue(reminders.added.isEmpty)
+        XCTAssertEqual(reminders.permissionRequests, 0)
+    }
+
     func test_onlyASuccessfulFinishedImportCounts() {
         let isFinished = MeetingReminderScheduler.isFinishedImport
         XCTAssertTrue(isFinished(.import, .now, true))
