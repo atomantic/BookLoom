@@ -396,6 +396,97 @@ enum ClubItemDeletion {
     }
 }
 
+/// Creates a meeting, poll or prompt. Each is stamped with its creator's ID:
+/// sync publishes only a member's own items, and drops meetings and polls that
+/// no member's record lists.
+@MainActor
+enum ClubItemCreation {
+    typealias Publish = ClubItemDeletion.Publish
+
+    @discardableResult
+    static func scheduleMeeting(
+        _ draft: MeetingFormDraft,
+        currentSubmission: BookSubmission?,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)? = nil,
+        publish: Publish = LibraryMutationService.publishClub,
+        scheduleReminders: @MainActor (ClubMeeting, String) -> Void = {
+            MeetingReminderScheduler.scheduleReminders(for: $0, zoneName: $1)
+        }
+    ) throws -> ClubMeeting {
+        let meeting = ClubMeeting(hostMemberID: actorMemberID)
+        draft.write(to: meeting, fallbackHostName: actorMemberName)
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        context.insert(meeting)
+        club.addMeeting(meeting)
+        meeting.upsertRSVP(memberID: actorMemberID, memberName: actorMemberName, status: .attending)
+        if let currentSubmission, currentSubmission.isAttachedToContext {
+            meeting.bookSubmission = currentSubmission
+            DiscussionPromptLibrary.ensureStarterPrompts(for: currentSubmission, context: context)
+        }
+        try context.saveOrRollback(save)
+        publish(club, context, actorMemberID, actorMemberName)
+        scheduleReminders(meeting, club.cloudZoneName)
+        return meeting
+    }
+
+    @discardableResult
+    static func startPoll(
+        title: String = "",
+        candidates: [BookSubmission],
+        isAnonymousResults: Bool = true,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)? = nil,
+        publish: Publish = LibraryMutationService.publishClub
+    ) throws -> SelectionPoll {
+        let poll = SelectionPoll(
+            title: title.trimmedOrNil ?? "Next Book Vote",
+            candidates: candidates,
+            isAnonymousResults: isAnonymousResults
+        )
+        poll.createdByMemberID = actorMemberID
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        context.insert(poll)
+        club.addSelectionPoll(poll)
+        try context.saveOrRollback(save)
+        publish(club, context, actorMemberID, actorMemberName)
+        return poll
+    }
+
+    /// Adds a member's own discussion question to a book.
+    static func addPrompt(
+        _ question: String,
+        to submission: BookSubmission,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)? = nil,
+        publish: Publish = LibraryMutationService.publishClub
+    ) throws {
+        let club = submission.bookClub
+        var prompts = submission.discussionPrompts ?? []
+        let prompt = DiscussionPrompt(question: question, orderIndex: prompts.count, source: .custom)
+        prompt.submission = submission
+        prompt.createdByMemberID = actorMemberID
+        if let club {
+            CoverDataCleanup.clearPersistedCoverData(in: club)
+        }
+        context.insert(prompt)
+        prompts.append(prompt)
+        submission.discussionPrompts = prompts
+        try context.saveOrRollback(save)
+        if let club {
+            publish(club, context, actorMemberID, actorMemberName)
+        }
+    }
+}
+
 enum ClubMeetingEditor {
     static func recordDetailsOverride(
         _ meeting: ClubMeeting,

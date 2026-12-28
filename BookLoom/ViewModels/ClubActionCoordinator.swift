@@ -116,15 +116,18 @@ final class ClubActionCoordinator {
         }
 
         guard proposed.count >= 2 else { return nil }
-        let poll = SelectionPoll(
-            title: "Next Book Vote",
-            candidates: proposed,
-            isAnonymousResults: true
-        )
-        poll.createdByMemberID = localMemberID
-        context.insert(poll)
-        club.addSelectionPoll(poll)
-        return saveClubChanges(club) ? poll : nil
+        do {
+            return try ClubItemCreation.startPoll(
+                candidates: proposed,
+                in: club,
+                context: context,
+                actorMemberID: localMemberID,
+                actorMemberName: localMemberName
+            )
+        } catch {
+            mutationError = normalized(error, operation: "save the club changes")
+            return nil
+        }
     }
 
     // MARK: - Deletion

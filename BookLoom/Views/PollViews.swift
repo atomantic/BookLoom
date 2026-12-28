@@ -102,20 +102,15 @@ struct StartPollView: View {
     }
 
     private func save() {
-        let poll = SelectionPoll(
-            title: title.trimmedOrNil ?? "Next Book Vote",
-            candidates: candidates,
-            isAnonymousResults: hideVoterNames
-        )
-        poll.createdByMemberID = memberIdentity.memberID
-        context.insert(poll)
-        club.addSelectionPoll(poll)
         do {
-            try SharedClubSync.saveAndPublish(
+            try ClubItemCreation.startPoll(
+                title: title,
+                candidates: candidates,
+                isAnonymousResults: hideVoterNames,
+                in: club,
                 context: context,
-                club: club,
-                localMemberID: memberIdentity.memberID,
-                localMemberName: memberIdentity.name
+                actorMemberID: memberIdentity.memberID,
+                actorMemberName: memberIdentity.name
             )
         } catch {
             pollLogger.error("Failed to save poll: \(error.localizedDescription)")
