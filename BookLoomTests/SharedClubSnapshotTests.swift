@@ -4026,12 +4026,13 @@ final class SharedClubSnapshotTests: XCTestCase {
     }
 
     @MainActor
-    private final class TestMeetingReminders {
+    final class TestMeetingReminders {
         var pending: [String]
         var delivered: [String] = []
         var added: [UNNotificationRequest] = []
         var retries: [MeetingReminderChange] = []
         var failNextAdd = false
+        var allowsScheduling = true
 
         init(pending: [String]) {
             self.pending = pending
@@ -4043,7 +4044,7 @@ final class SharedClubSnapshotTests: XCTestCase {
                 removePending: { identifiers in self.pending.removeAll(where: identifiers.contains) },
                 deliveredIdentifiers: { self.delivered },
                 removeDelivered: { identifiers in self.delivered.removeAll(where: identifiers.contains) },
-                canSchedule: { true },
+                canSchedule: { self.allowsScheduling },
                 add: { request in
                     if self.failNextAdd {
                         self.failNextAdd = false

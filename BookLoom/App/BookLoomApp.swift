@@ -137,6 +137,13 @@ struct BookLoomApp: App {
         let bootstrap = Self.makeModelBootstrap()
         modelBootstrap = bootstrap
         let container = bootstrap.container
+        // Only the mirrored store can say what happened to a meeting.
+        let reconcilesReminders = bootstrap.presentation != .recovery
+            && !sampleDataEnabled && !Features.isRunningTests
+        if reconcilesReminders {
+            // Registered now, so the first import can't finish unobserved.
+            MeetingReminderScheduler.reconcileAfterImports(into: container)
+        }
         let cleanup = Task { @MainActor in
             guard bootstrap.presentation != .recovery else { return }
 
@@ -168,6 +175,9 @@ struct BookLoomApp: App {
                         Set(try container.mainContext.fetch(FetchDescriptor<BookClub>()).map(\.cloudZoneName))
                     }
                 )
+            }
+            if reconcilesReminders {
+                MeetingReminderScheduler.reconcileReminders(in: container, importFinished: false)
             }
             if !memberIdentity.isConfigured {
                 await BookLoomDataReset.retryPendingCloudKitCleanup(context: container.mainContext)
