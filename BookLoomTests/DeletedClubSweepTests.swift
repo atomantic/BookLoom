@@ -38,6 +38,7 @@ final class DeletedClubSweepTests: XCTestCase {
             deliveredIdentifiers: { all },
             removeDelivered: { self.removedDelivered += $0 },
             canSchedule: { false },
+            requestPermission: { false },
             add: { _ in }
         )
     }

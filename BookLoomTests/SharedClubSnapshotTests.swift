@@ -2676,13 +2676,15 @@ final class SharedClubSnapshotTests: XCTestCase {
         try ClubMeetingEditor.saveDetailsEdit(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_500)
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            scheduleReminders: { _, _ in }
         )
         meeting.completedAt = Date(timeIntervalSince1970: 6_500)
         try ClubMeetingEditor.saveCompletionToggle(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_550)
+            updatedAt: Date(timeIntervalSince1970: 2_550),
+            scheduleReminders: { _, _ in }
         )
         let lenaSnapshot = MemberShareSnapshotStore.snapshot(
             from: club, context: context,
@@ -2714,13 +2716,15 @@ final class SharedClubSnapshotTests: XCTestCase {
         try ClubMeetingEditor.saveCompletionToggle(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_500)
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            scheduleReminders: { _, _ in }
         )
         meeting.title = "Rescheduled Discussion"
         try ClubMeetingEditor.saveDetailsEdit(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_550)
+            updatedAt: Date(timeIntervalSince1970: 2_550),
+            scheduleReminders: { _, _ in }
         )
         let lenaSnapshot = MemberShareSnapshotStore.snapshot(
             from: club, context: context,
@@ -2742,7 +2746,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         try ClubMeetingEditor.saveCompletionToggle(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_700)
+            updatedAt: Date(timeIntervalSince1970: 2_700),
+            scheduleReminders: { _, _ in }
         )
         let reopenSnapshot = MemberShareSnapshotStore.snapshot(
             from: club, context: context,
@@ -3593,7 +3598,8 @@ final class SharedClubSnapshotTests: XCTestCase {
                 save: {
                     detailsSaveAttempts += 1
                     throw SimulatedSaveError.diskFull
-                }
+                },
+                scheduleReminders: { _, _ in }
             )
         ) { error in
             XCTAssertTrue(error is SimulatedSaveError)
@@ -3615,7 +3621,8 @@ final class SharedClubSnapshotTests: XCTestCase {
                 save: {
                     completionSaveAttempts += 1
                     throw SimulatedSaveError.diskFull
-                }
+                },
+                scheduleReminders: { _, _ in }
             )
         ) { error in
             XCTAssertTrue(error is SimulatedSaveError)
@@ -4124,6 +4131,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         var retries: [MeetingReminderChange] = []
         var failNextAdd = false
         var allowsScheduling = true
+        var allowsPermission = true
+        var permissionRequests = 0
 
         init(pending: [String]) {
             self.pending = pending
@@ -4136,6 +4145,10 @@ final class SharedClubSnapshotTests: XCTestCase {
                 deliveredIdentifiers: { self.delivered },
                 removeDelivered: { identifiers in self.delivered.removeAll(where: identifiers.contains) },
                 canSchedule: { self.allowsScheduling },
+                requestPermission: {
+                    self.permissionRequests += 1
+                    return self.allowsPermission
+                },
                 add: { request in
                     if self.failNextAdd {
                         self.failNextAdd = false
@@ -7479,6 +7492,89 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(club.name, "Sunday Pages")
     }
 
+    func test_offlineRatingAndNoteUploadedAfterRefreshNotifyOnce() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-OfflineActivity", in: context)
+        let discussionKey = BookLoomNotificationPreferences.discussionKey
+        let defaults = UserDefaults.standard
+        let previousPreference = defaults.object(forKey: discussionKey)
+        defaults.set(true, forKey: discussionKey)
+        defer { defaults.set(previousPreference, forKey: discussionKey) }
+
+        func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
+        let owner = MemberShareSnapshot(
+            capturedAt: at(1_000), authorMemberID: "member-owner", authorName: "Owner",
+            submissions: [
+                ownerSubmissionPayload(selectionID: "book-rated", title: "Rated Book"),
+                ownerSubmissionPayload(selectionID: "book-noted", title: "Noted Book")
+            ]
+        )
+        func merge(_ remote: [MemberShareSnapshot], at now: Date) throws -> [String] {
+            var events: [BookLoomNotificationEvent] = []
+            // This device's own state, both freshly captured and as published earlier.
+            let local = MemberShareSnapshot(capturedAt: now, authorMemberID: "member-eve", authorName: "Eve")
+            try MemberShareSnapshotStore.merge(
+                snapshots: remote + [local], localSnapshot: local, into: club, context: context,
+                localMemberID: "member-eve", now: now, notify: { events.append(contentsOf: $0) }
+            )
+            return events.filter { $0.kind == .discussion }.map(\.body)
+        }
+
+        XCTAssertEqual(try merge([owner], at: at(1_100)), [])
+        XCTAssertEqual(club.lastSharedSnapshotAt, at(1_000))
+        XCTAssertEqual(try merge([owner], at: at(1_300)), [])
+        XCTAssertEqual(club.lastSharedSnapshotAt, at(1_000), "No remote change must not move the cutoff")
+
+        // Alex rated at 1_050, before that refresh, but uploaded after it.
+        let rating = MemberShareSnapshot.RatingPayload(
+            submissionSelectionID: "book-rated", memberID: "member-alex", memberName: "Alex",
+            stars: 5, createdAt: at(1_050)
+        )
+        let alexRating = MemberShareSnapshot(
+            capturedAt: at(1_400), authorMemberID: "member-alex", authorName: "Alex", ratings: [rating]
+        )
+        XCTAssertEqual(try merge([owner, alexRating], at: at(1_500)), ["Rated Book has new ratings or notes."])
+        XCTAssertEqual(try merge([owner, alexRating], at: at(1_600)), [])
+
+        // Alex's note predates Carol's publish, which Eve imports first.
+        let carol = MemberShareSnapshot(capturedAt: at(1_800), authorMemberID: "member-carol", authorName: "Carol")
+        XCTAssertEqual(try merge([owner, alexRating, carol], at: at(1_900)), [])
+        let alexNote = MemberShareSnapshot(
+            capturedAt: at(2_000), authorMemberID: "member-alex", authorName: "Alex", ratings: [rating],
+            notes: [MemberShareSnapshot.NotePayload(
+                submissionSelectionID: "book-noted", memberID: "member-alex", memberName: "Alex",
+                text: "Good read", createdAt: at(1_700)
+            )]
+        )
+        XCTAssertEqual(try merge([owner, alexNote, carol], at: at(2_100)), ["Noted Book has new ratings or notes."])
+        XCTAssertEqual(try merge([owner, alexNote, carol], at: at(2_200)), [])
+    }
+
+    func test_ratingForAbsentBookDoesNotNotifyWhenItsAuthorRepublishes() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-OrphanActivity", in: context)
+        let discussionKey = BookLoomNotificationPreferences.discussionKey
+        let defaults = UserDefaults.standard
+        let previousPreference = defaults.object(forKey: discussionKey)
+        defaults.set(true, forKey: discussionKey)
+        defer { defaults.set(previousPreference, forKey: discussionKey) }
+        club.lastSharedSnapshotAt = Date(timeIntervalSince1970: 1_000)
+
+        let orphan = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000), authorMemberID: "member-alex", authorName: "Alex",
+            ratings: [MemberShareSnapshot.RatingPayload(
+                submissionSelectionID: "book-gone", memberID: "member-alex", memberName: "Alex",
+                stars: 4, createdAt: Date(timeIntervalSince1970: 500)
+            )]
+        )
+        var events: [BookLoomNotificationEvent] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [orphan], into: club, context: context, localMemberID: "member-eve",
+            now: Date(timeIntervalSince1970: 3_000), notify: { events.append(contentsOf: $0) }
+        )
+        XCTAssertFalse(events.contains { $0.kind == .discussion })
+    }
+
     func test_notificationsEmptyLocalMemberIDSuppressesEmptyAuthorActivity() {
         let defaults = UserDefaults.standard
         let previousValues = Dictionary(
@@ -7589,8 +7685,7 @@ final class SharedClubSnapshotTests: XCTestCase {
                     submissionSelectionID: nil
                 )
             ],
-            localMemberID: "",
-            sinceCapturedAt: Date(timeIntervalSince1970: 1_000)
+            localMemberID: ""
         )
 
         XCTAssertEqual(events.count, 1)

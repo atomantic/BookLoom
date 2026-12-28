@@ -299,7 +299,6 @@ struct ScheduleMeetingView: View {
                 actorMemberID: memberIdentity.memberID,
                 actorMemberName: memberIdentity.name
             )
-            MeetingReminderScheduler.scheduleReminders(for: meeting, zoneName: club.cloudZoneName)
         } catch {
             meetingLogger.error("Failed to update meeting: \(error.localizedDescription)")
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
@@ -539,8 +538,6 @@ struct MeetingDetailView: View {
                 actorMemberID: memberIdentity.memberID,
                 actorMemberName: memberIdentity.name
             )
-            // Completing cancels pending reminders; reopening restores future ones.
-            MeetingReminderScheduler.scheduleReminders(for: meeting, zoneName: club.cloudZoneName)
         } catch {
             meetingLogger.error("Failed to save meeting completion: \(error.localizedDescription)")
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."

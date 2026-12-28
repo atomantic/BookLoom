@@ -570,7 +570,8 @@ final class ClubLogisticsTests: XCTestCase {
 
         draft.write(to: meeting, fallbackHostName: "Maya")
         try ClubMeetingEditor.saveDetailsEdit(
-            meeting, in: club, context: context, actorMemberID: "maya", actorMemberName: "Maya"
+            meeting, in: club, context: context, actorMemberID: "maya", actorMemberName: "Maya",
+            scheduleReminders: { _, _ in }
         )
 
         XCTAssertEqual(meeting.scheduledAt, Date(timeIntervalSince1970: 90_000))
