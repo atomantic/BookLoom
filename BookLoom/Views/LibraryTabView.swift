@@ -204,8 +204,8 @@ struct LibraryTabView: View {
         }
         switch filter {
         case .all: return "Scan or add books to track owned copies, wishlist titles, loans, and read history."
-        case .owned: return "Add a book with I own this turned on to build your owned shelf."
-        case .wishlist: return "Add a book and toggle I want to own this to track titles you want to acquire."
+        case .owned: return "Mark a book as Owned to see it here."
+        case .wishlist: return "Mark a book as Wishlist to track titles you want to get."
         case .loaned: return "Books you mark as loaned will show up here."
         }
     }

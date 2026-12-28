@@ -551,7 +551,7 @@ private struct ModelStoreRecoveryView: View {
         ContentUnavailableView {
             Label("BookLoom couldn't open your library", systemImage: "externaldrive.badge.exclamationmark")
         } description: {
-            Text("Your library is read-only and unavailable because its database could not be opened. Quit BookLoom, make sure this device has free storage and iCloud Drive is available, then reopen the app.\n\n\(errorMessage)")
+            Text("Your library is unavailable because its database could not be opened. Quit BookLoom, make sure this device has free storage and iCloud Drive is available, then reopen the app.\n\n\(errorMessage)")
         }
         .padding(32)
     }

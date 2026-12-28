@@ -257,7 +257,7 @@ private struct PendingImportInboxSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle(title: "Imports", detail: "\(inbox.pending.count)")
-            Text("Books you shared from Goodreads are waiting in Imports. Tap a row to save it to your Shelf, or create a club to add it to a club too.")
+            Text("Books you shared from Goodreads are waiting in Imports. Select a row to save it to your Shelf, or create a club to add it to a club too.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -99,7 +99,7 @@ struct ImportDetailsStatusText: View {
     @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
 
     var body: some View {
-        Text(goodreadsInbox.isFetching(url) ? "Fetching from Goodreads…" : "Details didn't load. Tap to try again.")
+        Text(goodreadsInbox.isFetching(url) ? "Fetching from Goodreads…" : "Details didn't load. Select to try again.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(2)
