@@ -59,20 +59,35 @@ enum DuplicateRowCombiner {
                 guard let (kept, copies) = pass.choose(from: rows, itemID: "\(zone)") else { continue }
                 keptClubs.append(kept)
                 for copy in copies {
-                    adoptNewerState(from: copy, into: kept)
-                    let copyID = copy.persistentModelID
-                    try pass.children(#Predicate<BookSubmission> { $0.bookClub?.persistentModelID == copyID }, copy.submissions)
-                        .forEach { $0.bookClub = kept }
-                    try pass.children(#Predicate<ClubMeeting> { $0.bookClub?.persistentModelID == copyID }, copy.meetings)
-                        .forEach { $0.bookClub = kept }
-                    try pass.children(#Predicate<SelectionPoll> { $0.bookClub?.persistentModelID == copyID }, copy.selectionPolls)
-                        .forEach { $0.bookClub = kept }
+                    try moveContent(from: copy, into: kept, pass: pass)
                 }
             }
         }
         for club in keptClubs {
             try combineItems(in: club, context: context, launch: launch)
         }
+    }
+
+    /// Removes `club` when another row holds the same club, after moving its
+    /// content there. The CloudKit zone stays in use, so nothing outside the
+    /// store changes. Returns the row kept, or nil if `club` is the only one.
+    static func removeCopy(
+        _ club: BookClub, context: ModelContext, save: (() throws -> Void)? = nil
+    ) throws -> BookClub? {
+        // Rows without a zone are unrelated clubs, not copies of one.
+        guard !club.cloudZoneName.isEmpty else { return nil }
+        let others = try context.fetch(FetchDescriptor<BookClub>()).filter {
+            $0.persistentModelID != club.persistentModelID && !$0.isDeleted
+                && $0.cloudZoneName == club.cloudZoneName && $0.ownerUserRecordName == club.ownerUserRecordName
+        }
+        // The smallest key is also the row `combineClubs` would keep.
+        guard let kept = others.min(by: { $0.mirrorKey < $1.mirrorKey }) else { return nil }
+        var pass = Pass(context: context, launch: .current, save: save)
+        try pass.perform { pass in
+            try moveContent(from: club, into: kept, pass: pass)
+            pass.discard(club)
+        }
+        return kept
     }
 
     /// Combines the club's repeated books, prompts, polls and meetings.
@@ -141,6 +156,17 @@ enum DuplicateRowCombiner {
     }
 
     // MARK: - Moving content to the kept row
+
+    private static func moveContent(from copy: BookClub, into kept: BookClub, pass: Pass) throws {
+        adoptNewerState(from: copy, into: kept)
+        let copyID = copy.persistentModelID
+        try pass.children(#Predicate<BookSubmission> { $0.bookClub?.persistentModelID == copyID }, copy.submissions)
+            .forEach { $0.bookClub = kept }
+        try pass.children(#Predicate<ClubMeeting> { $0.bookClub?.persistentModelID == copyID }, copy.meetings)
+            .forEach { $0.bookClub = kept }
+        try pass.children(#Predicate<SelectionPoll> { $0.bookClub?.persistentModelID == copyID }, copy.selectionPolls)
+            .forEach { $0.bookClub = kept }
+    }
 
     private static func combine(_ copy: BookSubmission, into kept: BookSubmission, limit: Date, pass: Pass) throws {
         func lastStatusChange(_ submission: BookSubmission) -> Date {
@@ -298,6 +324,11 @@ private struct Pass {
             context.rollbackFailedSave()
             throw error
         }
+    }
+
+    /// Deletes `row` once `perform` has saved what moved off it.
+    mutating func discard(_ row: any MirroredRow) {
+        losers.append(row)
     }
 
     /// The row to keep and the copies to delete, or nil when there is nothing to
