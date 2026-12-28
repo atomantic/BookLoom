@@ -215,10 +215,15 @@ final class GoodreadsImportInbox {
         }
     }
 
+    /// Whether a background fetch for this link is queued or running.
+    func isFetching(_ url: URL) -> Bool {
+        prefetching.contains(url)
+    }
+
     /// Idempotent: callers can fire this on every foreground without worrying
-    /// about duplicate work — entries already in flight or marked failed this
-    /// session are skipped. Failures are forgotten on relaunch (the common
-    /// recovery case after a network hiccup). Runs serially in a single Task
+    /// about duplicate work — entries already in flight are skipped. Network and
+    /// server failures are retried by the next call; pages that can't be read
+    /// are skipped until relaunch. Runs serially in a single Task
     /// to avoid both fan-out rate-limits and read-modify-write contention on
     /// the App-Group blob.
     func prefetchAll(metadataService: BookMetadataService = BookMetadataService()) {
@@ -293,11 +298,20 @@ final class GoodreadsImportInbox {
                 spliceInPlace(resolved)
             }
         } catch {
-            if !Task.isCancelled, prefetchGeneration == generation {
+            if !Task.isCancelled, prefetchGeneration == generation, Self.isPermanentFailure(error) {
                 failedThisSession.insert(url)
             }
             let nsError = error as NSError
             Self.logger.error("⚠️ Prefetch failed for \(url.absoluteString, privacy: .private) (\(nsError.domain, privacy: .public):\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    /// True when asking again soon can't help. Anything else, such as being
+    /// offline or a server error, is worth another try.
+    private static func isPermanentFailure(_ error: Error) -> Bool {
+        switch error as? BookMetadataError {
+        case .goodreadsParseFailed, .invalidGoodreadsURL: true
+        default: false
         }
     }
 
