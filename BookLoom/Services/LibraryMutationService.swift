@@ -72,74 +72,21 @@ enum LibraryMutationService {
         )
     }
 
-    private static func effectiveExternalID(
-        for item: SharedImportInbox.PendingImport,
-        candidate: BookMetadataCandidate
-    ) -> String? {
-        if let candidateExternalID = candidate.externalID.trimmedOrNil {
-            return candidateExternalID
-        }
-        guard item.externalProvider?.trimmedOrNil == candidate.provider.rawValue else {
-            return nil
-        }
-        return item.externalID?.trimmedOrNil
-    }
-
     private static func existingBook(
         sourceURLString: String,
         provider: String?,
         externalID: String?,
         context: ModelContext
     ) throws -> LibraryBook? {
-        if let provider, let externalID {
-            if let exactMatch = try firstBook(
-                #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
-                context: context
-            ) {
-                return exactMatch
-            }
-            let paddedMatches = try books(
-                #Predicate { $0.externalID.contains(externalID) },
-                context: context
-            )
-            if let legacyMatch = paddedMatches.first(where: {
-                $0.externalProvider.trimmedOrNil == provider
-                    && $0.externalID.trimmedOrNil == externalID
-            }) {
-                return legacyMatch
-            }
+        if let provider, let externalID,
+           let exact = try firstBook(
+               #Predicate { $0.externalProvider == provider && $0.externalID == externalID },
+               context: context
+           ) {
+            return exact
         }
-
         guard !sourceURLString.isEmpty else { return nil }
-        let urlMatches = try books(#Predicate { $0.sourceURLString == sourceURLString }, context: context)
-        let compatibleMatches = urlMatches.filter { book in
-            if let provider,
-               let existingProvider = book.externalProvider.trimmedOrNil,
-               existingProvider != provider {
-                return false
-            }
-            if let externalID,
-               let existingExternalID = book.externalID.trimmedOrNil,
-               existingExternalID != externalID {
-                return false
-            }
-            return true
-        }
-        let distinctProviders = Set(compatibleMatches.compactMap { $0.externalProvider.trimmedOrNil })
-        let distinctExternalIDs = Set(compatibleMatches.compactMap { $0.externalID.trimmedOrNil })
-        guard distinctProviders.count <= 1, distinctExternalIDs.count <= 1 else {
-            if externalID == nil {
-                let idLessMatches = compatibleMatches.filter {
-                    $0.externalID.trimmedOrNil == nil
-                        && (provider == nil
-                            || $0.externalProvider.trimmedOrNil == nil
-                            || $0.externalProvider.trimmedOrNil == provider)
-                }
-                return idLessMatches.count == 1 ? idLessMatches.first : nil
-            }
-            return nil
-        }
-        return compatibleMatches.first
+        return try firstBook(#Predicate { $0.sourceURLString == sourceURLString }, context: context)
     }
 
     private static func books(
@@ -226,7 +173,7 @@ enum LibraryMutationService {
         now: Date
     ) throws -> LibraryBook? {
         let candidateProvider = candidate.provider.rawValue
-        let resolvedExternalID = effectiveExternalID(for: pendingItem, candidate: candidate)
+        let resolvedExternalID = candidate.externalID.trimmedOrNil
         let normalizedExternalID = resolvedExternalID ?? ""
         let candidateBook = LibraryBook(
             title: candidate.title,
@@ -252,15 +199,10 @@ enum LibraryMutationService {
         if saveToShelf {
             if let existing = existingShelfBook {
                 existing.didRead = existing.didRead || asRead
-                if let externalID = resolvedExternalID {
-                    let existingProvider = existing.externalProvider.trimmedOrNil
-                    let existingExternalID = existing.externalID.trimmedOrNil
-                    let providerCompatible = existingProvider == nil || existingProvider == candidateProvider
-                    let externalIDCompatible = existingExternalID == nil || existingExternalID == externalID
-                    if providerCompatible && externalIDCompatible {
-                        existing.externalProvider = candidateProvider
-                        existing.externalID = externalID
-                    }
+                // Only a Shelf book saved before its details loaded has no provider yet.
+                if let externalID = resolvedExternalID, existing.externalProvider.trimmedOrNil == nil {
+                    existing.externalProvider = candidateProvider
+                    existing.externalID = externalID
                 }
                 existing.updatedAt = now
                 savedBook = existing
