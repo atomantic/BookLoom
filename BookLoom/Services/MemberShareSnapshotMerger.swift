@@ -15,6 +15,15 @@ private struct ModelContextMemberShareLocalFetcher: MemberShareLocalFetching {
     }
 }
 
+private extension PersistentModel {
+    /// SwiftData marks a row as changed on every assignment, even of an equal value,
+    /// which redraws views and uploads the row again. Pass the final value: writing an
+    /// intermediate one and then restoring it still marks the row.
+    func update<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<Self, Value>, to value: Value) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+}
+
 extension MemberShareSnapshotStore {
     /// Additive merge. Reconciles SwiftData rows with the union of all member
     /// snapshots. Local items authored by `localMemberID` are preserved as-is
@@ -43,7 +52,7 @@ extension MemberShareSnapshotStore {
         let remoteSnapshots = incomingRemoteSnapshots.map { $0.droppingObjectsWithBlankIDs() }
         let localSnapshot = incomingLocalSnapshot?.droppingObjectsWithBlankIDs()
         let allSnapshots = localSnapshot.map { remoteSnapshots + [$0] } ?? remoteSnapshots
-        applyClubMetadata(
+        let publishedName = applyClubMetadata(
             from: allSnapshots, remoteSnapshots: remoteSnapshots, to: club, localMemberID: localMemberID,
             reactivatedMemberIDs: reactivatedMemberIDs, retiredAdminMemberIDs: retiredAdminMemberIDs
         )
@@ -51,7 +60,9 @@ extension MemberShareSnapshotStore {
             for: club, allSnapshots: allSnapshots, remoteSnapshots: remoteSnapshots,
             localMemberID: localMemberID, preservingMemberIDs: preservingMemberIDs
         )
-        reconcileClubNameProposals(for: club, members: members, localMemberID: localMemberID, now: now)
+        reconcileClubNameProposals(
+            for: club, publishedName: publishedName, members: members, localMemberID: localMemberID, now: now
+        )
 
         var index = try fetchLocalClubIndex(
             for: club, using: localFetcher ?? ModelContextMemberShareLocalFetcher(context: context)
@@ -181,6 +192,12 @@ extension MemberShareSnapshotStore {
         let newNotes: [MemberShareSnapshot.NotePayload]
     }
 
+    /// The owner-published name and its version, applied together with any admin proposal.
+    private struct PublishedName {
+        let name: String
+        let updatedAt: Date
+    }
+
     private static func applyClubMetadata(
         from allSnapshots: [MemberShareSnapshot],
         remoteSnapshots: [MemberShareSnapshot],
@@ -188,31 +205,31 @@ extension MemberShareSnapshotStore {
         localMemberID: String,
         reactivatedMemberIDs: Set<String>,
         retiredAdminMemberIDs: Set<String>
-    ) {
+    ) -> PublishedName? {
         let metaSnapshots = allSnapshots.filter { $0.clubMeta != nil }
-        applyPublishedClubName(from: metaSnapshots, remoteSnapshots: remoteSnapshots, to: club, localMemberID: localMemberID)
+        let publishedName = applyPublishedClubName(
+            from: metaSnapshots, remoteSnapshots: remoteSnapshots, to: club, localMemberID: localMemberID
+        )
+        var nextAdmins = club.adminMemberIDs
+        var nextRemoved = club.removedMemberIDs
         if let metaSnapshot = metaSnapshots
             .max(by: { $0.clubMetaVersion < $1.clubMetaVersion }),
            let meta = metaSnapshot.clubMeta {
-            if club.createdAt != meta.createdAt { club.createdAt = meta.createdAt }
+            club.update(\.createdAt, to: meta.createdAt)
             if club.cloudZoneName.isEmpty {
-                club.cloudZoneName = meta.cloudZoneName
+                club.update(\.cloudZoneName, to: meta.cloudZoneName)
             }
-            let participants = max(1, meta.shareParticipantCount)
-            if club.shareParticipantCount != participants { club.shareParticipantCount = participants }
-            if let creator = meta.creatorMemberID?.trimmedOrNil, club.creatorMemberID != creator {
-                club.creatorMemberID = creator
+            club.update(\.shareParticipantCount, to: max(1, meta.shareParticipantCount))
+            if let creator = meta.creatorMemberID?.trimmedOrNil {
+                club.update(\.creatorMemberID, to: creator)
             }
             if let admins = meta.adminMemberIDs {
-                let nextAdmins = Set(admins.filter { !$0.isEmpty })
-                if club.adminMemberIDs != nextAdmins { club.adminMemberIDs = nextAdmins }
+                nextAdmins = Set(admins.filter { !$0.isEmpty })
             }
             if let removed = meta.removedMemberIDs {
-                let nextRemoved = Set(removed.filter { !$0.isEmpty })
-                if club.removedMemberIDs != nextRemoved { club.removedMemberIDs = nextRemoved }
+                nextRemoved = Set(removed.filter { !$0.isEmpty })
             }
-            let nextMetaUpdatedAt = meta.metadataUpdatedAt ?? metaSnapshot.capturedAt
-            if club.clubMetaUpdatedAt != nextMetaUpdatedAt { club.clubMetaUpdatedAt = nextMetaUpdatedAt }
+            club.update(\.clubMetaUpdatedAt, to: meta.metadataUpdatedAt ?? metaSnapshot.capturedAt)
             // Identity bindings are applied only by
             // `MemberSnapshotAuthorization`, after CloudKit provenance has
             // authenticated this metadata. Applying decoded values here would
@@ -224,21 +241,17 @@ extension MemberShareSnapshotStore {
         // that an accepted CloudKit participant matches the removed identity.
         // Apply this after remote ClubMeta so a stale owner snapshot carrying
         // the old tombstones cannot immediately overwrite the reactivation.
-        if club.isShareOwner, !reactivatedMemberIDs.isEmpty {
-            var nextRemoved = club.removedMemberIDs
-            nextRemoved.subtract(reactivatedMemberIDs)
-            club.removedMemberIDs = nextRemoved
-        }
+        if club.isShareOwner { nextRemoved.subtract(reactivatedMemberIDs) }
 
         // Only owner-side authorization can prune admin designations for
         // participants who left the share. Apply this after remote ClubMeta so
         // the owner's previous snapshot cannot immediately restore the departed
         // admin before the pruned metadata is republished.
-        if club.isShareOwner, !retiredAdminMemberIDs.isEmpty {
-            var nextAdmins = club.adminMemberIDs
-            nextAdmins.subtract(retiredAdminMemberIDs)
-            club.adminMemberIDs = nextAdmins
-        }
+        if club.isShareOwner { nextAdmins.subtract(retiredAdminMemberIDs) }
+
+        club.update(\.adminMemberIDs, to: nextAdmins)
+        club.update(\.removedMemberIDs, to: nextRemoved)
+        return publishedName
     }
 
     private static func applyPublishedClubName(
@@ -246,7 +259,7 @@ extension MemberShareSnapshotStore {
         remoteSnapshots: [MemberShareSnapshot],
         to club: BookClub,
         localMemberID: String
-    ) {
+    ) -> PublishedName? {
         let previousOwnerVersion = club.ownerPublishedNameUpdatedAt
         let previousName = club.name
         let previousNameUpdatedAt = club.nameUpdatedAt
@@ -283,13 +296,11 @@ extension MemberShareSnapshotStore {
                         club.pendingNameProposalBaseUpdatedAt = nil
                     }
                 }
-                if club.name != nameMeta.name { club.name = nameMeta.name }
-                club.ownerPublishedNameUpdatedAt = nextNameUpdatedAt
-                if club.nameUpdatedAt != nextNameUpdatedAt { club.nameUpdatedAt = nextNameUpdatedAt }
+                club.update(\.ownerPublishedNameUpdatedAt, to: nextNameUpdatedAt)
                 if club.isOwner {
-                    club.lastAdoptedNameProposalProposerID = nameMeta.adoptedNameProposal?.proposerMemberID
-                    club.lastAdoptedNameProposalUpdatedAt = nameMeta.adoptedNameProposal?.updatedAt
-                    club.lastAdoptedNameProposalBaseUpdatedAt = nameMeta.adoptedNameProposal?.baseNameUpdatedAt
+                    club.update(\.lastAdoptedNameProposalProposerID, to: nameMeta.adoptedNameProposal?.proposerMemberID)
+                    club.update(\.lastAdoptedNameProposalUpdatedAt, to: nameMeta.adoptedNameProposal?.updatedAt)
+                    club.update(\.lastAdoptedNameProposalBaseUpdatedAt, to: nameMeta.adoptedNameProposal?.baseNameUpdatedAt)
                 }
                 if club.pendingNameProposalName != nil,
                    let proposalBase = club.pendingNameProposalBaseUpdatedAt,
@@ -310,11 +321,13 @@ extension MemberShareSnapshotStore {
                         // Older owner client published a new name version without an
                         // adoption receipt. Preserve the draft for explicit confirmation
                         // while clearing its base so it cannot auto-publish.
-                        club.pendingNameProposalBaseUpdatedAt = nil
+                        club.update(\.pendingNameProposalBaseUpdatedAt, to: nil)
                     }
                 }
+                return PublishedName(name: nameMeta.name, updatedAt: nextNameUpdatedAt)
             }
         }
+        return nil
     }
 
     private static func activeMergeMembers(
@@ -355,7 +368,7 @@ extension MemberShareSnapshotStore {
     }
 
     private static func reconcileClubNameProposals(
-        for club: BookClub, members: MergeMembers, localMemberID: String, now: Date
+        for club: BookClub, publishedName: PublishedName?, members: MergeMembers, localMemberID: String, now: Date
     ) {
         // Versioned proposals carry the owner's `ClubMeta.nameUpdatedAt` they
         // were based on (`baseNameUpdatedAt`). Accept them only when that base
@@ -401,18 +414,25 @@ extension MemberShareSnapshotStore {
                 .max { isEarlierNameProposal($0, $1, now: now) }
             : nil
 
+        // A proposal replaces the published name. Choose before writing, so a proposal
+        // that is still pending does not rewrite the club on every merge.
+        var name = publishedName?.name ?? club.name
+        var nameUpdatedAt = publishedName?.updatedAt ?? club.nameUpdatedAt
         if let proposal = bestVersionedProposal {
-            club.name = proposal.name
+            name = proposal.name
             if club.isOwner {
                 club.lastAdoptedNameProposalProposerID = proposal.proposerMemberID
                 club.lastAdoptedNameProposalUpdatedAt = proposal.updatedAt
                 club.lastAdoptedNameProposalBaseUpdatedAt = proposal.baseNameUpdatedAt
+                // Advance from the published version, which may be ahead of the stored one.
+                club.update(\.nameUpdatedAt, to: nameUpdatedAt)
                 club.advanceNameUpdatedAt(now: now)
                 club.advanceClubMetaUpdatedAt(now: now)
+                nameUpdatedAt = club.nameUpdatedAt
             }
         } else if let proposal = bestLegacyProposal {
-            club.name = proposal.name
-            club.nameUpdatedAt = proposal.updatedAt
+            name = proposal.name
+            nameUpdatedAt = proposal.updatedAt
             if club.isOwner {
                 club.lastAdoptedNameProposalProposerID = proposal.proposerMemberID
                 club.lastAdoptedNameProposalUpdatedAt = proposal.updatedAt
@@ -421,7 +441,9 @@ extension MemberShareSnapshotStore {
                 club.advanceClubMetaUpdatedAt(now: now)
             }
         }
-        club.shareIsActive = true
+        club.update(\.name, to: name)
+        club.update(\.nameUpdatedAt, to: nameUpdatedAt)
+        club.update(\.shareIsActive, to: true)
     }
 
     private static func fetchLocalClubIndex(
@@ -650,6 +672,7 @@ extension MemberShareSnapshotStore {
         }
 
         // 4. Upsert submissions.
+        var mergedPicks: [PersistentIdentifier: PickState] = [:]
         for (selectionID, payload) in canonical.canonicalSubmissions {
             if deletedSubmissionIDs.contains(selectionID) { continue }
             let submission: BookSubmission
@@ -662,42 +685,36 @@ extension MemberShareSnapshotStore {
                 club.addSubmission(submission)
                 index.submissionsByID[selectionID] = submission
             }
-            submission.selectionID = payload.selectionID
-            submission.title = payload.title
-            submission.author = payload.author
-            submission.isbn = payload.isbn
-            submission.submittedBy = payload.submittedBy
-            submission.submittedByMemberID = payload.submittedByMemberID
-            submission.submittedAt = payload.submittedAt
-            submission.bookDescription = payload.bookDescription
-            submission.publishedYear = payload.publishedYear
-            submission.coverURL = payload.coverURL
-            submission.externalProvider = payload.externalProvider
-            submission.externalID = payload.externalID
-            submission.coverData = nil
-
-            if let latestDetails = canonical.latestDetailsOverridesByID[selectionID] {
-                submission.title = latestDetails.title
-                submission.author = latestDetails.author
-                submission.isbn = latestDetails.isbn
-                submission.bookDescription = latestDetails.bookDescription
-                submission.publishedYear = latestDetails.publishedYear
-                submission.coverURL = latestDetails.coverURL
-                submission.externalProvider = latestDetails.externalProvider
-                submission.externalID = latestDetails.externalID
-                submission.coverData = nil
-            }
+            submission.update(\.selectionID, to: payload.selectionID)
+            submission.update(\.submittedBy, to: payload.submittedBy)
+            submission.update(\.submittedByMemberID, to: payload.submittedByMemberID)
+            submission.update(\.submittedAt, to: payload.submittedAt)
+            let details = canonical.latestDetailsOverridesByID[selectionID]
+            submission.update(\.title, to: details?.title ?? payload.title)
+            submission.update(\.author, to: details?.author ?? payload.author)
+            submission.update(\.isbn, to: details?.isbn ?? payload.isbn)
+            submission.update(\.bookDescription, to: details?.bookDescription ?? payload.bookDescription)
+            // An edit can clear the year, so a missing value must not fall back to the author's.
+            submission.update(\.publishedYear, to: details == nil ? payload.publishedYear : details?.publishedYear)
+            submission.update(\.coverURL, to: details?.coverURL ?? payload.coverURL)
+            submission.update(\.externalProvider, to: details?.externalProvider ?? payload.externalProvider)
+            submission.update(\.externalID, to: details?.externalID ?? payload.externalID)
+            submission.update(\.coverData, to: nil)
 
             if let latest = canonical.latestStatusOverridesByID[selectionID] {
-                submission.statusRaw = latest.statusRaw
                 // A pick cannot postdate the action that recorded it. Drop an impossible date
                 // rather than clamping it, which would make it the newest pick on every merge.
-                submission.pickedAt = latest.pickedAt.flatMap { $0 <= latest.occurredAt ? $0 : nil }
-                submission.completedAt = latest.completedAt
+                mergedPicks[submission.persistentModelID] = PickState(
+                    statusRaw: latest.statusRaw,
+                    pickedAt: latest.pickedAt.flatMap { $0 <= latest.occurredAt ? $0 : nil },
+                    completedAt: latest.completedAt
+                )
             } else {
-                submission.statusRaw = payload.initialStatusRaw
-                submission.pickedAt = payload.initialPickedAt.flatMap { $0 <= maxPickDate ? $0 : nil }
-                submission.completedAt = payload.initialCompletedAt
+                mergedPicks[submission.persistentModelID] = PickState(
+                    statusRaw: payload.initialStatusRaw,
+                    pickedAt: payload.initialPickedAt.flatMap { $0 <= maxPickDate ? $0 : nil },
+                    completedAt: payload.initialCompletedAt
+                )
             }
             if submission.bookClub?.persistentModelID != clubID {
                 club.addSubmission(submission)
@@ -712,7 +729,9 @@ extension MemberShareSnapshotStore {
             context.delete(sub)
         }
 
-        reconcileCurrentPicks(in: club.allSubmissions.filter(\.isAttachedToContext), maxPickDate: maxPickDate)
+        applyPickStates(
+            mergedPicks, to: club.allSubmissions.filter(\.isAttachedToContext), maxPickDate: maxPickDate
+        )
 
         // 6. Delete prompts that are gone and extra rows sharing a promptID,
         //    then upsert.
@@ -741,39 +760,59 @@ extension MemberShareSnapshotStore {
                 prompt = existing
             } else {
                 prompt = DiscussionPrompt()
-                prompt.mirrorKey = MirrorKey.make()
+                prompt.update(\.mirrorKey, to: MirrorKey.make())
                 context.insert(prompt)
             }
-            prompt.promptID = payload.promptID
-            prompt.question = payload.question
-            prompt.orderIndex = payload.orderIndex
-            prompt.sourceRaw = payload.sourceRaw
-            prompt.createdAt = payload.createdAt
-            prompt.isArchived = payload.isArchived
-            prompt.createdByMemberID = payload.createdByMemberID
-            prompt.submission = parent
+            prompt.update(\.promptID, to: payload.promptID)
+            prompt.update(\.question, to: payload.question)
+            prompt.update(\.orderIndex, to: payload.orderIndex)
+            prompt.update(\.sourceRaw, to: payload.sourceRaw)
+            prompt.update(\.createdAt, to: payload.createdAt)
+            prompt.update(\.isArchived, to: payload.isArchived)
+            prompt.update(\.createdByMemberID, to: payload.createdByMemberID)
+            prompt.update(\.submission, to: parent)
         }
         return deletedCoverURLs
     }
 
-    private static func reconcileCurrentPicks(in submissions: [BookSubmission], maxPickDate: Date) {
+    private struct PickState {
+        var statusRaw: String
+        var pickedAt: Date?
+        var completedAt: Date?
+
+        var status: BookSubmissionStatus { BookSubmissionStatus(rawValue: statusRaw) ?? .proposed }
+    }
+
+    /// Writes the merged status of each book, leaving only the newest pick current. A
+    /// superseded pick is resolved here, before any write, so it is not set and reverted.
+    private static func applyPickStates(
+        _ mergedPicks: [PersistentIdentifier: PickState], to submissions: [BookSubmission], maxPickDate: Date
+    ) {
+        let picks = submissions.map { submission in
+            (submission: submission, state: mergedPicks[submission.persistentModelID] ?? PickState(
+                statusRaw: submission.statusRaw, pickedAt: submission.pickedAt, completedAt: submission.completedAt
+            ))
+        }
         // Member-controlled and preserved local dates past the limit must not outrank real picks.
-        func pickOrder(_ submission: BookSubmission) -> (Date, String) {
-            let date = [submission.pickedAt, submission.submittedAt].lazy
+        func pickOrder(_ pick: (submission: BookSubmission, state: PickState)) -> (Date, String) {
+            let date = [pick.state.pickedAt, pick.submission.submittedAt].lazy
                 .compactMap { $0 }
                 .first { $0 <= maxPickDate }
-            return (date ?? .distantPast, submission.selectionID)
+            return (date ?? .distantPast, pick.submission.selectionID)
         }
         // Completing the winning pick preserves its place in the ordering,
         // so replaying a superseded pick cannot make it current again.
-        let newestPick = submissions.lazy.filter {
-            $0.status == .current
-                || ($0.status == .completed && $0.pickedAt.map { $0 <= maxPickDate } == true)
-        }.max { pickOrder($0) < pickOrder($1) }
-        for submission in submissions where submission.status == .current && submission !== newestPick {
-            submission.status = .proposed
-            submission.pickedAt = nil
-            submission.completedAt = nil
+        let newestPick = picks.lazy.filter {
+            $0.state.status == .current
+                || ($0.state.status == .completed && $0.state.pickedAt.map { $0 <= maxPickDate } == true)
+        }.max { pickOrder($0) < pickOrder($1) }?.submission
+        for (submission, var state) in picks {
+            if state.status == .current, submission !== newestPick {
+                state = PickState(statusRaw: BookSubmissionStatus.proposed.rawValue)
+            }
+            submission.update(\.statusRaw, to: state.statusRaw)
+            submission.update(\.pickedAt, to: state.pickedAt)
+            submission.update(\.completedAt, to: state.completedAt)
         }
     }
 
@@ -858,12 +897,12 @@ extension MemberShareSnapshotStore {
             remoteOverrides: remoteOverrides,
             maxRevisionDate: maxOverrideRevisionDate
         )
-        poll.pollID = payload.pollID
-        poll.createdByMemberID = payload.createdByMemberID
-        poll.title = payload.title
-        poll.createdAt = payload.createdAt
-        poll.closesAt = payload.closesAt
-        poll.isAnonymousResults = payload.isAnonymousResults
+        poll.update(\.pollID, to: payload.pollID)
+        poll.update(\.createdByMemberID, to: payload.createdByMemberID)
+        poll.update(\.title, to: payload.title)
+        poll.update(\.createdAt, to: payload.createdAt)
+        poll.update(\.closesAt, to: payload.closesAt)
+        poll.update(\.isAnonymousResults, to: payload.isAnonymousResults)
         // Preserve accepted versioned state over unversioned legacy payloads
         // or rejected future-dated/invalid canonical states. When retaining
         // a newer closed state, only update candidateIDsRaw if the incoming
@@ -876,23 +915,23 @@ extension MemberShareSnapshotStore {
             )
         )
         if shouldApplyCanonicalPoll {
-            poll.candidateIDsRaw = payload.candidateIDsRaw
-            poll.statusRaw = payload.statusRaw
-            poll.winnerSubmissionID = payload.winnerSubmissionID
-            poll.statusUpdatedAt = payloadRevision?.updatedAt
-            poll.statusUpdatedByMemberID = payloadRevision?.actorMemberID
+            poll.update(\.candidateIDsRaw, to: payload.candidateIDsRaw)
+            poll.update(\.statusRaw, to: payload.statusRaw)
+            poll.update(\.winnerSubmissionID, to: payload.winnerSubmissionID)
+            poll.update(\.statusUpdatedAt, to: payloadRevision?.updatedAt)
+            poll.update(\.statusUpdatedByMemberID, to: payloadRevision?.actorMemberID)
         } else if isNewPoll {
-            poll.candidateIDsRaw = payload.candidateIDsRaw
-            poll.statusRaw = SelectionPollStatus.open.rawValue
-            poll.winnerSubmissionID = ""
-            poll.statusUpdatedAt = nil
-            poll.statusUpdatedByMemberID = nil
+            poll.update(\.candidateIDsRaw, to: payload.candidateIDsRaw)
+            poll.update(\.statusRaw, to: SelectionPollStatus.open.rawValue)
+            poll.update(\.winnerSubmissionID, to: "")
+            poll.update(\.statusUpdatedAt, to: nil)
+            poll.update(\.statusUpdatedByMemberID, to: nil)
         } else if BookClub.isValidPollState(
             statusRaw: poll.statusRaw,
             winnerSubmissionID: poll.winnerSubmissionID,
             candidateIDsRaw: payload.candidateIDsRaw
         ) {
-            poll.candidateIDsRaw = payload.candidateIDsRaw
+            poll.update(\.candidateIDsRaw, to: payload.candidateIDsRaw)
         }
     }
 
@@ -916,10 +955,10 @@ extension MemberShareSnapshotStore {
             by: BookClub.pollValueKey(statusRaw: poll.statusRaw, winnerSubmissionID: poll.winnerSubmissionID)
                 < BookClub.pollValueKey(statusRaw: latest.statusRaw, winnerSubmissionID: latest.winnerSubmissionID)
         ) else { return }
-        poll.statusRaw = latest.statusRaw
-        poll.winnerSubmissionID = latest.winnerSubmissionID
-        poll.statusUpdatedAt = latest.updatedAt
-        poll.statusUpdatedByMemberID = latest.actorMemberID
+        poll.update(\.statusRaw, to: latest.statusRaw)
+        poll.update(\.winnerSubmissionID, to: latest.winnerSubmissionID)
+        poll.update(\.statusUpdatedAt, to: latest.updatedAt)
+        poll.update(\.statusUpdatedByMemberID, to: latest.actorMemberID)
     }
 
     private static func reconcileMeetings(
@@ -964,7 +1003,7 @@ extension MemberShareSnapshotStore {
                 payload, to: meeting, isNewMeeting: isNewMeeting, payloadHasFutureDetails: payloadHasFutureDetails,
                 remoteOverrides: remoteOverridesByID[meetingID] ?? [], maxOverrideRevisionDate: maxOverrideRevisionDate
             )
-            meeting.bookSubmission = payload.submissionSelectionID.flatMap { index.submissionsByID[$0] }
+            meeting.update(\.bookSubmission, to: payload.submissionSelectionID.flatMap { index.submissionsByID[$0] })
             if meeting.bookClub?.persistentModelID != clubID {
                 club.addMeeting(meeting)
             }
@@ -1021,9 +1060,9 @@ extension MemberShareSnapshotStore {
             remoteOverrides: remoteOverrides,
             maxRevisionDate: maxOverrideRevisionDate
         )
-        meeting.meetingID = payload.meetingID
-        meeting.hostMemberID = payload.hostMemberID
-        meeting.createdAt = payload.createdAt
+        meeting.update(\.meetingID, to: payload.meetingID)
+        meeting.update(\.hostMemberID, to: payload.hostMemberID)
+        meeting.update(\.createdAt, to: payload.createdAt)
         let reminderOffsetsRaw = ClubMeeting.sanitizedReminderOffsetsRaw(payload.reminderOffsetsRaw)
         let shouldApplyCanonicalDetails = !payloadHasFutureDetails && (
             existingDetailsRevision == nil || !OverrideRevision.precedes(
@@ -1032,18 +1071,18 @@ extension MemberShareSnapshotStore {
             )
         )
         if shouldApplyCanonicalDetails {
-            meeting.title = payload.title
-            meeting.scheduledAt = payload.scheduledAt
-            meeting.hostName = payload.hostName
-            meeting.location = payload.location
-            meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(payload.meetingURL)
-            meeting.reminderOffsetsRaw = reminderOffsetsRaw
-            meeting.agenda = payload.agenda
-            meeting.detailsUpdatedAt = payloadDetailsRevision?.updatedAt
-            meeting.detailsUpdatedByMemberID = payloadDetailsRevision?.actorMemberID
+            meeting.update(\.title, to: payload.title)
+            meeting.update(\.scheduledAt, to: payload.scheduledAt)
+            meeting.update(\.hostName, to: payload.hostName)
+            meeting.update(\.location, to: payload.location)
+            meeting.update(\.meetingURL, to: ClubMeeting.sanitizedMeetingURLString(payload.meetingURL))
+            meeting.update(\.reminderOffsetsRaw, to: reminderOffsetsRaw)
+            meeting.update(\.agenda, to: payload.agenda)
+            meeting.update(\.detailsUpdatedAt, to: payloadDetailsRevision?.updatedAt)
+            meeting.update(\.detailsUpdatedByMemberID, to: payloadDetailsRevision?.actorMemberID)
         } else if isNewMeeting {
-            meeting.detailsUpdatedAt = nil
-            meeting.detailsUpdatedByMemberID = nil
+            meeting.update(\.detailsUpdatedAt, to: nil)
+            meeting.update(\.detailsUpdatedByMemberID, to: nil)
         }
         let shouldApplyCanonicalCompletion = !payloadHasFutureCompletion && (
             existingCompletionRevision == nil || !OverrideRevision.precedes(
@@ -1052,13 +1091,13 @@ extension MemberShareSnapshotStore {
             )
         )
         if shouldApplyCanonicalCompletion {
-            meeting.completedAt = payload.completedAt
-            meeting.completionUpdatedAt = payloadCompletionRevision?.updatedAt
-            meeting.completionUpdatedByMemberID = payloadCompletionRevision?.actorMemberID
+            meeting.update(\.completedAt, to: payload.completedAt)
+            meeting.update(\.completionUpdatedAt, to: payloadCompletionRevision?.updatedAt)
+            meeting.update(\.completionUpdatedByMemberID, to: payloadCompletionRevision?.actorMemberID)
         } else if isNewMeeting {
-            meeting.completedAt = nil
-            meeting.completionUpdatedAt = nil
-            meeting.completionUpdatedByMemberID = nil
+            meeting.update(\.completedAt, to: nil)
+            meeting.update(\.completionUpdatedAt, to: nil)
+            meeting.update(\.completionUpdatedByMemberID, to: nil)
         }
     }
 
@@ -1080,15 +1119,15 @@ extension MemberShareSnapshotStore {
             by: BookClub.meetingDetailsTieBreaker(meeting) < BookClub.meetingDetailsTieBreaker(latest.0)
         ) {
             let override = latest.0
-            meeting.title = override.title
-            meeting.scheduledAt = override.scheduledAt
-            meeting.hostName = override.hostName
-            meeting.location = override.location
-            meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(override.meetingURL)
-            meeting.reminderOffsetsRaw = ClubMeeting.sanitizedReminderOffsetsRaw(override.reminderOffsetsRaw)
-            meeting.agenda = override.agenda
-            meeting.detailsUpdatedAt = latest.1.updatedAt
-            meeting.detailsUpdatedByMemberID = latest.1.actorMemberID
+            meeting.update(\.title, to: override.title)
+            meeting.update(\.scheduledAt, to: override.scheduledAt)
+            meeting.update(\.hostName, to: override.hostName)
+            meeting.update(\.location, to: override.location)
+            meeting.update(\.meetingURL, to: ClubMeeting.sanitizedMeetingURLString(override.meetingURL))
+            meeting.update(\.reminderOffsetsRaw, to: ClubMeeting.sanitizedReminderOffsetsRaw(override.reminderOffsetsRaw))
+            meeting.update(\.agenda, to: override.agenda)
+            meeting.update(\.detailsUpdatedAt, to: latest.1.updatedAt)
+            meeting.update(\.detailsUpdatedByMemberID, to: latest.1.actorMemberID)
         }
 
         let canonicalCompletionRevision = OverrideRevision.bounded(
@@ -1105,11 +1144,11 @@ extension MemberShareSnapshotStore {
             canonicalCompletionRevision, latest.1,
             by: optionalDateSortKey(meeting.completedAt) < optionalDateSortKey(latest.0.completedAt)
         ) {
-            meeting.completedAt = latest.0.completedAt
-            meeting.completionUpdatedAt = latest.1.updatedAt
-            meeting.completionUpdatedByMemberID = latest.1.actorMemberID
+            meeting.update(\.completedAt, to: latest.0.completedAt)
+            meeting.update(\.completionUpdatedAt, to: latest.1.updatedAt)
+            meeting.update(\.completionUpdatedByMemberID, to: latest.1.actorMemberID)
         }
-        meeting.meetingURL = ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL)
+        meeting.update(\.meetingURL, to: ClubMeeting.sanitizedMeetingURLString(meeting.meetingURL))
     }
 
     private static func finalizeMerge(
@@ -1176,11 +1215,13 @@ extension MemberShareSnapshotStore {
         let latestCaptureAt = members.remoteSnapshots.lazy
             .filter { members.memberKey($0.authorMemberID) != localPersonKey }
             .map(\.capturedAt).filter { $0 <= now }.max()
+        let nextCaptureAt: Date
         if let previousValidCaptureAt = activity.previousValidCaptureAt, let latestCaptureAt {
-            club.lastSharedSnapshotAt = max(previousValidCaptureAt, latestCaptureAt)
+            nextCaptureAt = max(previousValidCaptureAt, latestCaptureAt)
         } else {
-            club.lastSharedSnapshotAt = activity.previousValidCaptureAt ?? latestCaptureAt ?? now
+            nextCaptureAt = activity.previousValidCaptureAt ?? latestCaptureAt ?? now
         }
+        club.update(\.lastSharedSnapshotAt, to: nextCaptureAt)
 
         let activePersonKeys = Set(members.snapshots.map { members.memberKey($0.authorMemberID) })
             .union(members.preservedPersonKeys)
@@ -1193,9 +1234,9 @@ extension MemberShareSnapshotStore {
             guard let id = trimmedID, let name = trimmedName else { continue }
             roster[id] = name
         }
-        club.knownMemberRoster = roster
+        club.update(\.knownMemberRoster, to: roster)
 
-        try (save ?? { try context.save() })()
+        try (save ?? { if context.hasChanges { try context.save() } })()
         // Compare the saved result after all overrides, including completion changes.
         for (meetingID, meeting) in index.meetingsByID {
             let previous = index.previousReminderDetails[meetingID]
@@ -1420,10 +1461,10 @@ extension MemberShareSnapshotStore {
             isPreservedAuthor: isPreservedAuthor,
             context: context,
             update: { rating, payload in
-                rating.memberID = payload.memberID
-                rating.memberName = payload.memberName
-                rating.stars = payload.stars
-                rating.createdAt = payload.createdAt
+                rating.update(\.memberID, to: payload.memberID)
+                rating.update(\.memberName, to: payload.memberName)
+                rating.update(\.stars, to: payload.stars)
+                rating.update(\.createdAt, to: payload.createdAt)
             },
             insert: { submission, payload in
                 let rating = Rating(
@@ -1468,9 +1509,9 @@ extension MemberShareSnapshotStore {
             isPreservedAuthor: isPreservedAuthor,
             context: context,
             update: { note, payload in
-                note.memberID = payload.memberID
-                note.memberName = payload.memberName
-                note.text = payload.text
+                note.update(\.memberID, to: payload.memberID)
+                note.update(\.memberName, to: payload.memberName)
+                note.update(\.text, to: payload.text)
             },
             insert: { submission, payload in
                 let note = BookNote(
@@ -1512,10 +1553,10 @@ extension MemberShareSnapshotStore {
             isPreservedAuthor: isPreservedAuthor,
             context: context,
             update: { vote, payload in
-                vote.memberID = payload.memberID
-                vote.memberName = payload.memberName
-                vote.rankedSubmissionIDsRaw = payload.rankedSubmissionIDsRaw
-                vote.updatedAt = payload.updatedAt
+                vote.update(\.memberID, to: payload.memberID)
+                vote.update(\.memberName, to: payload.memberName)
+                vote.update(\.rankedSubmissionIDsRaw, to: payload.rankedSubmissionIDsRaw)
+                vote.update(\.updatedAt, to: payload.updatedAt)
             },
             insert: { poll, payload in
                 let vote = BookVote(
@@ -1557,11 +1598,11 @@ extension MemberShareSnapshotStore {
             isPreservedAuthor: isPreservedAuthor,
             context: context,
             update: { rsvp, payload in
-                rsvp.memberID = payload.memberID
-                rsvp.memberName = payload.memberName
-                rsvp.statusRaw = payload.statusRaw
-                rsvp.bringingNote = payload.bringingNote
-                rsvp.updatedAt = payload.updatedAt
+                rsvp.update(\.memberID, to: payload.memberID)
+                rsvp.update(\.memberName, to: payload.memberName)
+                rsvp.update(\.statusRaw, to: payload.statusRaw)
+                rsvp.update(\.bringingNote, to: payload.bringingNote)
+                rsvp.update(\.updatedAt, to: payload.updatedAt)
             },
             insert: { meeting, payload in
                 let rsvp = MeetingRSVP(
