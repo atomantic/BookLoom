@@ -537,8 +537,8 @@ final class BookCoverCacheManualTests: XCTestCase {
 
     @MainActor
     private func makeDefaults() -> UserDefaults {
-        let suite = "BookCoverCacheTests-\(UUID().uuidString)"
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let suite = TemporaryDefaults.suiteName("BookCoverCacheTests")
+        addTeardownBlock { TemporaryDefaults.remove(suite) }
         return UserDefaults(suiteName: suite)!
     }
 

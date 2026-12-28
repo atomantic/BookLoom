@@ -87,7 +87,7 @@ final class RapidReaderTests: XCTestCase {
     }
 
     func test_progressIsFingerprintedAndDoesNotStoreSourceText() throws {
-        let suiteName = "BookLoom.RapidReaderTests.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("BookLoom.RapidReaderTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let store = RapidReaderProgressStore(defaults: defaults, key: "progress")
         let text = "first private word second third fourth fifth"
@@ -102,7 +102,7 @@ final class RapidReaderTests: XCTestCase {
         XCTAssertNil(store.read(text: "a different document"))
         store.clear(text: text)
         XCTAssertNil(store.read(text: text))
-        defaults.removePersistentDomain(forName: suiteName)
+        TemporaryDefaults.remove(suiteName)
     }
 
     func test_progressSupportsFastReadingSpeeds() {

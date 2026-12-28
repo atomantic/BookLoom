@@ -9,12 +9,12 @@ final class GoodreadsImportInboxTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        suiteName = "GoodreadsImportInboxTests.\(UUID().uuidString)"
+        suiteName = TemporaryDefaults.suiteName("GoodreadsImportInboxTests")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        TemporaryDefaults.remove(suiteName)
         defaults = nil
         suiteName = nil
         try await super.tearDown()

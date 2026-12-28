@@ -9,7 +9,7 @@ final class MeetingReminderImportTests: XCTestCase {
     private typealias Reminders = SharedClubSnapshotTests.TestMeetingReminders
 
     private let zone = "BookClub-Import-\(UUID().uuidString)"
-    private let suiteName = "MeetingReminderImportTests.\(UUID().uuidString)"
+    private let suiteName = TemporaryDefaults.suiteName("MeetingReminderImportTests")
     private let start = Date.now.addingTimeInterval(7 * 86_400)
     private var defaults: UserDefaults!
     private var container: ModelContainer!
@@ -28,7 +28,7 @@ final class MeetingReminderImportTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        TemporaryDefaults.remove(suiteName)
     }
 
     private func meeting(_ id: String, offsets: [Int] = [1440, 60], linked: Bool = true) throws -> ClubMeeting {

@@ -245,7 +245,7 @@ private final class FakeZones {
 private final class Fixture {
     let defaults: UserDefaults
     var deletedZones: [String] = []
-    private let suite = "stopped-share-zones-\(UUID().uuidString)"
+    private let suite = TemporaryDefaults.suiteName("stopped-share-zones")
     private let container: ModelContainer
     var context: ModelContext { container.mainContext }
 
@@ -255,7 +255,7 @@ private final class Fixture {
         container = try ModelContainer(for: BookLoomApp.appSchema, configurations: [configuration])
     }
 
-    deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    deinit { TemporaryDefaults.remove(suite) }
 
     func insertClub(shareIsActive: Bool) throws -> BookClub {
         let club = BookClub(name: "Club")

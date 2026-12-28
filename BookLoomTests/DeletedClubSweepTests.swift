@@ -4,7 +4,7 @@ import UserNotifications
 
 @MainActor
 final class DeletedClubSweepTests: XCTestCase {
-    private let suiteName = "DeletedClubSweepTests"
+    private let suiteName = TemporaryDefaults.suiteName("DeletedClubSweepTests")
     private let kept = "BookClub-kept"
     private let gone = "BookClub-gone"
     private var defaults: UserDefaults!
@@ -13,13 +13,13 @@ final class DeletedClubSweepTests: XCTestCase {
 
     override func setUp() async throws {
         defaults = UserDefaults(suiteName: suiteName)
-        defaults.removePersistentDomain(forName: suiteName)
+        TemporaryDefaults.remove(suiteName)
         removedPending = []
         removedDelivered = []
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        TemporaryDefaults.remove(suiteName)
     }
 
     private func identifier(_ zone: String) -> String {

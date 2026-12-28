@@ -10,6 +10,8 @@ on:
       - '.gitignore'
       - 'scripts/**'
       - 'take_screenshots*.sh'
+      - 'deploy.sh'
+      - '.github/workflows/native-script-tests.yml'
   push:
     branches: [main]
     paths-ignore:
@@ -20,6 +22,8 @@ on:
       - '.gitignore'
       - 'scripts/**'
       - 'take_screenshots*.sh'
+      - 'deploy.sh'
+      - '.github/workflows/native-script-tests.yml'
 
 permissions:
   contents: read
