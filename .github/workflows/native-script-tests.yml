@@ -6,6 +6,9 @@ on:
       - 'scripts/native-xcode-runner.sh'
       - 'scripts/test_deploy_lane.py'
       - 'scripts/test_native.py'
+      - 'scripts/select_screenshot_device.py'
+      - 'scripts/test_select_screenshot_device.py'
+      - 'take_screenshots.sh'
       - 'deploy.sh'
       - '.github/workflows/native-script-tests.yml'
   push:
@@ -15,6 +18,9 @@ on:
       - 'scripts/native-xcode-runner.sh'
       - 'scripts/test_deploy_lane.py'
       - 'scripts/test_native.py'
+      - 'scripts/select_screenshot_device.py'
+      - 'scripts/test_select_screenshot_device.py'
+      - 'take_screenshots.sh'
       - 'deploy.sh'
       - '.github/workflows/native-script-tests.yml'
 permissions:
@@ -30,3 +36,4 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts -p test_native.py
           python3 -m unittest discover -s scripts -p test_deploy_lane.py
+          python3 -m unittest discover -s scripts -p test_select_screenshot_device.py

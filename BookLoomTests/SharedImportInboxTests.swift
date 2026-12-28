@@ -8,12 +8,12 @@ final class SharedImportInboxTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        suiteName = "SharedImportInboxTests.\(UUID().uuidString)"
+        suiteName = TemporaryDefaults.suiteName("SharedImportInboxTests")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
+        TemporaryDefaults.remove(suiteName)
         defaults = nil
         suiteName = nil
         super.tearDown()
@@ -28,9 +28,9 @@ final class SharedImportInboxTests: XCTestCase {
     }
 
     func test_peekAllWithoutFileMirrorDoesNotRewriteDefaults() {
-        let suite = "SharedImportInboxNoMirror.\(UUID().uuidString)"
+        let suite = TemporaryDefaults.suiteName("SharedImportInboxNoMirror")
         let countingDefaults = CountingUserDefaults(suiteName: suite)!
-        defer { countingDefaults.removePersistentDomain(forName: suite) }
+        defer { TemporaryDefaults.remove(suite) }
         let url = URL(string: "https://www.goodreads.com/book/show/no-mirror")!
         SharedImportInbox.enqueue(url, defaults: countingDefaults, fileURL: nil)
         countingDefaults.resetWriteCounts()

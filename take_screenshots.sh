@@ -23,9 +23,33 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 DERIVED_DATA="$PROJECT_DIR/.build/DerivedData"
 
-# Format: "Simulator Name|OS version|folder_name|test_method"
-IPHONE_DEVICE="${BOOKLOOM_IPHONE_DEVICE:-iPhone 16 Pro Max}|${BOOKLOOM_IPHONE_OS:-}|iphone_6.7|testCaptureIPhoneScreenshots"
-IPAD_DEVICE="${BOOKLOOM_IPAD_DEVICE:-iPad Pro 13-inch (M4)}|${BOOKLOOM_IPAD_OS:-}|ipad_13|testCaptureIPadScreenshots"
+# Preferred simulators per screen class, first installed one wins unless the
+# BOOKLOOM_IPHONE_DEVICE / BOOKLOOM_IPAD_DEVICE override is set.
+IPHONE_CANDIDATES=("iPhone 18 Pro Max" "iPhone 17 Pro Max" "iPhone 16 Pro Max")
+IPAD_CANDIDATES=("iPad Pro 13-inch (M5)" "iPad Pro 13-inch (M4)" "iPad Air 13-inch (M4)")
+
+# Sets DEVICE_SPEC to "Simulator Name|OS version|folder_name|test_method".
+device_spec() {
+    local name os folder test_method override_var
+    local -a candidates
+    if [[ "$1" == "iphone" ]]; then
+        name="${BOOKLOOM_IPHONE_DEVICE:-}"; os="${BOOKLOOM_IPHONE_OS:-}"
+        folder="iphone_6.7"; test_method="testCaptureIPhoneScreenshots"
+        override_var="BOOKLOOM_IPHONE_DEVICE"; candidates=("${IPHONE_CANDIDATES[@]}")
+    else
+        name="${BOOKLOOM_IPAD_DEVICE:-}"; os="${BOOKLOOM_IPAD_OS:-}"
+        folder="ipad_13"; test_method="testCaptureIPadScreenshots"
+        override_var="BOOKLOOM_IPAD_DEVICE"; candidates=("${IPAD_CANDIDATES[@]}")
+    fi
+    if [[ -z "$name" ]]; then
+        name="$(xcrun simctl list devices available -j | python3 "$PROJECT_DIR/scripts/select_screenshot_device.py" "${candidates[@]}")" || {
+            echo "Error: none of these simulators is installed: ${candidates[*]}." >&2
+            echo "Create one in Xcode or set $override_var to an installed device." >&2
+            exit 1
+        }
+    fi
+    DEVICE_SPEC="$name|$os|$folder|$test_method"
+}
 
 ALL_LANGUAGES=("en")
 
@@ -35,8 +59,8 @@ SCREEN=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --iphone-only) DEVICES=("$IPHONE_DEVICE"); shift ;;
-        --ipad-only) DEVICES=("$IPAD_DEVICE"); shift ;;
+        --iphone-only) device_spec iphone; DEVICES=("$DEVICE_SPEC"); shift ;;
+        --ipad-only) device_spec ipad; DEVICES=("$DEVICE_SPEC"); shift ;;
         --screen)
             if [[ $# -lt 2 || "$2" == -* ]]; then
                 echo "Error: --screen requires a screen name." >&2
@@ -56,7 +80,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ ${#LANGUAGES[@]} -eq 0 ]] && LANGUAGES=("${ALL_LANGUAGES[@]}")
-[[ ${#DEVICES[@]} -eq 0 ]] && DEVICES=("$IPHONE_DEVICE" "$IPAD_DEVICE")
+if [[ ${#DEVICES[@]} -eq 0 ]]; then
+    device_spec iphone; IPHONE_SPEC="$DEVICE_SPEC"
+    device_spec ipad; DEVICES=("$IPHONE_SPEC" "$DEVICE_SPEC")
+fi
 
 if [[ ! -d "$PROJECT" ]]; then
     if ! command -v xcodegen >/dev/null 2>&1; then

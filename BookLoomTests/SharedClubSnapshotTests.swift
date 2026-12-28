@@ -3632,9 +3632,9 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertNil(meeting.completionUpdatedAt)
         XCTAssertNil(meeting.completedAt, "Failed save must roll back pending meeting completion")
 
-        let suiteName = "SharedClubSnapshotTests.MoveRollback.\(UUID().uuidString)"
+        let suiteName = TemporaryDefaults.suiteName("SharedClubSnapshotTests.MoveRollback")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defer { TemporaryDefaults.remove(suiteName) }
         let inbox = GoodreadsImportInbox(defaults: defaults)
 
         var moveSaveAttempts = 0
@@ -4074,9 +4074,9 @@ final class SharedClubSnapshotTests: XCTestCase {
             }
         }
         let reminders = TestMeetingReminders(pending: ["bookloom.meeting.\(tracked).60.0"])
-        let suite = "BookLoomMeetingReminderTests.\(UUID())"
+        let suite = TemporaryDefaults.suiteName("BookLoomMeetingReminderTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TemporaryDefaults.remove(suite) }
         try await mergeMeetings(
             payloads(completedAt: nil, revision: 5_000), into: club, context: context, reminders: reminders, defaults: defaults
         )
