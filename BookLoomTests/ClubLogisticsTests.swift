@@ -159,6 +159,51 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertTrue(ClubMemberCollector.collect(from: club).isEmpty)
     }
 
+    func test_memberCollectorKeepsSchedulerNameWhenMeetingHostIsTypedAsAnotherMember() {
+        let club = BookClub(name: "Tuesday")
+        club.knownMemberRoster = [
+            "member-sam": "Sam",
+            "member-lena": "Lena"
+        ]
+        club.addMeeting(ClubMeeting(title: "Book chat", hostName: "Lena", hostMemberID: "member-sam"))
+
+        let members = ClubMemberCollector.collect(from: club)
+
+        XCTAssertEqual(members.count, 2)
+        XCTAssertEqual(members.map(\.name).sorted(), ["Lena", "Sam"])
+        let sam = members.first { $0.id == "member-sam" }
+        XCTAssertEqual(sam?.name, "Sam")
+        XCTAssertEqual(sam?.activityCount, 1, "The meeting still counts towards the scheduler's activity")
+        XCTAssertEqual(members.first { $0.name == "Lena" }?.id, "member-lena")
+    }
+
+    func test_memberCollectorUsesUnknownMemberWhenSchedulerHasNoRosterName() {
+        let club = BookClub(name: "Tuesday")
+        club.addMeeting(ClubMeeting(title: "Book chat", hostName: "Lena", hostMemberID: "member-sam"))
+
+        let members = ClubMemberCollector.collect(from: club)
+
+        XCTAssertEqual(members.count, 1)
+        XCTAssertEqual(members.first?.id, "member-sam")
+        XCTAssertEqual(members.first?.name, "Unknown member")
+        XCTAssertEqual(members.first?.activityCount, 1)
+    }
+
+    func test_memberCollectorFallsBackToActivityNamesWhenRosterHasNone() {
+        let club = BookClub(name: "Tuesday")
+        club.addSubmission(BookSubmission(title: "Sam's Pick", submittedBy: "Sam", submittedByMemberID: "member-sam"))
+        club.addMeeting(ClubMeeting(title: "Book chat", hostName: "Lena", hostMemberID: "member-sam"))
+        let meeting = ClubMeeting(title: "Follow-up", hostName: "Ann", hostMemberID: "member-ann")
+        meeting.rsvps = [MeetingRSVP(memberID: "member-ann", memberName: "Ann")]
+        club.addMeeting(meeting)
+
+        let members = ClubMemberCollector.collect(from: club)
+
+        XCTAssertEqual(members.first { $0.id == "member-sam" }?.name, "Sam")
+        XCTAssertEqual(members.first { $0.id == "member-sam" }?.activityCount, 2)
+        XCTAssertEqual(members.first { $0.id == "member-ann" }?.name, "Ann")
+    }
+
     func test_promoteWinnerCompletesExistingCurrentBook() {
         let club = BookClub(name: "Tuesday")
         let current = BookSubmission(title: "Current", status: .current)
@@ -448,6 +493,51 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(urlsByID["meeting-safe"], "https://example.com/call")
         XCTAssertEqual(urlsByID["meeting-smb"], "")
         XCTAssertEqual(urlsByID["meeting-file"], "")
+    }
+
+    func test_pollWithoutVotesHasNoLeaderAndNoTie() {
+        let tally = SelectionPollScorer.tally(votes: [], candidateIDs: ["a", "b"])
+
+        XCTAssertNil(tally.leader)
+        XCTAssertTrue(tally.winningResults.isEmpty)
+        XCTAssertFalse(tally.hasTie)
+    }
+
+    @MainActor
+    func test_tieBreakOffersOnlyTiedBooksStillInTheClub() {
+        let books = ["One", "Two", "Three", "Four"].map { BookSubmission(title: $0) }
+        let ids = books.map(\.selectionID)
+        let tally = SelectionPollScorer.tally(
+            votes: [
+                BookVote(memberID: "a", rankedSubmissionIDs: [ids[0], ids[2]]),
+                BookVote(memberID: "b", rankedSubmissionIDs: [ids[1], ids[2]]),
+                BookVote(memberID: "c", rankedSubmissionIDs: [ids[3]])
+            ],
+            candidateIDs: ids
+        )
+        // "Three" scores 4; the rest score 3.
+        XCTAssertEqual(
+            SelectionPollDetailView.leadingCandidates(
+                tally, candidatesByID: SelectionPollDetailView.indexCandidates(books)
+            ).map(\.title),
+            ["Three"]
+        )
+
+        let tied = SelectionPollScorer.tally(
+            votes: [
+                BookVote(memberID: "a", rankedSubmissionIDs: [ids[0]]),
+                BookVote(memberID: "b", rankedSubmissionIDs: [ids[1]]),
+                BookVote(memberID: "c", rankedSubmissionIDs: [ids[3]])
+            ],
+            candidateIDs: ids
+        )
+        XCTAssertTrue(tied.hasTie)
+        XCTAssertEqual(
+            SelectionPollDetailView.leadingCandidates(
+                tied, candidatesByID: SelectionPollDetailView.indexCandidates([books[0], books[1], books[2]])
+            ).map(\.title),
+            ["One", "Two"]
+        )
     }
 
     @MainActor

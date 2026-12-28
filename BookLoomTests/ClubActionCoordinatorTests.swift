@@ -551,4 +551,143 @@ final class ClubActionCoordinatorTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<BookSubmission>()).count, 1)
         XCTAssertTrue(club.submissionDeletionLog.isEmpty)
     }
+
+    // MARK: - Closing polls (#224)
+
+    private func makePollClub(in context: ModelContext) -> (BookClub, [BookSubmission], SelectionPoll) {
+        let club = BookClub(name: "Tuesday")
+        let books = ["Piranesi", "Babel", "Circe"].map { BookSubmission(title: $0, status: .proposed) }
+        books.forEach(club.addSubmission)
+        context.insert(club)
+        let poll = SelectionPoll(title: "Next Book", candidates: Array(books.prefix(2)))
+        poll.createdByMemberID = "member-creator"
+        context.insert(poll)
+        club.addSelectionPoll(poll)
+        let zone = club.cloudZoneName
+        addTeardownBlock { @MainActor in
+            StatusOverrideStore.clear(forZone: zone)
+            PollOverrideStore.clear(forZone: zone)
+        }
+        return (club, books, poll)
+    }
+
+    func test_assignCurrentClosesPollOfferingTheBookAndAllowsANewVote() throws {
+        let context = try makeContext()
+        let (club, books, poll) = makePollClub(in: context)
+        let coordinator = makeCoordinator(context: context)
+
+        XCTAssertTrue(coordinator.assignCurrent(books[1], in: club))
+
+        XCTAssertEqual(poll.status, .closed)
+        XCTAssertEqual(poll.winnerSubmissionID, books[1].selectionID)
+        XCTAssertEqual(club.pollOverrideLog.map(\.actorMemberID), ["member-1"])
+        XCTAssertEqual(club.pollOverrideLog.map(\.winnerSubmissionID), [books[1].selectionID])
+        XCTAssertFalse(context.hasChanges)
+
+        let next = coordinator.openOrCreatePoll(
+            in: club,
+            activePoll: club.selectionPolls?.first(where: \.isOpen),
+            proposed: [books[0], books[2]]
+        )
+        XCTAssertNotNil(next)
+        XCTAssertFalse(next === poll)
+        XCTAssertEqual(next?.candidateIDs, [books[0].selectionID, books[2].selectionID])
+    }
+
+    func test_pickRandomNextClosesPollOfferingThePick() throws {
+        let context = try makeContext()
+        let (club, books, poll) = makePollClub(in: context)
+
+        makeCoordinator(context: context).pickRandomNext(in: club, from: [books[0]])
+
+        XCTAssertEqual(poll.status, .closed)
+        XCTAssertEqual(poll.winnerSubmissionID, books[0].selectionID)
+    }
+
+    func test_assignCurrentLeavesPollWithoutTheBookOpen() throws {
+        let context = try makeContext()
+        let (club, books, poll) = makePollClub(in: context)
+
+        makeCoordinator(context: context).assignCurrent(books[2], in: club)
+
+        XCTAssertEqual(poll.status, .open)
+        XCTAssertEqual(poll.winnerSubmissionID, "")
+        XCTAssertTrue(club.pollOverrideLog.isEmpty)
+    }
+
+    /// The closer need not have created the poll: its override reaches the
+    /// creator, whose own published poll is still open.
+    func test_pollClosedByAnotherMemberIsClosedAfterSync() throws {
+        let context = try makeContext()
+        let (club, books, poll) = makePollClub(in: context)
+        let open = MemberShareSnapshot.PollPayload(
+            pollID: poll.pollID, createdByMemberID: "member-creator", title: poll.title,
+            createdAt: poll.createdAt, closesAt: nil, statusRaw: SelectionPollStatus.open.rawValue,
+            isAnonymousResults: true, candidateIDsRaw: poll.candidateIDsRaw, winnerSubmissionID: "",
+            statusUpdatedAt: nil, statusUpdatedByMemberID: nil
+        )
+        makeCoordinator(context: context).assignCurrent(books[0], in: club)
+
+        let otherContext = try makeContext()
+        let otherClub = BookClub(name: "Tuesday")
+        otherContext.insert(otherClub)
+        let zone = otherClub.cloudZoneName
+        addTeardownBlock { @MainActor in PollOverrideStore.clear(forZone: zone) }
+        try MemberShareSnapshotStore.merge(
+            snapshots: [
+                MemberShareSnapshot(
+                    capturedAt: .now, authorMemberID: "member-creator", authorName: "Cam", polls: [open]
+                ),
+                MemberShareSnapshot(
+                    capturedAt: .now, authorMemberID: "member-1", authorName: "Alex",
+                    pollOverrides: club.pollOverrideLog
+                )
+            ],
+            into: otherClub, context: otherContext, localMemberID: "member-creator",
+            updateMeetingReminders: { _, _ in }
+        )
+
+        let synced = try XCTUnwrap(try otherContext.fetch(FetchDescriptor<SelectionPoll>()).first)
+        XCTAssertEqual(synced.status, .closed)
+        XCTAssertEqual(synced.winnerSubmissionID, books[0].selectionID)
+    }
+
+    func test_failedAssignCurrentKeepsPollAndCurrentRead() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ClubActionCoordinatorTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("club.store")
+
+        let writable = try ModelContainer(
+            for: BookLoomApp.appSchema,
+            configurations: [ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)]
+        )
+        let seed = ModelContext(writable)
+        let (_, seededBooks, _) = makePollClub(in: seed)
+        seededBooks[2].status = .current
+        try seed.save()
+
+        let readOnly = try ModelContainer(
+            for: BookLoomApp.appSchema,
+            configurations: [ModelConfiguration(schema: BookLoomApp.appSchema, url: url, allowsSave: false, cloudKitDatabase: .none)]
+        )
+        let context = ModelContext(readOnly)
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let poll = try XCTUnwrap(club.selectionPolls?.first)
+        let pick = try XCTUnwrap(club.submissions?.first { $0.title == "Piranesi" })
+        let previous = try XCTUnwrap(club.submissions?.first { $0.title == "Circe" })
+        let coordinator = makeCoordinator(context: context)
+
+        XCTAssertFalse(coordinator.assignCurrent(pick, in: club))
+
+        XCTAssertNotNil(coordinator.mutationError)
+        XCTAssertEqual(poll.status, .open)
+        XCTAssertEqual(poll.winnerSubmissionID, "")
+        XCTAssertNil(poll.statusUpdatedAt)
+        XCTAssertEqual(pick.status, .proposed)
+        XCTAssertEqual(previous.status, .current)
+        XCTAssertTrue(club.pollOverrideLog.isEmpty)
+        XCTAssertTrue(club.statusOverrideLog.isEmpty)
+    }
 }

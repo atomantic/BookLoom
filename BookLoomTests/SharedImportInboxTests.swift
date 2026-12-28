@@ -65,7 +65,7 @@ final class SharedImportInboxTests: XCTestCase {
         SharedImportInbox.enqueue(second, defaults: defaults, now: base.addingTimeInterval(1))
         SharedImportInbox.enqueue(third, defaults: defaults, now: base.addingTimeInterval(2))
 
-        let urls = SharedImportInbox.peekAll(defaults: defaults, now: base.addingTimeInterval(3)).map(\.url)
+        let urls = SharedImportInbox.peekAll(defaults: defaults).map(\.url)
         XCTAssertEqual(urls, [first, second, third])
     }
 
@@ -105,11 +105,7 @@ final class SharedImportInboxTests: XCTestCase {
             )
         }
 
-        let entries = SharedImportInbox.peekAll(
-            defaults: nil,
-            now: base.addingTimeInterval(60),
-            fileURL: fileURL
-        )
+        let entries = SharedImportInbox.peekAll(defaults: nil, fileURL: fileURL)
         XCTAssertEqual(entries.count, urls.count)
         XCTAssertEqual(Set(entries.map(\.url)), Set(urls))
     }
@@ -186,9 +182,9 @@ final class SharedImportInboxTests: XCTestCase {
         SharedImportInbox.enqueue(first, defaults: defaults, now: base)
         SharedImportInbox.enqueue(second, defaults: defaults, now: base.addingTimeInterval(1))
 
-        SharedImportInbox.remove(first, defaults: defaults, now: base.addingTimeInterval(2))
+        SharedImportInbox.remove(first, defaults: defaults)
 
-        XCTAssertEqual(SharedImportInbox.peekAll(defaults: defaults, now: base.addingTimeInterval(3)).map(\.url), [second])
+        XCTAssertEqual(SharedImportInbox.peekAll(defaults: defaults).map(\.url), [second])
     }
 
     func test_clearRemovesAllPending() {
@@ -200,17 +196,17 @@ final class SharedImportInboxTests: XCTestCase {
         XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults), 0)
     }
 
-    func test_agedEntriesArePrunedOnRead() {
+    func test_entriesOlderThanAWeekAreKeptUntilRemoved() {
+        let old = URL(string: "https://www.goodreads.com/book/show/old")!
         let fresh = URL(string: "https://www.goodreads.com/book/show/fresh")!
-        let stale = URL(string: "https://www.goodreads.com/book/show/stale")!
         let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
-        let staleTime = now.addingTimeInterval(-(SharedImportInbox.pendingMaxAge + 60))
+        let thirtyDaysAgo = now.addingTimeInterval(-60 * 60 * 24 * 30)
 
-        SharedImportInbox.enqueue(stale, defaults: defaults, now: staleTime)
+        SharedImportInbox.enqueue(old, defaults: defaults, now: thirtyDaysAgo)
         SharedImportInbox.enqueue(fresh, defaults: defaults, now: now)
 
-        let urls = SharedImportInbox.peekAll(defaults: defaults, now: now).map(\.url)
-        XCTAssertEqual(urls, [fresh])
+        XCTAssertEqual(SharedImportInbox.peekAll(defaults: defaults).map(\.url), [old, fresh])
+        XCTAssertEqual(SharedImportInbox.pendingCount(defaults: defaults), 2)
     }
 
     func test_updateWritesMetadataBackForMatchingURL() {
@@ -246,15 +242,12 @@ final class SharedImportInboxTests: XCTestCase {
         // added: only the original two keys present. The new struct's optional
         // fields must decode as nil so users with pending pre-update shares
         // don't lose their queue.
-        let enqueuedAt = Date(timeIntervalSinceReferenceDate: 760_000_000)
         let json = """
         [{"url":"https://www.goodreads.com/book/show/old","enqueuedAt":760000000.0}]
         """
         defaults.set(Data(json.utf8), forKey: SharedImportInbox.queueKey)
 
-        // Pass `now` close to the encoded enqueuedAt so the 7-day TTL doesn't
-        // prune the test fixture out from under us.
-        let entries = SharedImportInbox.peekAll(defaults: defaults, now: enqueuedAt.addingTimeInterval(60))
+        let entries = SharedImportInbox.peekAll(defaults: defaults)
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.url.absoluteString, "https://www.goodreads.com/book/show/old")
         XCTAssertNil(entries.first?.title)

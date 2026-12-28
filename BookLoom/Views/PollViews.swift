@@ -33,7 +33,12 @@ struct SelectionPollRow: View {
                 )
             }
 
-            if let leader {
+            if !poll.isOpen, let winner = candidates.first(where: { $0.selectionID == poll.winnerSubmissionID }) {
+                Label("Winner: \(winner.displayTitle)", systemImage: "checkmark.seal.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else if let leader {
                 Label(tally.hasTie ? "Tie includes \(leader.displayTitle)" : "Leader: \(leader.displayTitle)", systemImage: tally.hasTie ? "equal.circle.fill" : "chart.bar.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -157,6 +162,7 @@ struct SelectionPollDetailView: View {
     @State private var ballot = SyncedDraft(PollBallot())
     @State private var confirmingDelete = false
     @State private var saveErrorMessage: String?
+    @State private var showingTieBreakConfirmation = false
 
     static func indexCandidates(_ candidates: [BookSubmission]) -> [String: BookSubmission] {
         candidates.reduce(into: [:]) { indexed, candidate in
@@ -164,6 +170,14 @@ struct SelectionPollDetailView: View {
             guard !selectionID.isEmpty, indexed[selectionID] == nil else { return }
             indexed[selectionID] = candidate
         }
+    }
+
+    /// The books sharing the top score that are still in the club.
+    static func leadingCandidates(
+        _ tally: SelectionPollTally,
+        candidatesByID: [String: BookSubmission]
+    ) -> [BookSubmission] {
+        tally.winningResults.compactMap { candidatesByID[$0.id] }
     }
 
     static func canPromote(
@@ -174,7 +188,6 @@ struct SelectionPollDetailView: View {
         guard poll.isOpen,
               !tally.hasTie,
               let leader = tally.leader,
-              leader.score > 0,
               candidatesByID[leader.id] != nil,
               poll.bookClub != nil else {
             return false
@@ -252,19 +265,31 @@ struct SelectionPollDetailView: View {
                     .bookLoomCard(padding: 10)
                 }
 
-                if tally.hasTie {
-                    Label("Tie at the top. Keep voting or use the random picker as a tiebreaker.", systemImage: "equal.circle.fill")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
+                if poll.isOpen {
+                    if tally.leader != nil, Self.leadingCandidates(tally, candidatesByID: candidatesByID).isEmpty {
+                        Label("The leading book is no longer in this club. Update your votes to promote an available book.", systemImage: "book.closed.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .bookLoomCard(padding: 10)
+                    } else if tally.hasTie {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Tie at the top. Keep voting, or pick one of the tied books at random.", systemImage: "equal.circle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                showingTieBreakConfirmation = true
+                            } label: {
+                                Label("Pick a Tied Book at Random", systemImage: "shuffle")
+                            }
+                            .buttonStyle(BookLoomProminentButtonStyle())
+                            .bookLoomActionWidth()
+                        }
                         .bookLoomCard(padding: 10)
-                }
-
-                if poll.isOpen,
-                   !tally.hasTie,
-                   let leader = tally.leader,
-                   leader.score > 0,
-                   candidatesByID[leader.id] == nil {
-                    Label("The leading book is no longer in this club. Update your votes to promote an available book.", systemImage: "book.closed.fill")
+                    }
+                } else if let winner = candidatesByID[poll.winnerSubmissionID] {
+                    Label("Winner: \(winner.displayTitle)", systemImage: "checkmark.seal.fill")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -320,6 +345,20 @@ struct SelectionPollDetailView: View {
         }
         .onChange(of: storedBallot, initial: true) { _, stored in
             ballot.load(stored)
+        }
+        .confirmationDialog(
+            "Pick a tied book at random?",
+            isPresented: $showingTieBreakConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Pick at Random", action: pickTiedBook)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if candidates.contains(where: { $0.isAttachedToContext && $0.status == .current }) {
+                Text("This will mark the current book as completed, make a tied book the current read, and close this poll.")
+            } else {
+                Text("This will make a tied book the current read and close this poll.")
+            }
         }
         .alert(
             "Couldn't Save Poll Changes",
@@ -378,28 +417,31 @@ struct SelectionPollDetailView: View {
     }
 
     private func promoteWinner(_ tally: SelectionPollTally) {
-        guard poll.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
-        guard let winnerID = tally.leader?.id,
-              let winner = candidates.first(where: { $0.isAttachedToContext && $0.selectionID == winnerID }),
-              let club = poll.bookClub else {
+        guard poll.requireAttachment(onRemoval: dismiss.callAsFunction),
+              let winnerID = tally.leader?.id,
+              let winner = candidates.first(where: { $0.isAttachedToContext && $0.selectionID == winnerID }) else {
             return
         }
-        let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
-        SelectionPollCoordinator.promoteWinner(winner, in: club, actorMemberID: memberIdentity.memberID)
-        DiscussionPromptLibrary.ensureStarterPrompts(for: winner, context: context)
-        poll.status = .closed
-        poll.winnerSubmissionID = winner.selectionID
-        do {
-            try SelectionPollCoordinator.savePollClosure(
-                poll,
-                in: club,
-                context: context,
-                actorMemberID: memberIdentity.memberID,
-                actorMemberName: memberIdentity.name
-            )
-        } catch {
-            pollLogger.error("Failed to save poll changes: \(error.localizedDescription)")
-            overrideLogs.restore()
+        assignWinner(winner)
+    }
+
+    private func pickTiedBook() {
+        // A sync may have closed the poll or broken the tie while the dialog was up.
+        guard poll.requireAttachment(onRemoval: dismiss.callAsFunction), poll.isOpen else { return }
+        let tally = SelectionPollScorer.tally(votes: poll.votes ?? [], candidateIDs: poll.candidateIDs)
+        let candidatesByID = Self.indexCandidates(candidates.filter(\.isAttachedToContext))
+        guard tally.hasTie,
+              let winner = Self.leadingCandidates(tally, candidatesByID: candidatesByID).randomElement() else {
+            return
+        }
+        assignWinner(winner)
+    }
+
+    /// Makes `winner` the current read, which also closes this poll.
+    private func assignWinner(_ winner: BookSubmission) {
+        guard let club = poll.bookClub else { return }
+        let action = ClubActionCoordinator(context: context, memberIdentity: memberIdentity)
+        if !action.assignCurrent(winner, in: club) {
             saveErrorMessage = "Your poll changes weren't saved. Please try again."
         }
     }

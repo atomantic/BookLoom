@@ -12,7 +12,8 @@ struct SelectionPollCandidateResult: Identifiable, Equatable {
 struct SelectionPollTally: Equatable {
     let results: [SelectionPollCandidateResult]
 
-    var leader: SelectionPollCandidateResult? { results.first }
+    /// The top result once it has points; a poll with no votes has no leader and no tie.
+    var leader: SelectionPollCandidateResult? { results.first.flatMap { $0.score > 0 ? $0 : nil } }
 
     var winningResults: [SelectionPollCandidateResult] {
         guard let leader else { return [] }
@@ -91,6 +92,17 @@ enum SelectionPollCoordinator {
         )
     }
 
+    /// Closes every open poll that offered `winner`, so picking a book never
+    /// leaves its vote open. Any member may close a poll, including another
+    /// member's: the change is published as the actor's override.
+    static func closePolls(picking winner: BookSubmission, in club: BookClub, actorMemberID: String) {
+        for poll in club.selectionPolls ?? [] where poll.isOpen && poll.candidateIDs.contains(winner.selectionID) {
+            poll.status = .closed
+            poll.winnerSubmissionID = winner.selectionID
+            recordPollOverride(poll, in: club, actorMemberID: actorMemberID)
+        }
+    }
+
     static func recordPollOverride(
         _ poll: SelectionPoll,
         in club: BookClub,
@@ -110,44 +122,6 @@ enum SelectionPollCoordinator {
                 updatedAt: updatedAt,
                 actorMemberID: actorMemberID
             )
-        )
-    }
-
-    @MainActor
-    static func savePollClosure(
-        _ poll: SelectionPoll,
-        in club: BookClub,
-        context: ModelContext,
-        actorMemberID: String,
-        actorMemberName: String,
-        updatedAt: Date = .now,
-        save: (() throws -> Void)? = nil
-    ) throws {
-        let previousUpdatedAt = poll.statusUpdatedAt
-        let previousUpdatedBy = poll.statusUpdatedByMemberID
-        try OverrideSaveTransaction.perform(
-            in: club,
-            context: context,
-            actorMemberID: actorMemberID,
-            actorMemberName: actorMemberName,
-            save: save,
-            mutation: {
-                recordPollOverride(poll, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt)
-            },
-            restorePersistedFields: {
-                if poll.persistentModelID.storeIdentifier != nil {
-                    let reader = ModelContext(context.container)
-                    let id = poll.persistentModelID
-                    var descriptor = FetchDescriptor<SelectionPoll>(predicate: #Predicate { $0.persistentModelID == id })
-                    descriptor.fetchLimit = 1
-                    if let persisted = try? reader.fetch(descriptor).first {
-                        poll.statusRaw = persisted.statusRaw
-                        poll.winnerSubmissionID = persisted.winnerSubmissionID
-                    }
-                }
-                poll.statusUpdatedAt = previousUpdatedAt
-                poll.statusUpdatedByMemberID = previousUpdatedBy
-            }
         )
     }
 }
@@ -624,15 +598,25 @@ struct ClubMemberDigest: Identifiable, Equatable {
 }
 
 enum ClubMemberCollector {
+    private struct Accumulator {
+        var representativeID: String
+        var memberIDs: Set<String>
+        var rosterName: String?
+        var activityName: String?
+        var activityCount: Int
+    }
+
     static func collect(from club: BookClub) -> [ClubMemberDigest] {
-        var members: [String: (representativeID: String, memberIDs: Set<String>, name: String, activityCount: Int)] = [:]
+        var members: [String: Accumulator] = [:]
         let removedPersonKeys = Set(club.removedMemberIDs.map(club.canonicalMemberKey))
 
-        func insert(memberID: String, memberName: String, activity: Int = 1) {
-            let trimmedName = memberName.trimmedOrNil ?? "Unknown member"
+        /// `memberName` is nil when the row's name belongs to someone else (a meeting's typed host).
+        /// Such rows still count as activity for `memberID`, but never supply its name.
+        func insert(memberID: String, memberName: String?, activity: Int = 1, isRoster: Bool = false) {
+            let trimmedName = memberName?.trimmedOrNil
             let resolvedMemberID = memberID.trimmedOrNil
             let key = resolvedMemberID.map(club.canonicalMemberKey)
-                ?? "\(ClubMemberDigest.nameOnlyPrefix)\(trimmedName.lowercased())"
+                ?? "\(ClubMemberDigest.nameOnlyPrefix)\((trimmedName ?? "Unknown member").lowercased())"
             guard !removedPersonKeys.contains(key) else { return }
             let existing = members[key]
             var memberIDs = existing?.memberIDs ?? []
@@ -647,10 +631,11 @@ enum ClubMemberCollector {
                     ?? resolvedMemberID
                     ?? key
             }
-            members[key] = (
+            members[key] = Accumulator(
                 representativeID: representativeID,
                 memberIDs: memberIDs,
-                name: existing?.name.trimmedOrNil ?? trimmedName,
+                rosterName: isRoster ? (existing?.rosterName ?? trimmedName) : existing?.rosterName,
+                activityName: isRoster ? existing?.activityName : (existing?.activityName ?? trimmedName),
                 activityCount: (existing?.activityCount ?? 0) + activity
             )
         }
@@ -666,7 +651,9 @@ enum ClubMemberCollector {
         }
 
         for meeting in club.allMeetings {
-            insert(memberID: meeting.hostMemberID, memberName: meeting.hostName)
+            // The typed host name is free text. Only the scheduler's ID identifies a person.
+            let hasHostID = meeting.hostMemberID.trimmedOrNil != nil
+            insert(memberID: meeting.hostMemberID, memberName: hasHostID ? nil : meeting.hostName)
             for rsvp in meeting.rsvps ?? [] {
                 insert(memberID: rsvp.memberID, memberName: rsvp.memberName)
             }
@@ -679,7 +666,7 @@ enum ClubMemberCollector {
         }
 
         for (memberID, name) in club.knownMemberRoster {
-            insert(memberID: memberID, memberName: name, activity: 0)
+            insert(memberID: memberID, memberName: name, activity: 0, isRoster: true)
         }
 
         return members
@@ -687,7 +674,7 @@ enum ClubMemberCollector {
                 ClubMemberDigest(
                     id: $0.value.representativeID,
                     memberIDs: $0.value.memberIDs,
-                    name: $0.value.name,
+                    name: $0.value.rosterName ?? $0.value.activityName ?? "Unknown member",
                     activityCount: $0.value.activityCount
                 )
             }

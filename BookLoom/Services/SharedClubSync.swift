@@ -581,12 +581,15 @@ enum SharedClubSync {
             guard club.modelContext != nil, club.shareIsActive else { return .skipped }
             if CKZoneAvailability.classify(error) == .zoneRemoved {
                 guard !overlappedPublish() else { return .overtakenByPublish }
+                // The owner's row holds the complete club. A stop or delete
+                // made on another device arrives through SwiftData instead.
+                guard !club.isOwner else { return .skipped }
                 guard removeUnavailableClub, !club.shareAwaitingInitialSync else {
                     logger.info("Newly accepted shared zone for \(club.name, privacy: .private) is still materializing")
                     return .skipped
                 }
-                // The owner has deleted the club, or we've been removed from
-                // the share. Drop the orphan local row so the UI clears.
+                // Participants only: the owner has deleted the club, or we've
+                // been removed from the share. Drop the orphan local row so the UI clears.
                 let zoneName = club.cloudZoneName
                 let clubName = club.name
                 logger.info("Shared zone for \(clubName, privacy: .private) is gone — removing local club")

@@ -3467,16 +3467,12 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertEqual(meeting.completedAt, completedAt)
     }
 
-    func test_saveFailureRollsBackPollAndMeetingOverridesAndDeletionTombstone() throws {
+    func test_saveFailureRollsBackMeetingOverridesAndDeletionTombstone() throws {
         enum SimulatedSaveError: Error { case diskFull }
 
         let context = try makeContext()
         let zone = "BookClub-SaveFailureRollback-\(UUID().uuidString)"
         let club = try makeJoinedClub(zone: zone, in: context)
-
-        let poll = SelectionPoll(title: "Next Book")
-        context.insert(poll)
-        club.addSelectionPoll(poll)
 
         let meeting = ClubMeeting(title: "Original Meeting")
         context.insert(meeting)
@@ -3490,30 +3486,6 @@ final class SharedClubSnapshotTests: XCTestCase {
         context.insert(submission)
         club.addSubmission(submission)
         try context.save()
-
-        poll.status = .closed
-        poll.winnerSubmissionID = "sel-a"
-        var pollSaveAttempts = 0
-        XCTAssertThrowsError(
-            try SelectionPollCoordinator.savePollClosure(
-                poll,
-                in: club,
-                context: context,
-                actorMemberID: "member-lena",
-                actorMemberName: "Lena",
-                save: {
-                    pollSaveAttempts += 1
-                    throw SimulatedSaveError.diskFull
-                }
-            )
-        ) { error in
-            XCTAssertTrue(error is SimulatedSaveError)
-        }
-        XCTAssertEqual(pollSaveAttempts, 1)
-        XCTAssertTrue(club.pollOverrideLog.isEmpty)
-        XCTAssertNil(poll.statusUpdatedAt)
-        XCTAssertEqual(poll.status, .open, "Failed save must roll back pending poll closure")
-        XCTAssertEqual(poll.winnerSubmissionID, "", "Failed save must roll back winnerSubmissionID")
 
         meeting.title = "Edited Meeting"
         var detailsSaveAttempts = 0

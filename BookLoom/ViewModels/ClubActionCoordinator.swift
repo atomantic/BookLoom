@@ -54,6 +54,7 @@ final class ClubActionCoordinator {
     func assignCurrent(_ submission: BookSubmission, in club: BookClub) -> Bool {
         saveClubChanges(club) {
             SelectionPollCoordinator.promoteWinner(submission, in: club, actorMemberID: localMemberID)
+            SelectionPollCoordinator.closePolls(picking: submission, in: club, actorMemberID: localMemberID)
             DiscussionPromptLibrary.ensureStarterPrompts(for: submission, context: context)
         }
     }
@@ -241,6 +242,7 @@ final class ClubActionCoordinator {
     @discardableResult
     private func saveClubChanges(_ club: BookClub, applying changes: () -> Void = {}) -> Bool {
         let overrideLogs = OverrideLogCheckpoint(zone: club.cloudZoneName)
+        let pickState = PickStateCheckpoint(club)
         changes()
         do {
             try LibraryMutationService.saveClubChanges(
@@ -252,6 +254,8 @@ final class ClubActionCoordinator {
             mutationError = nil
             return true
         } catch {
+            pickState.restore()
+            context.rollbackFailedSave()
             overrideLogs.restore()
             mutationError = normalized(error, operation: "save the club changes")
             return false
@@ -260,5 +264,38 @@ final class ClubActionCoordinator {
 
     private func normalized(_ error: Error, operation: String) -> LibraryMutationError {
         error as? LibraryMutationError ?? LibraryMutationError(operation: operation, underlying: error)
+    }
+}
+
+/// The book and poll fields a pick changes. On OS 26 a rolled-back context keeps
+/// the unsaved values in memory, so a failed save has to put them back by hand.
+@MainActor
+private struct PickStateCheckpoint {
+    private let restores: [() -> Void]
+
+    init(_ club: BookClub) {
+        let books = club.allSubmissions.map { book in
+            let status = book.statusRaw, pickedAt = book.pickedAt, completedAt = book.completedAt
+            return {
+                if book.statusRaw != status { book.statusRaw = status }
+                if book.pickedAt != pickedAt { book.pickedAt = pickedAt }
+                if book.completedAt != completedAt { book.completedAt = completedAt }
+            }
+        }
+        let polls = (club.selectionPolls ?? []).map { poll in
+            let status = poll.statusRaw, winner = poll.winnerSubmissionID
+            let updatedAt = poll.statusUpdatedAt, updatedBy = poll.statusUpdatedByMemberID
+            return {
+                if poll.statusRaw != status { poll.statusRaw = status }
+                if poll.winnerSubmissionID != winner { poll.winnerSubmissionID = winner }
+                if poll.statusUpdatedAt != updatedAt { poll.statusUpdatedAt = updatedAt }
+                if poll.statusUpdatedByMemberID != updatedBy { poll.statusUpdatedByMemberID = updatedBy }
+            }
+        }
+        restores = books + polls
+    }
+
+    func restore() {
+        restores.forEach { $0() }
     }
 }
