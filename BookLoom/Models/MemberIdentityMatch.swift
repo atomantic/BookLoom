@@ -5,6 +5,20 @@ protocol MemberContribution {
     var memberName: String { get }
 }
 
+/// Author ID of a row the owner keeps from someone whose share has ended. No
+/// binding or snapshot ever names it, so merges leave the row alone.
+enum FormerMemberID {
+    private static let prefix = "former:"
+
+    static func make(_ memberID: String) -> String { prefix + memberID }
+
+    static func matches(_ memberID: String) -> Bool { memberID.hasPrefix(prefix) }
+
+    static func original(_ memberID: String) -> String {
+        matches(memberID) ? String(memberID.dropFirst(prefix.count)) : memberID
+    }
+}
+
 enum MemberIdentityMatch {
     static func matches(
         storedMemberID: String,

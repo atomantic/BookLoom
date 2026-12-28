@@ -193,14 +193,14 @@ struct ClubManagementView: View {
         guard canManage else { return false }
         // Name-keyed digests have no MemberIdentity.memberID, so admin status
         // would never round-trip through CloudKit.
-        guard !member.isNameOnly else { return false }
+        guard !member.isNameOnly, !member.isFormerMember else { return false }
         if isCreator(member) { return false }
         return true
     }
 
     private func canRemoveMember(_ member: ClubMemberDigest, canManage: Bool) -> Bool {
         guard canManage else { return false }
-        guard !member.isNameOnly else { return false }
+        guard !member.isNameOnly, !member.isFormerMember else { return false }
         if isCreator(member) { return false }
         let localRelated = club.relatedMemberIDs(to: memberIdentity.memberID)
         if !member.memberIDs.isDisjoint(with: localRelated) { return false }
