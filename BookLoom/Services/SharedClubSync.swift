@@ -652,6 +652,14 @@ enum SharedClubSync {
                 authorName: localMemberName,
                 includeClubMeta: club.isShareOwner
             )
+            // An ID that no binding has named belongs to a device that hasn't
+            // published yet, such as the owner's other one, so keep its rows.
+            // Read the previous bindings too: they still name departed members.
+            let unlinkedMemberIDs = MemberShareSnapshotStore.authorMemberIDs(in: club, context: context)
+                .subtracting(club.memberIdentityBindings.keys)
+                .subtracting(authorization.bindings.keys)
+                .subtracting(club.removedMemberIDs)
+                .subtracting([localMemberID])
             let bindingsChanged = authorization.bindingsChanged
             if bindingsChanged {
                 // The merger uses this authenticated map to collapse multiple
@@ -674,7 +682,7 @@ enum SharedClubSync {
                 localMemberID: localMemberID,
                 reactivatedMemberIDs: authorization.reactivatedMemberIDs,
                 retiredAdminMemberIDs: authorization.retiredAdminMemberIDs,
-                preservingMemberIDs: authorization.missingMemberIDs,
+                preservingMemberIDs: authorization.missingMemberIDs.union(unlinkedMemberIDs),
                 save: saveMergedSnapshot,
                 notify: { events = $0 },
                 updateMeetingReminders: { changes, zoneName in
