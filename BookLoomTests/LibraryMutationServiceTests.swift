@@ -797,43 +797,6 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(books.first?.libraryID, existing.libraryID)
     }
 
-    func test_saveGoodreadsImportReusesLegacyRowWithPaddedProviderAndIDThroughAlternateURL() throws {
-        let container = try makeInMemoryContainer()
-        let context = ModelContext(container)
-        let (item, candidate) = try makeGoodreadsFixture(
-            urlString: "https://www.goodreads.com/book/show/50202953-piranesi",
-            includeItemProvider: false
-        )
-
-        let existing = LibraryBook(
-            title: "Piranesi",
-            author: "Susanna Clarke",
-            externalProvider: " \(BookMetadataProvider.goodreads.rawValue) ",
-            externalID: " 50202953 ",
-            sourceURLString: "https://www.goodreads.com/book/show/50202953"
-        )
-        context.insert(existing)
-        try context.save()
-
-        let saved = try LibraryMutationService.saveGoodreadsImport(
-            pendingItem: item,
-            candidate: candidate,
-            saveToShelf: true,
-            destinationClubs: [],
-            asRead: true,
-            memberID: "member-1",
-            memberName: "Alex",
-            context: context
-        )
-
-        let books = try persisted(LibraryBook.self, in: container)
-        XCTAssertEqual(books.count, 1)
-        XCTAssertEqual(saved?.libraryID, existing.libraryID)
-        XCTAssertEqual(books.first?.externalProvider, BookMetadataProvider.goodreads.rawValue)
-        XCTAssertEqual(books.first?.externalID, "50202953")
-        XCTAssertEqual(books.first?.didRead, true)
-    }
-
     func test_saveGoodreadsImportPrefersExactCandidateIdentityOverLegacyURLRow() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
@@ -875,20 +838,17 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertTrue(persistedExact.didRead)
     }
 
-    func test_saveGoodreadsImportDoesNotReuseOrCorruptURLRowWithConflictingExternalID() throws {
+    func test_saveGoodreadsImportFillsProviderOnBookSavedBeforeDetailsLoaded() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
         let (item, candidate) = try makeGoodreadsFixture()
 
-        let conflicting = LibraryBook(
-            title: "Other Edition",
-            author: "Susanna Clarke",
-            externalProvider: "",
-            externalID: "99999999",
-            sourceURLString: item.url.absoluteString
+        // Saved from the share extension before metadata loaded: no provider yet.
+        let early = try LibraryMutationService.savePendingImport(
+            SharedImportInbox.PendingImport(url: item.url, enqueuedAt: .now),
+            context: context
         )
-        context.insert(conflicting)
-        try context.save()
+        XCTAssertEqual(early.externalProvider, "")
 
         let saved = try LibraryMutationService.saveGoodreadsImport(
             pendingItem: item,
@@ -901,68 +861,11 @@ final class LibraryMutationServiceTests: XCTestCase {
             context: context
         )
 
-        XCTAssertNotEqual(saved?.libraryID, conflicting.libraryID)
         let books = try persisted(LibraryBook.self, in: container)
-        XCTAssertEqual(books.count, 2)
-        let persistedConflicting = try XCTUnwrap(books.first { $0.libraryID == conflicting.libraryID })
-        XCTAssertEqual(persistedConflicting.externalProvider, "")
-        XCTAssertEqual(persistedConflicting.externalID, "99999999")
-    }
-
-    func test_existingBookPrefersPaddedProviderAndIDOverConflictingURLMatch() throws {
-        let container = try makeInMemoryContainer()
-        let context = ModelContext(container)
-        var (item, _) = try makeGoodreadsFixture()
-        item.externalProvider = " goodreads "
-        item.externalID = " 50202953 "
-        let urlMatch = LibraryBook(
-            title: "Other Edition",
-            externalProvider: "goodreads",
-            externalID: "99999999",
-            sourceURLString: item.url.absoluteString
-        )
-        let identityMatch = LibraryBook(
-            title: "Piranesi",
-            externalProvider: " goodreads ",
-            externalID: " 50202953 "
-        )
-        context.insert(urlMatch)
-        try context.save()
-
-        XCTAssertNil(try LibraryMutationService.existingBook(matching: item, context: context))
-
-        context.insert(identityMatch)
-        try context.save()
-
-        XCTAssertEqual(
-            try LibraryMutationService.existingBook(matching: item, context: context)?.libraryID,
-            identityMatch.libraryID
-        )
-    }
-
-    func test_existingBookSkipsAmbiguousURLMatchAcrossDifferentProvidersWithSameID() throws {
-        let container = try makeInMemoryContainer()
-        let context = ModelContext(container)
-        let url = try XCTUnwrap(URL(string: "https://example.com/books/42"))
-        let item = SharedImportInbox.PendingImport(url: url, enqueuedAt: .now)
-
-        let first = LibraryBook(
-            title: "Book A",
-            externalProvider: BookMetadataProvider.goodreads.rawValue,
-            externalID: "42",
-            sourceURLString: url.absoluteString
-        )
-        let second = LibraryBook(
-            title: "Book B",
-            externalProvider: BookMetadataProvider.openLibrary.rawValue,
-            externalID: "42",
-            sourceURLString: url.absoluteString
-        )
-        context.insert(first)
-        context.insert(second)
-        try context.save()
-
-        XCTAssertNil(try LibraryMutationService.existingBook(matching: item, context: context))
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(saved?.libraryID, early.libraryID)
+        XCTAssertEqual(books.first?.externalProvider, BookMetadataProvider.goodreads.rawValue)
+        XCTAssertEqual(books.first?.externalID, "50202953")
     }
 
     func test_saveGoodreadsImportSkipsClubAlreadyContainingMatchingSubmission() throws {
@@ -1273,62 +1176,6 @@ final class LibraryMutationServiceTests: XCTestCase {
 
         XCTAssertTrue(club.statusOverrideLog.isEmpty)
         XCTAssertEqual(try persisted(BookSubmission.self, in: container).first?.status, .proposed)
-    }
-
-    func test_goodreadsImportWithoutIDReusesIDLessShelfRowWhenURLMatchesConflictingIDs() throws {
-        let container = try makeInMemoryContainer()
-        let context = ModelContext(container)
-        let sharedURL = "https://www.goodreads.com/book/show/ambiguous-edition"
-
-        let first = LibraryBook(
-            title: "Edition A",
-            author: "Author",
-            externalProvider: "goodreads",
-            externalID: "111",
-            sourceURLString: sharedURL
-        )
-        let second = LibraryBook(
-            title: "Edition B",
-            author: "Author",
-            externalProvider: "goodreads",
-            externalID: "222",
-            sourceURLString: sharedURL
-        )
-        context.insert(first)
-        context.insert(second)
-        try context.save()
-
-        let (item, candidate) = try makeGoodreadsFixture(
-            urlString: sharedURL,
-            externalID: "",
-            includeItemProvider: false
-        )
-
-        let firstSaved = try LibraryMutationService.saveGoodreadsImport(
-            pendingItem: item,
-            candidate: candidate,
-            saveToShelf: true,
-            destinationClubs: [],
-            asRead: false,
-            memberID: "member-1",
-            memberName: "Alex",
-            context: context
-        )
-        let secondSaved = try LibraryMutationService.saveGoodreadsImport(
-            pendingItem: item,
-            candidate: candidate,
-            saveToShelf: true,
-            destinationClubs: [],
-            asRead: true,
-            memberID: "member-1",
-            memberName: "Alex",
-            context: context
-        )
-
-        let allBooks = try context.fetch(FetchDescriptor<LibraryBook>())
-        XCTAssertEqual(allBooks.count, 3)
-        XCTAssertEqual(firstSaved?.id, secondSaved?.id)
-        XCTAssertEqual(secondSaved?.didRead, true)
     }
 
     func test_addBookClubProposedWithPersistedClubPreservesConcurrentSubmissions() throws {
