@@ -228,10 +228,10 @@ private struct SubmissionDetailContent: View {
             isPresented: $showingMoveToShelfConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Move to Imports") { moveToShelf() }
+            Button("Move to Imports", role: .destructive) { moveToShelf() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the book from the club and parks it in Imports so you can choose Shelf and club destinations later.")
+            Text(ClubBookRemovalCopy.moveToImportsMessage)
         }
         .confirmationDialog(
             "Delete this proposal?",
@@ -241,7 +241,7 @@ private struct SubmissionDetailContent: View {
             Button("Delete Proposal", role: .destructive) { deleteSubmission() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the proposal from the club for every member.")
+            Text(ClubBookRemovalCopy.deleteProposalMessage)
         }
     }
 
