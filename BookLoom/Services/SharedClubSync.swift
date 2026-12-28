@@ -100,7 +100,9 @@ final class CloudRefreshCoordinator {
 enum SharedClubRefreshResult {
     case skipped
     case overtakenByPublish
-    case refreshed
+    /// `ownRemoteSnapshot` is the authenticated copy of this member's record
+    /// that the refresh downloaded, or nil when there is none.
+    case refreshed(ownRemoteSnapshot: MemberShareSnapshot?)
     case removed
     case failed(isAvailable: Bool)
 
@@ -724,7 +726,8 @@ enum SharedClubSync {
             // Finish scheduling before a completed background fetch permits suspension.
             await activityNotifications.value
             await reminderUpdate?.value
-            return saved ? .refreshed : .failed(isAvailable: true)
+            guard saved else { return .failed(isAvailable: true) }
+            return .refreshed(ownRemoteSnapshot: authorization.snapshots.first { $0.authorMemberID == localMemberID })
         } catch {
             context.rollbackFailedSave()
             recordRefreshFailure(error, for: target)
@@ -827,8 +830,25 @@ enum SharedClubSync {
         )
         // A club can remain available after an unsuccessful read. Require a
         // completed merge before publishing metadata and adopted overrides.
-        guard case .refreshed = result, club.isAttachedToContext, club.shareIsActive else { return }
-        if !PendingPublishStore.contains(zoneName) {
+        guard case let .refreshed(ownRemoteSnapshot) = result,
+              club.isAttachedToContext, club.shareIsActive else { return }
+        // An upload that changes nothing still pushes every member's devices
+        // into a full refresh.
+        func remoteIsCurrent() -> Bool {
+            guard let ownRemoteSnapshot else { return false }
+            // Publishing also does this cleanup, so a skipped one still must.
+            if CoverDataCleanup.clearPersistedCoverData(in: club) {
+                saveOrLog(context, club: club, what: "cover-data cleanup")
+            }
+            return MemberShareSnapshotStore.snapshot(
+                from: club,
+                context: context,
+                authorMemberID: localMemberID,
+                authorName: localMemberName,
+                includeClubMeta: club.isShareOwner
+            ).hasSameContent(as: ownRemoteSnapshot)
+        }
+        if !PendingPublishStore.contains(zoneName), !remoteIsCurrent() {
             publishIfNeeded(
                 club,
                 context: context,

@@ -87,6 +87,38 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         return clubMeta.metadataUpdatedAt ?? capturedAt
     }
 
+    /// Whether publishing `other` over this snapshot would change nothing.
+    /// Ignores `capturedAt` and the order of rows, which come from unordered
+    /// SwiftData relationships. Compares the wire format, so that a field
+    /// added later counts without being listed here.
+    func hasSameContent(as other: Self) -> Bool {
+        guard let content = canonicalContent else { return false }
+        // Bytes, because `String ==` also matches different Unicode encodings.
+        return other.canonicalContent.map { content.utf8.elementsEqual($0.utf8) } ?? false
+    }
+
+    private var canonicalContent: String? {
+        guard let data = try? JSONEncoder().encode(self),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        object.removeValue(forKey: "capturedAt")
+        return Self.canonicalJSON(object)
+    }
+
+    private static func canonicalJSON(_ value: Any) -> String? {
+        if let object = value as? [String: Any] {
+            let members = object.keys.sorted().compactMap { key in
+                canonicalJSON(object[key] as Any).map { "\(key.debugDescription):\($0)" }
+            }
+            return members.count == object.count ? "{\(members.joined(separator: ","))}" : nil
+        }
+        if let array = value as? [Any] {
+            let elements = array.compactMap(canonicalJSON)
+            return elements.count == array.count ? "[\(elements.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }.joined(separator: ","))]" : nil
+        }
+        return (try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed))
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
     var hasValidStableObjectIDs: Bool {
         submissions.allSatisfy { $0.selectionID.trimmedOrNil != nil }
             && statusOverrides.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }

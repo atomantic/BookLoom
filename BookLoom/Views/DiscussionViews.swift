@@ -7,9 +7,9 @@ struct DiscussionPromptCard: View {
 
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
+    @Environment(UnsentDrafts.self) private var unsentDrafts
 
     @Bindable var submission: BookSubmission
-    @Binding var draftPrompt: String
     let onStartDiscussion: () -> Void
 
     @State private var saveErrorMessage: String?
@@ -24,17 +24,19 @@ struct DiscussionPromptCard: View {
 
     private var card: some View {
         let prompts = submission.activeDiscussionPrompts
+        // Read the draft here, not in the parent, so typing redraws only this card.
+        let draftPrompt = unsentDrafts.question(for: submission)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                TextField("Add a discussion question", text: $draftPrompt, axis: .vertical)
+                TextField("Add a discussion question", text: draftPrompt, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
                 Button(action: addPrompt) {
                     Label("Add", systemImage: "plus.circle")
                 }
                 .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
-                .disabled(draftPrompt.trimmed.isEmpty)
+                .disabled(draftPrompt.wrappedValue.trimmed.isEmpty)
             }
 
             if prompts.isEmpty {
@@ -128,13 +130,15 @@ struct DiscussionPromptCard: View {
     }
 
     private func addPrompt() {
-        guard submission.isAttachedToContext, let question = draftPrompt.trimmedOrNil else { return }
+        guard submission.isAttachedToContext else { return }
+        let draft = unsentDrafts.question(for: submission)
+        guard let question = draft.wrappedValue.trimmedOrNil else { return }
         do {
             try ClubItemCreation.addPrompt(
                 question, to: submission, context: context,
                 actorMemberID: memberIdentity.memberID, actorMemberName: memberIdentity.name
             )
-            draftPrompt = ""
+            draft.wrappedValue = ""
         } catch {
             Self.logger.error("Failed to save discussion changes: \(error.localizedDescription)")
             saveErrorMessage = "Your discussion prompts weren't saved. Please try again."
