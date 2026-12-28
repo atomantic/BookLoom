@@ -686,6 +686,126 @@ final class ClubAdminServiceTests: XCTestCase {
         XCTAssertEqual(activeStore.activeClubZoneName, club.cloudZoneName)
     }
 
+    func test_deleteClub_withTwoRowsForOneZoneKeepsTheOtherAndItsContent() async throws {
+        for (ownerName, deletesFirst) in [(nil, true), (nil, false), ("owner-ada", true), ("owner-ada", false)] {
+            let context = try makeContext()
+            let rows = [makeOwnedActiveClub(creator: "member-eve"), makeOwnedActiveClub(creator: "member-eve")]
+            for (index, row) in rows.enumerated() {
+                row.cloudZoneName = "BookClub-duplicated"
+                row.ownerUserRecordName = ownerName
+                context.insert(row)
+                let book = BookSubmission(title: "Book \(index)", author: "Author")
+                let meeting = ClubMeeting()
+                meeting.meetingID = "meeting-\(index)"
+                let poll = SelectionPoll()
+                context.insert(book)
+                context.insert(meeting)
+                context.insert(poll)
+                row.addSubmission(book)
+                row.addMeeting(meeting)
+                row.addSelectionPoll(poll)
+            }
+            try context.save()
+            let tapped = rows[deletesFirst ? 0 : 1]
+            let keptID = rows[deletesFirst ? 1 : 0].persistentModelID
+            let activeStore = ActiveClubStore()
+            activeStore.setActiveClub(tapped)
+
+            try await ClubAdminService.deleteClub(
+                tapped, context: context, localMemberID: "member-eve", activeClubStore: activeStore,
+                sideEffects: ClubAdminSideEffects(
+                    cleanupClub: { _, _ in XCTFail("The zone is still in use") },
+                    revokeMember: { _, _ in },
+                    removeClubReminders: { _, _ in XCTFail("The kept club still needs its reminders") }
+                )
+            )
+
+            XCTAssertFalse(context.hasChanges)
+            let clubs = try context.fetch(FetchDescriptor<BookClub>())
+            XCTAssertEqual(clubs.map(\.persistentModelID), [keptID])
+            XCTAssertEqual(activeStore.resolveActiveClub(from: clubs)?.persistentModelID, keptID)
+            XCTAssertEqual(activeStore.activeClubZoneName, "BookClub-duplicated")
+            let books = try context.fetch(FetchDescriptor<BookSubmission>())
+            let meetings = try context.fetch(FetchDescriptor<ClubMeeting>())
+            let polls = try context.fetch(FetchDescriptor<SelectionPoll>())
+            XCTAssertEqual(Set(books.map(\.title)), ["Book 0", "Book 1"])
+            XCTAssertEqual(Set(meetings.map(\.meetingID)), ["meeting-0", "meeting-1"])
+            XCTAssertEqual(polls.count, 2)
+            XCTAssertTrue(books.allSatisfy { $0.bookClub?.persistentModelID == keptID })
+            XCTAssertTrue(meetings.allSatisfy { $0.bookClub?.persistentModelID == keptID })
+            XCTAssertTrue(polls.allSatisfy { $0.bookClub?.persistentModelID == keptID })
+        }
+    }
+
+    func test_deleteClub_removingASharedCopyKeepsTheShareOnTheOtherRow() async throws {
+        let context = try makeContext()
+        let shared = makeOwnedActiveClub(creator: "member-eve")
+        let stale = makeOwnedActiveClub(creator: "member-eve")
+        stale.cloudZoneName = shared.cloudZoneName
+        stale.shareIsActive = false
+        context.insert(shared)
+        context.insert(stale)
+        try context.save()
+
+        try await ClubAdminService.deleteClub(
+            shared, context: context, localMemberID: "member-eve", activeClubStore: ActiveClubStore()
+        )
+
+        let kept = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        XCTAssertTrue(kept.shareIsActive, "A later delete must still reach CloudKit")
+    }
+
+    func test_deleteClub_failedSaveWithTwoRowsKeepsBoth() async throws {
+        let context = try makeContext()
+        let club = makeOwnedActiveClub(creator: "member-eve")
+        let copy = makeOwnedActiveClub(creator: "member-eve")
+        copy.cloudZoneName = club.cloudZoneName
+        context.insert(club)
+        context.insert(copy)
+        try context.save()
+
+        do {
+            try await ClubAdminService.deleteClub(
+                club, context: context, localMemberID: "member-eve", activeClubStore: ActiveClubStore(),
+                sideEffects: ClubAdminSideEffects(
+                    cleanupClub: { _, _ in XCTFail("The zone is still in use") }, revokeMember: { _, _ in }
+                ),
+                save: { throw TestFailure.localSave }
+            )
+            XCTFail("Expected deletion to fail when the local save fails")
+        } catch TestFailure.localSave {
+            XCTAssertFalse(context.hasChanges)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<BookClub>()), 2)
+        }
+    }
+
+    func test_deleteClub_cleansUpWhenTheOtherRowBelongsToAnotherOwnerOrHasNoZone() async throws {
+        for zone in ["BookClub-same-name", ""] {
+            let context = try makeContext()
+            let club = makeOwnedActiveClub(creator: "member-eve")
+            let other = makeOwnedActiveClub(creator: "member-eve")
+            club.cloudZoneName = zone
+            other.cloudZoneName = zone
+            if !zone.isEmpty { other.ownerUserRecordName = "owner-ada" }
+            context.insert(club)
+            context.insert(other)
+            try context.save()
+            let otherID = other.persistentModelID
+            var cleanups = 0
+
+            try await ClubAdminService.deleteClub(
+                club, context: context, localMemberID: "member-eve", activeClubStore: ActiveClubStore(),
+                sideEffects: ClubAdminSideEffects(
+                    cleanupClub: { _, _ in cleanups += 1 }, revokeMember: { _, _ in },
+                    removeClubReminders: { _, _ in }
+                )
+            )
+
+            XCTAssertEqual(cleanups, 1)
+            XCTAssertEqual(try context.fetch(FetchDescriptor<BookClub>()).map(\.persistentModelID), [otherID])
+        }
+    }
+
     func testFailedAdminSavesRestoreClubMetadata() async throws {
         let context = try makeContext()
         let club = makeOwnedActiveClub(creator: "member-eve")
