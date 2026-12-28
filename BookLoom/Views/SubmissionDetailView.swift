@@ -448,7 +448,6 @@ private struct SubmissionDetailContent: View {
             return true
         } catch {
             Self.logger.error("Failed to save submission changes: \(error.localizedDescription)")
-            context.rollbackFailedSave()
             overrideLogs?.restore()
             saveErrorTitle = "Couldn't Save Changes"
             saveErrorMessage = "Your changes weren't saved. Please try again."

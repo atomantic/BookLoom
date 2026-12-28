@@ -64,10 +64,6 @@ struct BookClubMetrics: Equatable {
     let noteCount: Int
     let memberCount: Int
 
-    var totalSubmissionCount: Int {
-        currentCount + proposedCount + completedCount + skippedCount
-    }
-
     init(submissions: [BookSubmission]) {
         var current = 0, proposed = 0, completed = 0, skipped = 0
         var ratings = 0, notes = 0
@@ -162,12 +158,6 @@ extension BookClub {
 
     var memberDigests: [ClubMemberDigest] {
         ClubMemberCollector.collect(from: self)
-    }
-
-    var openSelectionPolls: [SelectionPoll] {
-        allSelectionPolls
-            .filter(\.isOpen)
-            .sorted { $0.createdAt > $1.createdAt }
     }
 
     var recentSelectionPolls: [SelectionPoll] {
