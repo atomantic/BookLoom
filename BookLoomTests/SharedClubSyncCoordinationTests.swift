@@ -1396,6 +1396,9 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
 
         XCTAssertTrue(club.statusOverrideLog.isEmpty)
         XCTAssertFalse(PendingPublishStore.contains(zoneName))
+        // A local row the remote copy lacks, so that this sync has to publish.
+        club.addSubmission(BookSubmission(title: "Local Pick", submittedByMemberID: "member-eve"))
+        try context.save()
 
         await SharedClubSync.synchronizeIfNeeded(
             club, context: context, localMemberID: "member-eve", localMemberName: "Eve",
@@ -1403,7 +1406,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         )
 
         XCTAssertEqual(service.events, ["fetch", "publish"])
-        XCTAssertEqual(club.submissions?.first?.completedAt, completedAt)
+        XCTAssertEqual(club.submissions?.first { $0.selectionID == "owner-submission" }?.completedAt, completedAt)
         XCTAssertEqual(club.statusOverrideLog.map(\.occurredAt), [completedAt])
         let published = try XCTUnwrap(service.publishedSnapshots.first)
         XCTAssertEqual(published.statusOverrides, remoteEve.statusOverrides)
@@ -1519,8 +1522,60 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
             service: service, isEnabled: true
         )
 
-        XCTAssertEqual(service.events, ["publish", "fetch", "publish"])
+        XCTAssertEqual(service.events, ["publish", "fetch"])
         XCTAssertNotNil(club.lastSharedSnapshotAt)
+    }
+
+    func test_synchronizeIfNeeded_publishesOnlyWhenOwnContentChanged() async throws {
+        for isOwner in [true, false] {
+            let (context, club) = try makeStoredSharedClub()
+            let memberID = isOwner ? "member-owner" : "member-eve"
+            let service = FlakyPublishSnapshotService()
+            service.publishError = nil
+            if isOwner {
+                club.creatorMemberID = memberID
+                // Already bound, so the first sync changes no membership.
+                club.memberIdentityBindings = [memberID: "owner-user"]
+            } else {
+                club.ownerUserRecordName = "owner-user"
+                service.accept(ownerBatch(for: club).snapshots[0].snapshot)
+            }
+            try context.save()
+            defer { SharedClubSync.clearLocalZoneSyncState(zoneName: club.cloudZoneName) }
+            var name = "Eve"
+            func publishesDuringSync() async -> Int {
+                service.events = []
+                await SharedClubSync.synchronizeIfNeeded(
+                    club, context: context, localMemberID: memberID, localMemberName: name,
+                    service: service, isEnabled: true
+                )
+                return service.events.filter { $0 == "publish" }.count
+            }
+
+            let first = await publishesDuringSync()
+            XCTAssertEqual(first, 1, "A missing remote record is uploaded (owner: \(isOwner))")
+            let unchanged = await publishesDuringSync()
+            XCTAssertEqual(unchanged, 0, "owner: \(isOwner)")
+
+            club.addSubmission(BookSubmission(title: "Piranesi", submittedByMemberID: memberID))
+            try context.save()
+            let edited = await publishesDuringSync()
+            XCTAssertEqual(edited, 1, "owner: \(isOwner)")
+
+            name = "Evelyn"
+            let renamed = await publishesDuringSync()
+            XCTAssertEqual(renamed, 1, "owner: \(isOwner)")
+
+            if isOwner {
+                club.name = "Monday Pages"
+                club.advanceClubMetaUpdatedAt()
+                try context.save()
+                let detailsChanged = await publishesDuringSync()
+                XCTAssertEqual(detailsChanged, 1)
+            }
+            let settled = await publishesDuringSync()
+            XCTAssertEqual(settled, 0, "owner: \(isOwner)")
+        }
     }
 
     // MARK: - synchronizeSharedClubs fan-out

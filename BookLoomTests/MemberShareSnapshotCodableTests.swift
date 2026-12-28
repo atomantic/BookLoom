@@ -8,6 +8,27 @@ import XCTest
 /// pin both encode→decode losslessness and tolerant decoding of legacy
 /// payloads that predate the optional fields added through schemaVersion 5.
 final class MemberShareSnapshotCodableTests: XCTestCase {
+    func test_hasSameContent_ignoresCaptureTimeAndRowOrderOnly() {
+        func snapshot(at seconds: TimeInterval, stars: [Int]) -> MemberShareSnapshot {
+            MemberShareSnapshot(
+                capturedAt: Date(timeIntervalSince1970: seconds),
+                authorMemberID: "member-eve",
+                authorName: "Eve",
+                ratings: stars.map {
+                    .init(
+                        submissionSelectionID: "book-\($0)", memberID: "member-eve", memberName: "Eve",
+                        stars: $0, createdAt: Date(timeIntervalSince1970: 1)
+                    )
+                }
+            )
+        }
+        let original = snapshot(at: 1, stars: [3, 5])
+
+        XCTAssertTrue(original.hasSameContent(as: snapshot(at: 2, stars: [5, 3])))
+        XCTAssertFalse(original.hasSameContent(as: snapshot(at: 1, stars: [3, 4])))
+        XCTAssertFalse(original.hasSameContent(as: snapshot(at: 1, stars: [3, 5, 5])))
+    }
+
     private func makeFullyPopulatedSnapshot() -> MemberShareSnapshot {
         MemberShareSnapshot(
             schemaVersion: MemberShareSnapshot.schemaVersion,
