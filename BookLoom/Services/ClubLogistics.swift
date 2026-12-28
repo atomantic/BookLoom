@@ -879,6 +879,15 @@ enum MeetingReminderScheduler {
         return "\(identifierPrefix)\(zone).\(encodedID)."
     }
 
+    /// The meeting a scoped identifier belongs to. Legacy identifiers name no zone.
+    static func scopedMeeting(of identifier: String) -> (zoneName: String, meetingID: String)? {
+        guard identifier.hasPrefix(identifierPrefix) else { return nil }
+        let names = identifier.dropFirst(identifierPrefix.count).split(separator: ".").prefix(2).compactMap {
+            Data(base64Encoded: String($0)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        return names.count == 2 ? (names[0], names[1]) : nil
+    }
+
     private static func supportedOffsets(for meeting: ClubMeeting) -> [Int] {
         // Offsets from a shared snapshot are untrusted, including values that
         // would overflow when the planner converts minutes to seconds.
@@ -949,12 +958,24 @@ enum MeetingReminderScheduler {
     @MainActor
     static func enqueueMergeUpdate(_ changes: [MeetingReminderChange], zoneName: String) -> Task<Void, Never>? {
         guard !Features.isRunningTests else { return nil }
-        return enqueue {
-            let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
-            guard !changes.isEmpty || !retries.isEmpty else { return }
-            let failed = await apply(changes, retrying: retries, zoneName: zoneName, using: .system)
-            if !failed.isEmpty { pendingUpdates[zoneName] = failed }
-        }
+        return enqueue { await applyWithRetries(changes, zoneName: zoneName, using: .system) }
+    }
+
+    /// Applies `changes` with the zone's earlier failures, and keeps what fails
+    /// this time. Run it inside `enqueue`.
+    @MainActor
+    static func applyWithRetries(
+        _ changes: [MeetingReminderChange],
+        zoneName: String,
+        using notifications: MeetingReminderNotifications,
+        defaults: UserDefaults = .standard
+    ) async {
+        let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
+        guard !changes.isEmpty || !retries.isEmpty else { return }
+        let failed = await apply(
+            changes, retrying: retries, zoneName: zoneName, using: notifications, defaults: defaults
+        )
+        if !failed.isEmpty { pendingUpdates[zoneName] = failed }
     }
 
     @MainActor
@@ -1041,10 +1062,7 @@ enum MeetingReminderScheduler {
     ) -> Task<Void, Never> {
         enqueue {
             func isOrphaned(_ identifier: String) -> Bool {
-                guard identifier.hasPrefix(identifierPrefix),
-                      let component = identifier.dropFirst(identifierPrefix.count).split(separator: ".").first,
-                      let data = Data(base64Encoded: String(component)),
-                      let zoneName = String(data: data, encoding: .utf8) else { return false }
+                guard let zoneName = scopedMeeting(of: identifier)?.zoneName else { return false }
                 return !localZones.contains(zoneName)
             }
             let pending = await notifications.pendingIdentifiers().filter(isOrphaned)
@@ -1085,7 +1103,7 @@ enum MeetingReminderScheduler {
         return true
     }
 
-    private static func completionRecords(defaults: UserDefaults) -> [String: [String]] {
+    static func completionRecords(defaults: UserDefaults) -> [String: [String]] {
         defaults.dictionary(forKey: remotelyCompletedKey) as? [String: [String]] ?? [:]
     }
 
