@@ -1428,6 +1428,7 @@ final class SharedClubSyncCoordinationTests: XCTestCase {
         )
 
         XCTAssertEqual(service.events, ["fetch", "publish"])
+        XCTAssertEqual(club.lastSharedSnapshotAt, oldVersion, "Publishing must not move the notification cutoff")
         XCTAssertEqual(club.name, "Renamed Sunday Pages")
         let publishedMeta = try XCTUnwrap(service.publishedSnapshots.first?.clubMeta)
         XCTAssertEqual(publishedMeta.name, "Renamed Sunday Pages")

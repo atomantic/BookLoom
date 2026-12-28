@@ -432,7 +432,9 @@ enum SharedClubSync {
             }
             // Record completion only after CloudKit accepted this serialized
             // publish; a stale/failed operation must not advance sync state.
-            club.lastSharedSnapshotAt = snapshot.capturedAt
+            // Only the first publish sets it. Later ones must not move the
+            // notification cutoff past uploads this device has not fetched.
+            if club.lastSharedSnapshotAt == nil { club.lastSharedSnapshotAt = snapshot.capturedAt }
             guard saveOrLog(request.context, club: club, what: "snapshot timestamp") else { return false }
             SharedClubSyncStatus.shared.clearFailure(zoneName: request.zoneName)
             logger.info("Published member snapshot for \(request.clubName, privacy: .private) by \(request.localMemberName, privacy: .private)")

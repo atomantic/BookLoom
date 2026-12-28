@@ -33,9 +33,9 @@ final class BookClub {
     /// the sharing service refreshes the share record.
     var shareParticipantCount: Int = 1
 
-    /// Timestamp of the newest shared snapshot this device has imported or
-    /// published. Used to avoid re-applying the same CloudKit payload on every
-    /// view refresh.
+    /// Capture time of the newest snapshot imported from another member, or of
+    /// this device's first publish. `nil` until then. A merge announces ratings
+    /// and notes only from snapshots captured after it.
     var lastSharedSnapshotAt: Date? = nil
 
     /// Latest owner-published recap. Optional for existing clubs.

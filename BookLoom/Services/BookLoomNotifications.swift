@@ -79,8 +79,7 @@ struct BookLoomNotificationEvent {
         canonicalPolls: [MemberShareSnapshot.PollPayload],
         canonicalMeetings: [MemberShareSnapshot.MeetingPayload],
         localMemberID: String,
-        localMemberIDs: Set<String>? = nil,
-        sinceCapturedAt: Date?
+        localMemberIDs: Set<String>? = nil
     ) -> [BookLoomNotificationEvent] {
         guard BookLoomNotificationPreferences.anyEnabled else { return [] }
 
@@ -144,9 +143,9 @@ struct BookLoomNotificationEvent {
             )
         }
 
-        let baselineDate = sinceCapturedAt ?? .distantPast
-        let recentRatingsBySubmission = Dictionary(grouping: canonicalRatings.filter { !ignoredMemberIDs.contains($0.memberID) && $0.createdAt > baselineDate }, by: \.submissionSelectionID)
-        let recentNotesBySubmission = Dictionary(grouping: canonicalNotes.filter { !ignoredMemberIDs.contains($0.memberID) && $0.createdAt > baselineDate }, by: \.submissionSelectionID)
+        // The caller passes only the ratings and notes that are new to this device.
+        let recentRatingsBySubmission = Dictionary(grouping: canonicalRatings.filter { !ignoredMemberIDs.contains($0.memberID) }, by: \.submissionSelectionID)
+        let recentNotesBySubmission = Dictionary(grouping: canonicalNotes.filter { !ignoredMemberIDs.contains($0.memberID) }, by: \.submissionSelectionID)
         let active = Set(recentRatingsBySubmission.keys).union(recentNotesBySubmission.keys)
         for submissionID in active {
             let submission = canonicalSubmissions.first { $0.selectionID == submissionID }

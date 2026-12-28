@@ -63,7 +63,7 @@ extension MemberShareSnapshotStore {
         )
         let activity = pendingMergeActivity(
             for: club, localSubmissions: index.localSubmissions, canonical: canonical,
-            memberKey: members.memberKey, now: now
+            remoteSnapshots: members.remoteSnapshots, memberKey: members.memberKey, now: now
         )
 
         let deletedCoverURLs = reconcileSubmissionsAndPrompts(
@@ -589,7 +589,7 @@ extension MemberShareSnapshotStore {
 
     private static func pendingMergeActivity(
         for club: BookClub, localSubmissions: [BookSubmission], canonical: CanonicalPayloads,
-        memberKey: (String) -> String, now: Date
+        remoteSnapshots: [MemberShareSnapshot], memberKey: (String) -> String, now: Date
     ) -> PendingMergeActivity {
         let previousCaptureAt = club.lastSharedSnapshotAt
         let previousValidCaptureAt = previousCaptureAt.flatMap { $0 <= now ? $0 : nil }
@@ -610,11 +610,23 @@ extension MemberShareSnapshotStore {
                     previousNoteKeys.insert(key)
                 }
             }
+            // Judge recency by when the author's snapshot was captured, not when the
+            // item was made: offline activity uploads long after its creation.
+            let captureByPerson = Dictionary(
+                remoteSnapshots.filter { $0.capturedAt <= now }.map { (memberKey($0.authorMemberID), $0.capturedAt) },
+                uniquingKeysWith: max
+            )
+            let cutoff = previousValidCaptureAt ?? .distantPast
+            func arrivedSinceCutoff(_ memberID: String, _ createdAt: Date) -> Bool {
+                (captureByPerson[memberKey(memberID)] ?? createdAt) > cutoff
+            }
             newRatings = canonical.ratingsByKey.compactMap { key, rating in
                 if let previousDate = previousRatingDatesByKey[key], previousDate >= rating.createdAt { return nil }
-                return rating
+                return arrivedSinceCutoff(rating.memberID, rating.createdAt) ? rating : nil
             }
-            newNotes = canonical.notesByKey.compactMap { key, note in previousNoteKeys.contains(key) ? nil : note }
+            newNotes = canonical.notesByKey.compactMap { key, note in
+                !previousNoteKeys.contains(key) && arrivedSinceCutoff(note.memberID, note.createdAt) ? note : nil
+            }
         }
         return PendingMergeActivity(
             hasPreviousCapture: previousCaptureAt != nil, previousValidCaptureAt: previousValidCaptureAt,
@@ -1112,6 +1124,8 @@ extension MemberShareSnapshotStore {
         var notificationEvents: [BookLoomNotificationEvent]
         if activity.hasPreviousCapture {
             let relatedLocalMemberIDs = club.relatedMemberIDs(to: localMemberID)
+            // Activity on a book this merge did not keep has no row to suppress a repeat alert.
+            let isKeptBook: (String) -> Bool = { index.submissionsByID[$0]?.isAttachedToContext == true }
             notificationEvents = BookLoomNotificationEvent.events(
                 clubName: club.name,
                 previousSubmissionIDs: index.previousSubmissionIDs,
@@ -1130,14 +1144,13 @@ extension MemberShareSnapshotStore {
                     let submission = index.submissionsByID[override.submissionSelectionID]
                     return submission?.isAttachedToContext == true && submission?.status == .current
                 },
-                canonicalRatings: activity.newRatings,
-                canonicalNotes: activity.newNotes,
+                canonicalRatings: activity.newRatings.filter { isKeptBook($0.submissionSelectionID) },
+                canonicalNotes: activity.newNotes.filter { isKeptBook($0.submissionSelectionID) },
                 canonicalPrompts: Array(canonical.canonicalPrompts.values),
                 canonicalPolls: Array(canonical.canonicalPolls.values),
                 canonicalMeetings: Array(canonical.canonicalMeetings.values),
                 localMemberID: localMemberID,
-                localMemberIDs: relatedLocalMemberIDs,
-                sinceCapturedAt: activity.previousValidCaptureAt
+                localMemberIDs: relatedLocalMemberIDs
             )
         } else {
             notificationEvents = []
@@ -1157,7 +1170,12 @@ extension MemberShareSnapshotStore {
 
         // Keep a trustworthy cutoff when snapshots arrive out of order or
         // omit activity. Replaying an older snapshot should not notify again.
-        let latestCaptureAt = members.snapshots.lazy.map(\.capturedAt).filter { $0 <= now }.max()
+        // Only other people's uploads move it: our own capture, freshly taken or
+        // published, could pass an upload that has not reached us yet.
+        let localPersonKey = members.memberKey(localMemberID)
+        let latestCaptureAt = members.remoteSnapshots.lazy
+            .filter { members.memberKey($0.authorMemberID) != localPersonKey }
+            .map(\.capturedAt).filter { $0 <= now }.max()
         if let previousValidCaptureAt = activity.previousValidCaptureAt, let latestCaptureAt {
             club.lastSharedSnapshotAt = max(previousValidCaptureAt, latestCaptureAt)
         } else {
