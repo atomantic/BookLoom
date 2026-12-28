@@ -105,8 +105,6 @@ BUILD_DIR="$SCRIPT_DIR/build"
 APP_NAME="BookLoom"
 SCHEME_IOS="BookLoom_iOS"
 SCHEME_MACOS="BookLoom_macOS"
-TEST_BUNDLE_IOS="BookLoomTests_iOS"
-TEST_BUNDLE_MACOS="BookLoomTests_macOS"
 IOS_BUNDLE_ID="net.shadowpuppet.PlotLoom"
 ICLOUD_CONTAINER="iCloud.${IOS_BUNDLE_ID}"
 APP_GROUP_ID="group.net.shadowpuppet.PlotLoom"
@@ -209,59 +207,16 @@ echo "📦 Build number: $CURRENT_BUILD → $NEW_BUILD"
 echo "⚙️  Regenerating Xcode project..."
 xcodegen generate >/dev/null
 
-if ! $SKIP_TESTS && $BUILD_IOS; then
-    echo "🧪 Running iOS tests..."
-    DESTINATION=$(
-        SIMINFO=$(xcrun simctl list devices available -j | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-preferred = ['iPhone 17 Pro', 'iPhone 17', 'iPhone 16 Pro', 'iPhone 16', 'iPhone 15']
-def runtime_key(rt):
-    parts = rt.replace('com.apple.CoreSimulator.SimRuntime.iOS-', '').split('-')
-    try: return tuple(int(p) for p in parts)
-    except: return (0,)
-runtimes = sorted((rt for rt in data.get('devices', {}) if 'iOS' in rt), key=runtime_key, reverse=True)
-for name in preferred:
-    for rt in runtimes:
-        for d in data['devices'][rt]:
-            if d.get('isAvailable') and d.get('name') == name:
-                print(f\"{d['name']},{d['udid']}\"); sys.exit(0)
-for rt in runtimes:
-    for d in data['devices'][rt]:
-        if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
-            print(f\"{d['name']},{d['udid']}\"); sys.exit(0)
-" 2>/dev/null)
-        SIM_NAME="${SIMINFO%%,*}"
-        SIM_UDID="${SIMINFO##*,}"
-        if [ -n "$SIM_UDID" ]; then
-            echo "📱 Test device: $SIM_NAME ($SIM_UDID)" >&2
-            echo "platform=iOS Simulator,id=$SIM_UDID"
-        else
-            echo "platform=iOS Simulator,name=iPhone 16"
-        fi
-    )
-    xcodebuild test \
-        -project "$PROJECT" \
-        -scheme "$SCHEME_IOS" \
-        -only-testing:"$TEST_BUNDLE_IOS" \
-        -destination "$DESTINATION" \
-        -configuration Debug \
-        CODE_SIGNING_ALLOWED=NO \
-        -quiet
-    echo "✅ iOS tests passed"
-fi
-
-if ! $SKIP_TESTS && $BUILD_MACOS; then
-    echo "🧪 Running macOS tests..."
-    xcodebuild test \
-        -project "$PROJECT" \
-        -scheme "$SCHEME_MACOS" \
-        -only-testing:"$TEST_BUNDLE_MACOS" \
-        -destination 'platform=macOS' \
-        -configuration Debug \
-        CODE_SIGNING_ALLOWED=NO \
-        -quiet
-    echo "✅ macOS tests passed"
+if ! $SKIP_TESTS; then
+    echo "🧪 Running selected platforms' complete unit-test suites..."
+    if $BUILD_IOS && $BUILD_MACOS; then
+        ./scripts/test-native.sh --all --project-ready
+    elif $BUILD_IOS; then
+        ./scripts/test-native.sh --ios --project-ready
+    elif $BUILD_MACOS; then
+        ./scripts/test-native.sh --macos --project-ready
+    fi
+    echo "✅ Tests passed"
 fi
 
 rm -rf "$BUILD_DIR"

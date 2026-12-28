@@ -62,14 +62,27 @@ The project file is generated from `project.yml` and is git-ignored. Re-run `xco
 ## Test
 
 ```sh
-xcodebuild test -project BookLoom.xcodeproj -scheme BookLoom_iOS \
-  -only-testing:BookLoomTests_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 16'
-
-xcodebuild test -project BookLoom.xcodeproj -scheme BookLoom_macOS \
-  -only-testing:BookLoomTests_macOS \
-  -destination 'platform=macOS'
+# Full local unit-test gate (same platform bundles used by deploy.sh).
+./scripts/test-native.sh
+# Focused iteration; run the full applicable gate before shipping.
+./scripts/test-native.sh --ios --only-testing BookLoomTests_iOS/SomeTestSuite
+./scripts/test-native.sh --macos
+# If needed, select an explicit available iPhone simulator by UDID.
+./scripts/test-native.sh --ios --simulator-id YOUR_UDID
 ```
+
+The script regenerates the project and uses checkout-local, platform-specific
+DerivedData. It limits Xcode jobs and disables parallel XCTest workers.
+Set `BOOKLOOM_TEST_SIMULATOR_ID=YOUR_UDID` to select an explicit simulator
+for the local deployment test gate (or use the flag above for standalone tests).
+When the optional slashdo native lane is installed, the script shares its
+host-wide queue and simulator ownership/cleanup with other projects. It checks
+the standard Codex, Claude and OpenCode slashdo locations, or use
+`SLASHDO_NATIVE_XCODE=/path/to/native-xcode.sh`. An invalid explicit path fails
+rather than bypassing the queue. Without slashdo, the script still works with
+plain Xcode, runs serially, and warns that no host-wide lock is held; it does
+not explicitly boot, shut down or erase devices. Xcode may leave a simulator
+booted. Do not run several fallback native jobs concurrently.
 
 ## Sample Data
 
