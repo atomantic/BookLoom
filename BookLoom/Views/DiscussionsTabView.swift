@@ -16,7 +16,6 @@ struct DiscussionsTabView: View {
 private struct DiscussionsTabContent: View {
     @Environment(\.modelContext) private var context
     @Environment(MemberIdentity.self) private var memberIdentity
-    @Environment(UnsentDrafts.self) private var unsentDrafts
     @Bindable var club: BookClub
     @Query(sort: \BookSubmission.submittedAt) private var submissions: [BookSubmission]
 
@@ -35,7 +34,6 @@ private struct DiscussionsTabContent: View {
 
                     DiscussionPromptCard(
                         submission: current,
-                        draftPrompt: unsentDrafts.question(for: current),
                         onStartDiscussion: { presentedDiscussion = DiscussionSession(submission: current) }
                     )
                     .bookLoomListRow()
