@@ -14,13 +14,14 @@
 
 ## Production Checklist
 
-1. Install a signed TestFlight or Development build that contains `CKSharingSupported = true`.
-2. Create a club and tap Invite Members once while signed into iCloud.
-3. Open CloudKit Console for `iCloud.net.shadowpuppet.PlotLoom`.
-4. Confirm the Development schema contains `BookClubShareRoot` with `clubName` and `clubCreatedAt`, plus `MemberShareSnapshot` with `snapshotData`, `snapshotUpdatedAt`, `memberID`, and `memberName`.
-5. Use Deploy Schema Changes to promote the schema to Production.
-6. Re-archive after schema/capability changes so signing profiles are refreshed.
-7. Smoke-test with two Apple IDs:
+Run this before every release that adds a stored property or changes the sharing records. CloudKit doesn't create record types or fields on demand in Production, so records that carry a missing field fail to upload.
+
+1. From Xcode, run a Development-signed Debug build on a device or Mac signed in to iCloud, with the `--prime-cloudkit-schema` launch argument (Edit Scheme > Run > Arguments). It initializes the SwiftData schema, saves the sharing records, and exits with status 0 on success. Failures are logged under the `CloudKitSchemaPrimer` category. A TestFlight build can't do this: it uses the Production environment and doesn't include the primer.
+2. Open CloudKit Console for `iCloud.net.shadowpuppet.PlotLoom`. In the Development schema, confirm `BookClubShareRoot` has `clubName` and `clubCreatedAt`, and `MemberShareSnapshot` has `snapshotData`, `snapshotUpdatedAt`, `memberID`, and `memberName`.
+3. Also in the Development schema, check that each stored property added in `BookLoom/Models` since the last release has a matching `CD_` field on its `CD_` record type, such as `CD_mirrorKey` on `CD_BookClub`. These records sync a person's own devices.
+4. Use Deploy Schema Changes to promote the schema to Production. Then switch the Console to Production and confirm the new fields appear before uploading a release.
+5. Re-archive after schema/capability changes so signing profiles are refreshed.
+6. Smoke-test with two Apple IDs:
    - Owner creates a club and opens Invite Members.
    - Recipient accepts the invite from the share link.
    - Owner and recipient each add a proposal, rating, and note.

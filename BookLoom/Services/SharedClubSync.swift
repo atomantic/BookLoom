@@ -1171,6 +1171,8 @@ enum ClubAdminService {
     /// Delete (owner) or leave (participant) a club only after CloudKit has
     /// confirmed the destructive operation. A remote failure preserves the
     /// complete local row and throws so the UI can offer a safe retry.
+    /// While another row holds the same club, only this row is removed: leaving
+    /// or deleting the share would take the other one's club with it.
     static func deleteClub(
         _ club: BookClub,
         context: ModelContext,
@@ -1180,6 +1182,15 @@ enum ClubAdminService {
         save: (() throws -> Void)? = nil
     ) async throws {
         guard club.isAttachedToContext else { return }
+        if let kept = try DuplicateRowCombiner.removeCopy(club, context: context, save: save) {
+            // Both rows may have held a copy of the same book or meeting.
+            do {
+                try DuplicateRowCombiner.combineItems(in: kept, context: context)
+            } catch {
+                logger.error("Failed to combine duplicate rows: \(error.localizedDescription, privacy: .public)")
+            }
+            return
+        }
         let zoneName = club.cloudZoneName
         func clearActiveClubIfSelected() {
             if activeClubStore.activeClubZoneName == zoneName {

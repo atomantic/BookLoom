@@ -13,19 +13,31 @@ enum CloudKitSchemaPrimer {
     private static let launchArgument = "--prime-cloudkit-schema"
     private static let rootRecordType = "BookClubShareRoot"
     private static var hasRun = false
+    private static var privateSyncError: Error?
+
+    /// Registers the SwiftData fields that private iCloud sync uses. Call this
+    /// before the app creates its `ModelContainer`, so that only one stack is
+    /// syncing with CloudKit while the schema is initialized. `runIfRequested`
+    /// reports a failure.
+    static func primePrivateSyncSchemaIfRequested() {
+        guard isRequested else { return }
+        do {
+            // Releases the Core Data container before SwiftData sets up its own.
+            try autoreleasepool { try primePrivateSyncSchema() }
+        } catch {
+            privateSyncError = error
+        }
+    }
 
     static func runIfRequested() async {
-        // Never construct a CKContainer under XCTest: CI strips entitlements
-        // (CODE_SIGNING_ALLOWED=NO), where CKContainer construction traps.
-        guard !Features.isRunningTests else { return }
-        guard shouldRun, !hasRun else { return }
+        guard isRequested, !hasRun else { return }
         hasRun = true
 
         var exitCode: Int32 = 0
         do {
             log("Starting CloudKit Development schema prime")
+            if let privateSyncError { throw privateSyncError }
             try await primeShareSchema()
-            try primePrivateSyncSchema()
             log("Finished CloudKit Development schema prime")
         } catch {
             exitCode = 1
@@ -39,9 +51,12 @@ enum CloudKitSchemaPrimer {
         }
     }
 
-    private static var shouldRun: Bool {
-        ProcessInfo.processInfo.environment[environmentKey] == "1"
-        || ProcessInfo.processInfo.arguments.contains(launchArgument)
+    private static var isRequested: Bool {
+        // Never touch CloudKit under XCTest: CI strips entitlements
+        // (CODE_SIGNING_ALLOWED=NO), where CKContainer construction traps.
+        guard !Features.isRunningTests else { return false }
+        return ProcessInfo.processInfo.environment[environmentKey] == "1"
+            || ProcessInfo.processInfo.arguments.contains(launchArgument)
     }
 
     private static func primeShareSchema() async throws {
@@ -91,9 +106,8 @@ enum CloudKitSchemaPrimer {
         log("Saved CKShare schema-prime records in zone \(zone.zoneID.zoneName)")
     }
 
-    /// Registers every SwiftData field that private iCloud sync uses, including new
-    /// ones such as `mirrorKey`. Core Data uploads a filled-in record of each type
-    /// and then deletes it. A temporary store keeps the person's library out of it.
+    /// Core Data uploads a filled-in record of each model type and then deletes
+    /// it. A temporary store keeps the person's library out of it.
     private static func primePrivateSyncSchema() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CloudKitSchemaPrimer-\(UUID().uuidString)")
@@ -113,10 +127,12 @@ enum CloudKitSchemaPrimer {
         var loadError: Error?
         container.loadPersistentStores { _, error in loadError = error }
         if let loadError { throw loadError }
-        try container.initializeCloudKitSchema()
-        for store in container.persistentStoreCoordinator.persistentStores {
-            try container.persistentStoreCoordinator.remove(store)
+        // Unload even on failure, so this container stops syncing.
+        defer {
+            let coordinator = container.persistentStoreCoordinator
+            coordinator.persistentStores.forEach { try? coordinator.remove($0) }
         }
+        try container.initializeCloudKitSchema()
         log("Registered the private iCloud sync schema")
     }
 
