@@ -898,6 +898,80 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(books.first?.externalID, "50202953")
     }
 
+    func test_saveGoodreadsImportFillsEmptyFieldsOfBlankShelfBook() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, fixture) = try makeGoodreadsFixture()
+        let candidate = BookMetadataCandidate(
+            provider: fixture.provider,
+            externalID: fixture.externalID,
+            title: fixture.title,
+            authors: fixture.authors,
+            publishedYear: fixture.publishedYear,
+            isbn: fixture.isbn,
+            coverURL: URL(string: "https://example.com/cover.jpg"),
+            description: fixture.description,
+            sourceURL: item.url
+        )
+
+        let blank = try LibraryMutationService.savePendingImport(
+            SharedImportInbox.PendingImport(url: item.url, enqueuedAt: .now),
+            context: context
+        )
+        XCTAssertEqual(blank.title, "")
+
+        _ = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        let book = try XCTUnwrap(books.first)
+        XCTAssertEqual(book.title, "Piranesi")
+        XCTAssertEqual(book.author, "Susanna Clarke")
+        XCTAssertEqual(book.isbn, "9781635575637")
+        XCTAssertEqual(book.bookDescription, "The House is infinite.")
+        XCTAssertEqual(book.publishedYear, 2020)
+        XCTAssertEqual(book.coverURL, "https://example.com/cover.jpg")
+    }
+
+    func test_saveGoodreadsImportKeepsFieldsAlreadySetOnShelfBook() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+        context.insert(LibraryBook(
+            title: "My Title",
+            author: "My Author",
+            coverURL: "https://example.com/mine.jpg",
+            sourceURLString: item.url.absoluteString
+        ))
+        try context.save()
+
+        _ = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(books.first?.title, "My Title")
+        XCTAssertEqual(books.first?.author, "My Author")
+        XCTAssertEqual(books.first?.coverURL, "https://example.com/mine.jpg")
+    }
+
     func test_saveGoodreadsImportSkipsClubAlreadyContainingMatchingSubmission() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
