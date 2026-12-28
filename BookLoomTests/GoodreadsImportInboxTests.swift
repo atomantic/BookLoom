@@ -235,6 +235,8 @@ final class GoodreadsImportInboxTests: XCTestCase {
 
         SharedImportInbox.enqueue(second, defaults: defaults)
         inbox.prefetchAll(metadataService: secondService)
+        XCTAssertTrue(inbox.isFetching(first), "A running request counts as fetching")
+        XCTAssertTrue(inbox.isFetching(second), "A queued request counts as fetching")
         await fulfillment(of: [secondStartedWhileFirstHeld], timeout: 0.1)
 
         SerialPrefetchURLProtocol.releaseHeldRequests()
@@ -244,6 +246,49 @@ final class GoodreadsImportInboxTests: XCTestCase {
         XCTAssertEqual(snapshot.maximumConcurrentRequests, 1)
         XCTAssertEqual(snapshot.requestCount, 2)
         XCTAssertEqual(snapshot.requestSessionLabels, ["first", "second"])
+    }
+
+    func test_prefetchAllRetriesNetworkAndServerFailures() async throws {
+        let url = URL(string: "https://www.goodreads.com/book/show/601")!
+        ScriptedPrefetchURLProtocol.reset([
+            .offline,
+            .page(status: 500, html: ""),
+            .page(status: 200, html: #"<meta property="og:title" content="Piranesi">"#)
+        ])
+        let service = makePrefetchService(protocolClass: ScriptedPrefetchURLProtocol.self)
+        SharedImportInbox.enqueue(url, defaults: defaults)
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+
+        for attempt in 1...3 {
+            inbox.prefetchAll(metadataService: service)
+            try await waitForPrefetch(of: url, in: inbox)
+            XCTAssertEqual(ScriptedPrefetchURLProtocol.requestCount, attempt)
+        }
+
+        XCTAssertEqual(inbox.pending.first?.displayTitle, "Piranesi")
+    }
+
+    func test_prefetchAllDoesNotRefetchUnreadablePage() async throws {
+        let url = URL(string: "https://www.goodreads.com/book/show/602")!
+        ScriptedPrefetchURLProtocol.reset([.page(status: 200, html: "<html></html>")])
+        let service = makePrefetchService(protocolClass: ScriptedPrefetchURLProtocol.self)
+        SharedImportInbox.enqueue(url, defaults: defaults)
+        let inbox = GoodreadsImportInbox(defaults: defaults)
+        inbox.prefetchAll(metadataService: service)
+        try await waitForPrefetch(of: url, in: inbox)
+
+        inbox.prefetchAll(metadataService: service)
+
+        XCTAssertFalse(inbox.isFetching(url))
+        XCTAssertEqual(ScriptedPrefetchURLProtocol.requestCount, 1)
+    }
+
+    private func waitForPrefetch(of url: URL, in inbox: GoodreadsImportInbox) async throws {
+        let deadline = Date.now.addingTimeInterval(2)
+        while inbox.isFetching(url), Date.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(inbox.isFetching(url), "Prefetch did not finish")
     }
 
     private func makePrefetchService(protocolClass: URLProtocol.Type) -> BookMetadataService {
@@ -349,4 +394,51 @@ private final class FirstSerialPrefetchURLProtocol: SerialPrefetchURLProtocol {
 
 private final class SecondSerialPrefetchURLProtocol: SerialPrefetchURLProtocol {
     override class var sessionLabel: String { "second" }
+}
+
+/// Answers each request with the next scripted reply.
+private final class ScriptedPrefetchURLProtocol: URLProtocol {
+    enum Reply {
+        case offline
+        case page(status: Int, html: String)
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var replies: [Reply] = []
+    nonisolated(unsafe) private static var requests = 0
+
+    static var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests
+    }
+
+    static func reset(_ replies: [Reply]) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.replies = replies
+        requests = 0
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        Self.requests += 1
+        let reply = Self.replies.isEmpty ? .offline : Self.replies.removeFirst()
+        Self.lock.unlock()
+
+        switch reply {
+        case .offline:
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        case let .page(status, html):
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
 }

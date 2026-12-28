@@ -51,10 +51,7 @@ private struct ImportInboxRow: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         } else if !item.hasResolvedMetadata {
-                            Text("Fetching from Goodreads…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            ImportDetailsStatusText(url: item.url)
                         }
                     }
                     Spacer(minLength: 0)
@@ -91,5 +88,20 @@ private struct ImportInboxRow: View {
     private var fallbackTitle: String {
         let id = item.url.lastPathComponent
         return id.isEmpty ? "Goodreads book" : "Goodreads book #\(id)"
+    }
+}
+
+/// Status line for a queued import whose details haven't loaded. Shows that a
+/// fetch is under way only while one is queued or running.
+struct ImportDetailsStatusText: View {
+    let url: URL
+
+    @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
+
+    var body: some View {
+        Text(goodreadsInbox.isFetching(url) ? "Fetching from Goodreads…" : "Details didn't load. Tap to try again.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
     }
 }
