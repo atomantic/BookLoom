@@ -15,10 +15,8 @@ enum Features {
     ///   1. developer.apple.com → App ID `net.shadowpuppet.PlotLoom` →
     ///      enable iCloud capability → register container
     ///      `iCloud.net.shadowpuppet.PlotLoom`.
-    ///   2. icloud.developer.apple.com → open container → push records from
-    ///      a development build to auto-create `BookClubShareRoot` with
-    ///      `clubName`, `snapshotData`, and `snapshotUpdatedAt` → click
-    ///      "Deploy Schema Changes…" to promote it to Production.
+    ///   2. Deploy the CloudKit schema to Production by following the
+    ///      Production Checklist in `docs/cloudkit-sharing.md`.
     ///   3. Re-archive (automatic signing refreshes the provisioning profile
     ///      with the new entitlement).
     ///   4. Smoke-test in TestFlight on two different Apple IDs.

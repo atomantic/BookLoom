@@ -39,18 +39,12 @@
   - SceneDelegate (iOS) + AppDelegate (macOS) cold-launch fallback via `AcceptedShareInbox`
   - `BookClub` extended with `cloudZoneName`, `ownerUserRecordName`, `shareIsActive`, `shareParticipantCount`
 - [x] Shared club snapshot sync for v1 collaboration
-  - `BookClubShareRoot.snapshotData` stores a versioned JSON club graph
+  - `MemberShareSnapshot` records store a versioned JSON club graph per member
   - accepted invites import the real club, proposals, current read, history, meetings, polls, ratings, notes, prompts, and cover URLs for local cover caching
-  - club mutations publish a new share-root snapshot; shared clubs refresh on list/home load
+  - club mutations publish a new member snapshot; shared clubs refresh on list/home load
 - [x] Invite UI in club home, gated by `Features.cloudKitSharing`
 - [x] developer.apple.com → App ID `net.shadowpuppet.PlotLoom` → iCloud capability enabled, container `iCloud.net.shadowpuppet.PlotLoom` registered and assigned
-- [ ] **Schema seed / deploy for share snapshot fields**:
-  1. Confirm `Features.cloudKitSharing = true`
-  2. Run app in Xcode (Debug, simulator or device signed into iCloud), or run the schema primer with `BOOKLOOM_PRIME_CLOUDKIT_SCHEMA=1`
-  3. Create a club, tap Invite Members → CloudKit auto-creates the `BookClubShareRoot` record type in the Development schema
-  4. icloud.developer.apple.com → open `iCloud.net.shadowpuppet.PlotLoom` container → verify `BookClubShareRoot` has `clubName`, `snapshotData`, and `snapshotUpdatedAt` → click "Deploy Schema Changes…" to push to Production
-  5. Re-archive (automatic signing refreshes the provisioning profile to include the new entitlement)
-  6. Smoke-test on two different Apple IDs via TestFlight
+- [ ] **Schema seed / deploy to Production** (owner step, needs iCloud and CloudKit Console): follow the Production Checklist in [docs/cloudkit-sharing.md](docs/cloudkit-sharing.md)
 - [x] Flip `Features.cloudKitSharing = true`
 - [ ] Smoke-test on two Apple IDs
 - [x] Member list view (discovered member activity + share participant count)
