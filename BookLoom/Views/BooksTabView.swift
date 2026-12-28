@@ -58,6 +58,9 @@ private struct BooksTabContent: View {
     @State private var showingAddBook: Bool = false
     @State private var showingKeepInLibraryConfirmation: Bool = false
     @State private var pendingLibrarySubmission: BookSubmission?
+    /// Club removals wait here until the member confirms; see `ClubBookRemovalCopy`.
+    @State private var pendingDeletion: [BookSubmission]?
+    @State private var pendingMoveToImports: BookSubmission?
     @State private var libraryTab: LibraryTab = .proposed
     @State private var librarySearchText: String = ""
     @State private var didResolveInitialLibraryTab = false
@@ -170,7 +173,7 @@ private struct BooksTabContent: View {
                             BooksTabRow(submission: submission)
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
-                                        delete(submission)
+                                        pendingDeletion = [submission]
                                     } label: {
                                         Label("Delete", systemImage: "trash.fill")
                                     }
@@ -192,7 +195,7 @@ private struct BooksTabContent: View {
                                 .swipeActions(edge: .leading) {
                                     if GoodreadsImportInbox.canMoveToShelf(submission) {
                                         Button {
-                                            moveSubmissionToImports(submission)
+                                            pendingMoveToImports = submission
                                         } label: {
                                             Label("Move to Imports", systemImage: "tray.and.arrow.down.fill")
                                         }
@@ -202,7 +205,7 @@ private struct BooksTabContent: View {
                                 .bookLoomListRow()
                         }
                         .onDelete { offsets in
-                            delete(filteredProposed, at: offsets)
+                            pendingDeletion = offsets.map { filteredProposed[$0] }
                         }
                     }
                 case .read:
@@ -223,10 +226,14 @@ private struct BooksTabContent: View {
                     } else {
                         ForEach(filteredCompleted) { submission in
                             BooksTabRow(submission: submission)
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) {
+                                        pendingDeletion = [submission]
+                                    } label: {
+                                        Label("Delete", systemImage: "trash.fill")
+                                    }
+                                }
                                 .bookLoomListRow()
-                        }
-                        .onDelete { offsets in
-                            delete(filteredCompleted, at: offsets)
                         }
                     }
                 case .imports:
@@ -326,6 +333,32 @@ private struct BooksTabContent: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This clears the current book and returns it to the proposal list.")
+        }
+        .confirmationDialog(
+            deletionTitle(for: pendingDeletion ?? []),
+            isPresented: .presence(of: $pendingDeletion),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                if let pendingDeletion { delete(pendingDeletion) }
+                self.pendingDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(ClubBookRemovalCopy.deleteProposalMessage)
+        }
+        .confirmationDialog(
+            "Move \(pendingMoveToImports?.displayTitle ?? "this book") to Imports?",
+            isPresented: .presence(of: $pendingMoveToImports),
+            titleVisibility: .visible
+        ) {
+            Button("Move to Imports", role: .destructive) {
+                if let pendingMoveToImports { moveSubmissionToImports(pendingMoveToImports) }
+                self.pendingMoveToImports = nil
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(ClubBookRemovalCopy.moveToImportsMessage)
         }
         .keepOnShelfDialog(isPresented: $showingKeepInLibraryConfirmation) {
             if let pendingLibrarySubmission {
@@ -487,16 +520,17 @@ private struct BooksTabContent: View {
         mutationError = action.mutationError
     }
 
-    private func delete(_ items: [BookSubmission], at offsets: IndexSet) {
+    private func delete(_ submissions: [BookSubmission]) {
         let action = makeCoordinator()
-        action.delete(items, at: offsets, in: club)
+        action.delete(submissions, in: club)
         mutationError = action.mutationError
     }
 
-    private func delete(_ submission: BookSubmission) {
-        let action = makeCoordinator()
-        action.delete(submission, in: club)
-        mutationError = action.mutationError
+    private func deletionTitle(for submissions: [BookSubmission]) -> String {
+        guard submissions.count == 1, let submission = submissions.first else {
+            return "Delete \(submissions.count) books from the club?"
+        }
+        return "Delete \(submission.displayTitle) from the club?"
     }
 
     private func moveSubmissionToImports(_ submission: BookSubmission) {
