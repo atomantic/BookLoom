@@ -13,6 +13,9 @@ final class DiscussionPrompt {
     /// Stable cross-account identifier. Generated at insert; preserved across
     /// CKShare snapshot merges so two devices reconcile to one row.
     var promptID: String = UUID().uuidString
+    /// Tells this row apart from the copies the person's other devices insert for
+    /// the same shared item. See `DuplicateRowCombiner`.
+    var mirrorKey: String = ""
     var question: String = ""
     var orderIndex: Int = 0
     var sourceRaw: String = DiscussionPromptSource.custom.rawValue
@@ -39,5 +42,11 @@ final class DiscussionPrompt {
     var source: DiscussionPromptSource {
         get { DiscussionPromptSource(rawValue: sourceRaw) ?? .custom }
         set { sourceRaw = newValue.rawValue }
+    }
+
+    /// Filter fetched prompts with this. A `#Predicate` that follows both optional
+    /// links returns only one of the matching rows on iOS and macOS 27.
+    func belongs(to club: BookClub) -> Bool {
+        submission?.bookClub?.persistentModelID == club.persistentModelID
     }
 }

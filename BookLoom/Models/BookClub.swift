@@ -11,6 +11,10 @@ final class BookClub {
     /// after a share has been created.
     var cloudZoneName: String = ""
 
+    /// Tells this row apart from the copies the person's other devices insert for
+    /// the same shared item. See `DuplicateRowCombiner`.
+    var mirrorKey: String = ""
+
     /// CloudKit user record name of the club's owner. `nil` means the local
     /// device's user is the owner (the inviter). Set when accepting an
     /// incoming share from another Apple ID.

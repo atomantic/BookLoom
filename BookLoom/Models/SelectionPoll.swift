@@ -22,6 +22,9 @@ final class SelectionPoll {
     /// Stable cross-account identifier. Generated at insert; preserved across
     /// CKShare snapshot merges so two devices reconcile to one row.
     var pollID: String = UUID().uuidString
+    /// Tells this row apart from the copies the person's other devices insert for
+    /// the same shared item. See `DuplicateRowCombiner`.
+    var mirrorKey: String = ""
     var title: String = ""
     var createdAt: Date = Date.now
     var closesAt: Date? = nil

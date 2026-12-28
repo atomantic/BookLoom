@@ -444,8 +444,7 @@ extension MemberShareSnapshotStore {
         let previousSubmissionIDs = Set(submissionsByID.keys)
         let previousCurrentID = localSubmissions.filter { $0.status == .current }
             .max { $0.currentPickOrder < $1.currentPickOrder }?.selectionID
-        let promptPredicate = #Predicate<DiscussionPrompt> { $0.submission?.bookClub?.persistentModelID == clubID }
-        let localPrompts = try fetcher.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
+        let localPrompts = try fetcher.fetch(FetchDescriptor<DiscussionPrompt>()).filter { $0.belongs(to: club) }
         var promptsByID: [String: DiscussionPrompt] = [:]
         for prompt in localPrompts where !prompt.promptID.isEmpty {
             promptsByID[prompt.promptID] = prompt
@@ -647,6 +646,7 @@ extension MemberShareSnapshotStore {
                 submission = existing
             } else {
                 submission = BookSubmission()
+                submission.mirrorKey = MirrorKey.make()
                 context.insert(submission)
                 club.addSubmission(submission)
                 index.submissionsByID[selectionID] = submission
@@ -711,6 +711,7 @@ extension MemberShareSnapshotStore {
                 prompt = existing
             } else {
                 prompt = DiscussionPrompt()
+                prompt.mirrorKey = MirrorKey.make()
                 context.insert(prompt)
                 index.promptsByID[promptID] = prompt
             }
@@ -771,6 +772,7 @@ extension MemberShareSnapshotStore {
                 isNewPoll = false
             } else {
                 poll = SelectionPoll()
+                poll.mirrorKey = MirrorKey.make()
                 context.insert(poll)
                 club.addSelectionPoll(poll)
                 pollsByID[pollID] = poll
@@ -931,6 +933,7 @@ extension MemberShareSnapshotStore {
                 isNewMeeting = false
             } else {
                 meeting = ClubMeeting()
+                meeting.mirrorKey = MirrorKey.make()
                 context.insert(meeting)
                 club.addMeeting(meeting)
                 index.meetingsByID[meetingID] = meeting

@@ -144,10 +144,11 @@ enum CloudKitChangeNotifications {
         localMemberName: String
     ) async -> CloudRefreshResult {
         guard Features.cloudKitSharing, localMemberName.trimmedOrNil != nil else { return .noData }
+        SharedClubSync.combineDuplicatesIfPossible(in: context)
         do {
             let clubs = try context.fetch(FetchDescriptor<BookClub>())
             var result: CloudRefreshResult = .noData
-            for club in clubs where club.shareIsActive {
+            for club in clubs where club.isAttachedToContext && club.shareIsActive {
                 let refresh = await SharedClubSync.refreshResult(
                     club,
                     context: context,
