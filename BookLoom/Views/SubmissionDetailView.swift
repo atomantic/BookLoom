@@ -124,7 +124,7 @@ private struct SubmissionDetailContent: View {
             .bookLoomListRow()
 
             Section {
-                NotesCard(draftNote: unsentDrafts.note(for: submission), notes: allNotes, onSaveNote: saveNote)
+                NotesCard(submission: submission, notes: allNotes, onSaveNote: saveNote)
             } header: {
                 SectionTitle(title: "Notes", detail: "\(noteCount)")
             }
@@ -133,7 +133,6 @@ private struct SubmissionDetailContent: View {
             Section {
                 DiscussionPromptCard(
                     submission: submission,
-                    draftPrompt: unsentDrafts.question(for: submission),
                     onStartDiscussion: { discussion = DiscussionSession(submission: submission) }
                 )
             } header: {
@@ -588,22 +587,25 @@ private struct RatingsCard: View {
 }
 
 private struct NotesCard: View {
-    @Binding var draftNote: String
+    @Environment(UnsentDrafts.self) private var unsentDrafts
 
+    let submission: BookSubmission
     let notes: [BookNote]
     let onSaveNote: () -> Void
 
     var body: some View {
+        // Read the draft here, not in the parent, so typing redraws only this card.
+        let draftNote = unsentDrafts.note(for: submission)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Your thoughts...", text: $draftNote, axis: .vertical)
+                TextField("Your thoughts...", text: draftNote, axis: .vertical)
                     .lineLimit(2...5)
                     .textFieldStyle(.roundedBorder)
                 Button(action: onSaveNote) {
                     Label("Save", systemImage: "square.and.pencil")
                 }
                 .buttonStyle(BookLoomProminentButtonStyle())
-                .disabled(draftNote.trimmed.isEmpty)
+                .disabled(draftNote.wrappedValue.trimmed.isEmpty)
             }
 
             if notes.isEmpty {
