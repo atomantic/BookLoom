@@ -1,0 +1,26 @@
+name: Native script tests
+on:
+  pull_request:
+    paths:
+      - 'scripts/test-native.sh'
+      - 'scripts/test_native.py'
+      - 'deploy.sh'
+      - '.github/workflows/native-script-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/test-native.sh'
+      - 'scripts/test_native.py'
+      - 'deploy.sh'
+      - '.github/workflows/native-script-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: bash -n scripts/test-native.sh && bash -n deploy.sh
+      - run: python3 -m unittest discover -s scripts -p test_native.py
