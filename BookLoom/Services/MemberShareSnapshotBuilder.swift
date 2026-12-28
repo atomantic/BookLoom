@@ -16,22 +16,7 @@ enum MemberShareSnapshotStore {
         capturedAt: Date = .now,
         shareParticipantCount: Int? = nil
     ) -> MemberShareSnapshot {
-        let clubID = club.persistentModelID
-        let submissions = fetchedClubChildren(
-            predicate: #Predicate<BookSubmission> { $0.bookClub?.persistentModelID == clubID },
-            fallback: club.submissions ?? [],
-            context: context
-        )
-        let meetings = fetchedClubChildren(
-            predicate: #Predicate<ClubMeeting> { $0.bookClub?.persistentModelID == clubID },
-            fallback: club.meetings ?? [],
-            context: context
-        )
-        let polls = fetchedClubChildren(
-            predicate: #Predicate<SelectionPoll> { $0.bookClub?.persistentModelID == clubID },
-            fallback: club.selectionPolls ?? [],
-            context: context
-        )
+        let (submissions, meetings, polls) = clubChildren(of: club, context: context)
 
         // Backfill stable IDs for legacy rows whose property may have been
         // migrated in as the empty string. Without this every export of a
@@ -243,7 +228,110 @@ enum MemberShareSnapshotStore {
         )
     }
 
+    // MARK: - Row authorship
+
+    /// The non-empty author IDs recorded on the club's rows.
+    static func authorMemberIDs(in club: BookClub, context: ModelContext) -> Set<String> {
+        Set(authorFields(in: club, context: context).map(\.memberID))
+    }
+
+    /// A club that has never been shared holds only its owner's rows, whichever
+    /// device or install wrote them. Attribute them to the sharing device so its
+    /// first snapshot publishes them. Only safe before any snapshot exists:
+    /// rewriting published rows makes devices delete each other's.
+    static func claimRowsForFirstShare(
+        of club: BookClub,
+        context: ModelContext,
+        ownerMemberID: String,
+        save: (() throws -> Void)? = nil
+    ) throws {
+        // Bindings outlive Stop Sharing. The active flag also covers a share
+        // that has no bindings yet, including one older than bindings.
+        guard club.isOwner, !club.shareIsActive, club.memberIdentityBindings.isEmpty,
+              !ownerMemberID.isEmpty else { return }
+        let removed = club.removedMemberIDs
+        let claimed = authorFields(in: club, context: context)
+            .filter { $0.memberID != ownerMemberID && !removed.contains($0.memberID) }
+        let creatorMemberID = club.creatorMemberID
+        let clubMetaUpdatedAt = club.clubMetaUpdatedAt
+        let claimsCreator = !creatorMemberID.isEmpty && creatorMemberID != ownerMemberID
+        guard claimsCreator || !claimed.isEmpty else { return }
+
+        for field in claimed { field.assign(ownerMemberID) }
+        if claimsCreator {
+            club.creatorMemberID = ownerMemberID
+            club.advanceClubMetaUpdatedAt()
+        }
+        do {
+            try (save ?? { try context.save() })()
+        } catch {
+            // On OS 26 a rolled-back context keeps unsaved values in memory.
+            for field in claimed { field.assign(field.memberID) }
+            if claimsCreator {
+                club.creatorMemberID = creatorMemberID
+                club.clubMetaUpdatedAt = clubMetaUpdatedAt
+            }
+            context.rollbackFailedSave()
+            throw error
+        }
+    }
+
+    private struct AuthorField {
+        let memberID: String
+        let assign: (String) -> Void
+
+        init<Row: AnyObject>(_ row: Row, _ path: ReferenceWritableKeyPath<Row, String>) {
+            memberID = row[keyPath: path]
+            assign = { row[keyPath: path] = $0 }
+        }
+    }
+
+    /// Every row a snapshot can publish that names its author.
+    private static func authorFields(in club: BookClub, context: ModelContext) -> [AuthorField] {
+        let (submissions, meetings, polls) = clubChildren(of: club, context: context)
+        var fields: [AuthorField] = []
+        for submission in submissions {
+            fields.append(AuthorField(submission, \.submittedByMemberID))
+            fields += (submission.ratings ?? []).map { AuthorField($0, \.memberID) }
+            fields += (submission.notes ?? []).map { AuthorField($0, \.memberID) }
+            fields += (submission.discussionPrompts ?? []).map { AuthorField($0, \.createdByMemberID) }
+        }
+        for meeting in meetings {
+            fields.append(AuthorField(meeting, \.hostMemberID))
+            fields += (meeting.rsvps ?? []).map { AuthorField($0, \.memberID) }
+        }
+        for poll in polls {
+            fields.append(AuthorField(poll, \.createdByMemberID))
+            fields += (poll.votes ?? []).map { AuthorField($0, \.memberID) }
+        }
+        // Starter prompts and some legacy rows name no one.
+        return fields.filter { !$0.memberID.isEmpty }
+    }
+
     // MARK: - Builder helpers
+
+    private static func clubChildren(
+        of club: BookClub,
+        context: ModelContext
+    ) -> (submissions: [BookSubmission], meetings: [ClubMeeting], polls: [SelectionPoll]) {
+        let clubID = club.persistentModelID
+        let submissions = fetchedClubChildren(
+            predicate: #Predicate<BookSubmission> { $0.bookClub?.persistentModelID == clubID },
+            fallback: club.submissions ?? [],
+            context: context
+        )
+        let meetings = fetchedClubChildren(
+            predicate: #Predicate<ClubMeeting> { $0.bookClub?.persistentModelID == clubID },
+            fallback: club.meetings ?? [],
+            context: context
+        )
+        let polls = fetchedClubChildren(
+            predicate: #Predicate<SelectionPoll> { $0.bookClub?.persistentModelID == clubID },
+            fallback: club.selectionPolls ?? [],
+            context: context
+        )
+        return (submissions, meetings, polls)
+    }
 
     private static func submissionPayload(_ submission: BookSubmission, authorFallback: String) -> MemberShareSnapshot.SubmissionPayload {
         MemberShareSnapshot.SubmissionPayload(
