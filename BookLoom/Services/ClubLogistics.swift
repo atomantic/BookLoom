@@ -134,8 +134,7 @@ private enum OverrideSaveTransaction {
         actorMemberID: String,
         actorMemberName: String,
         save: (() throws -> Void)?,
-        mutation: () -> Void,
-        restorePersistedFields: () -> Void
+        mutation: () -> Void
     ) throws {
         let checkpoint = OverrideLogCheckpoint(zone: club.cloudZoneName)
         mutation()
@@ -143,7 +142,6 @@ private enum OverrideSaveTransaction {
         do {
             try (save ?? { try context.save() })()
         } catch {
-            restorePersistedFields()
             context.rollbackFailedSave()
             checkpoint.restore()
             throw error
@@ -477,30 +475,13 @@ enum ClubMeetingEditor {
         updatedAt: Date = .now,
         save: (() throws -> Void)? = nil
     ) throws {
-        let previousDetailsAt = meeting.detailsUpdatedAt
-        let previousDetailsBy = meeting.detailsUpdatedByMemberID
         try OverrideSaveTransaction.perform(
             in: club,
             context: context,
             actorMemberID: actorMemberID,
             actorMemberName: actorMemberName,
             save: save,
-            mutation: { recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) },
-            restorePersistedFields: {
-                if meeting.persistentModelID.storeIdentifier != nil {
-                    if let persisted = try? ModelContext(context.container).fetchModel(ClubMeeting.self, id: meeting.persistentModelID) {
-                        meeting.title = persisted.title
-                        meeting.scheduledAt = persisted.scheduledAt
-                        meeting.hostName = persisted.hostName
-                        meeting.location = persisted.location
-                        meeting.meetingURL = persisted.meetingURL
-                        meeting.reminderOffsetsRaw = persisted.reminderOffsetsRaw
-                        meeting.agenda = persisted.agenda
-                    }
-                }
-                meeting.detailsUpdatedAt = previousDetailsAt
-                meeting.detailsUpdatedByMemberID = previousDetailsBy
-            }
+            mutation: { recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) }
         )
     }
 
@@ -514,24 +495,13 @@ enum ClubMeetingEditor {
         updatedAt: Date = .now,
         save: (() throws -> Void)? = nil
     ) throws {
-        let previousCompletionAt = meeting.completionUpdatedAt
-        let previousCompletionBy = meeting.completionUpdatedByMemberID
         try OverrideSaveTransaction.perform(
             in: club,
             context: context,
             actorMemberID: actorMemberID,
             actorMemberName: actorMemberName,
             save: save,
-            mutation: { recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) },
-            restorePersistedFields: {
-                if meeting.persistentModelID.storeIdentifier != nil {
-                    if let persisted = try? ModelContext(context.container).fetchModel(ClubMeeting.self, id: meeting.persistentModelID) {
-                        meeting.completedAt = persisted.completedAt
-                    }
-                }
-                meeting.completionUpdatedAt = previousCompletionAt
-                meeting.completionUpdatedByMemberID = previousCompletionBy
-            }
+            mutation: { recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) }
         )
     }
 }

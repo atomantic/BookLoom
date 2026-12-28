@@ -674,6 +674,56 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<LibraryBook>()).map(\.title), ["Kept"])
     }
 
+    func test_failedMemberEditsRollBackVoteRSVPRatingAndTitle() throws {
+        let container = try makeReadOnlyContainer { context in
+            let club = BookClub(name: "Tuesday")
+            context.insert(club)
+            let book = BookSubmission(title: "Piranesi")
+            let other = BookSubmission(title: "Other")
+            context.insert(book)
+            context.insert(other)
+            club.addSubmission(book)
+            club.addSubmission(other)
+
+            let poll = SelectionPoll(title: "Next", candidates: [book, other])
+            context.insert(poll)
+            club.addSelectionPoll(poll)
+            _ = poll.replaceVote(memberID: "member-lena", memberName: "Lena", rankedSubmissionIDs: [book.selectionID])
+
+            let meeting = ClubMeeting(title: "Meet")
+            context.insert(meeting)
+            club.addMeeting(meeting)
+            _ = meeting.upsertRSVP(memberID: "member-lena", memberName: "Lena", status: .attending)
+
+            let rating = Rating(memberID: "member-lena", memberName: "Lena", stars: 2)
+            context.insert(rating)
+            rating.submission = book
+        }
+        let context = ModelContext(container)
+        let books = try context.fetch(FetchDescriptor<BookSubmission>())
+        let book = try XCTUnwrap(books.first { $0.title == "Piranesi" })
+        let other = try XCTUnwrap(books.first { $0.title == "Other" })
+        let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
+        let poll = try XCTUnwrap(club.selectionPolls?.first)
+        let vote = try XCTUnwrap(poll.votes?.first)
+        let meeting = try XCTUnwrap(club.meetings?.first)
+        let rsvp = try XCTUnwrap(meeting.rsvps?.first)
+        let rating = try XCTUnwrap(book.ratings?.first)
+
+        _ = poll.replaceVote(memberID: "member-lena", memberName: "Lena", rankedSubmissionIDs: [other.selectionID])
+        _ = meeting.upsertRSVP(memberID: "member-lena", memberName: "Lena", status: .declined, bringingNote: "Pie")
+        rating.stars = 5
+        book.title = "Edited Title"
+        XCTAssertThrowsError(try context.saveOrRollback())
+        XCTAssertFalse(context.hasChanges)
+
+        XCTAssertEqual(vote.rankedSubmissionIDs, [book.selectionID])
+        XCTAssertEqual(rsvp.status, .attending)
+        XCTAssertEqual(rsvp.bringingNote, "")
+        XCTAssertEqual(rating.stars, 2)
+        XCTAssertEqual(book.title, "Piranesi")
+    }
+
     func test_failedClubAddRollsBackBookAndSubmission() throws {
         let container = try makeReadOnlyContainer { $0.insert(BookClub(name: "Tuesday")) }
         let context = ModelContext(container)

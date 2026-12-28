@@ -26,10 +26,25 @@ extension ModelContext {
     /// On iOS and macOS 26 the first query after such a rollback still returns
     /// the discarded inserts and deletes, and a club's relationships keep them
     /// until the club is fetched again. Do both here so no view shows them.
+    /// `rollback()` also leaves unsaved values on rows that are already loaded,
+    /// so every model type is re-fetched to reload those rows from the store.
     func rollbackFailedSave() {
         rollback()
         _ = try? fetchCount(FetchDescriptor<BookClub>())
         _ = try? fetch(FetchDescriptor<BookClub>())
+        refetch(BookSubmission.self)
+        refetch(Rating.self)
+        refetch(BookNote.self)
+        refetch(ClubMeeting.self)
+        refetch(MeetingRSVP.self)
+        refetch(SelectionPoll.self)
+        refetch(BookVote.self)
+        refetch(DiscussionPrompt.self)
+        refetch(LibraryBook.self)
+    }
+
+    private func refetch<Model: PersistentModel>(_ type: Model.Type) {
+        _ = try? fetch(FetchDescriptor<Model>())
     }
 
     /// Creates an isolated `ModelContext` on the same container when the
