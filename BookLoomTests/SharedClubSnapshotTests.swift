@@ -2676,13 +2676,15 @@ final class SharedClubSnapshotTests: XCTestCase {
         try ClubMeetingEditor.saveDetailsEdit(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_500)
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            scheduleReminders: { _, _ in }
         )
         meeting.completedAt = Date(timeIntervalSince1970: 6_500)
         try ClubMeetingEditor.saveCompletionToggle(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_550)
+            updatedAt: Date(timeIntervalSince1970: 2_550),
+            scheduleReminders: { _, _ in }
         )
         let lenaSnapshot = MemberShareSnapshotStore.snapshot(
             from: club, context: context,
@@ -2714,13 +2716,15 @@ final class SharedClubSnapshotTests: XCTestCase {
         try ClubMeetingEditor.saveCompletionToggle(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_500)
+            updatedAt: Date(timeIntervalSince1970: 2_500),
+            scheduleReminders: { _, _ in }
         )
         meeting.title = "Rescheduled Discussion"
         try ClubMeetingEditor.saveDetailsEdit(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_550)
+            updatedAt: Date(timeIntervalSince1970: 2_550),
+            scheduleReminders: { _, _ in }
         )
         let lenaSnapshot = MemberShareSnapshotStore.snapshot(
             from: club, context: context,
@@ -2742,7 +2746,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         try ClubMeetingEditor.saveCompletionToggle(
             meeting, in: club, context: context,
             actorMemberID: "member-lena", actorMemberName: "Lena",
-            updatedAt: Date(timeIntervalSince1970: 2_700)
+            updatedAt: Date(timeIntervalSince1970: 2_700),
+            scheduleReminders: { _, _ in }
         )
         let reopenSnapshot = MemberShareSnapshotStore.snapshot(
             from: club, context: context,
@@ -3593,7 +3598,8 @@ final class SharedClubSnapshotTests: XCTestCase {
                 save: {
                     detailsSaveAttempts += 1
                     throw SimulatedSaveError.diskFull
-                }
+                },
+                scheduleReminders: { _, _ in }
             )
         ) { error in
             XCTAssertTrue(error is SimulatedSaveError)
@@ -3615,7 +3621,8 @@ final class SharedClubSnapshotTests: XCTestCase {
                 save: {
                     completionSaveAttempts += 1
                     throw SimulatedSaveError.diskFull
-                }
+                },
+                scheduleReminders: { _, _ in }
             )
         ) { error in
             XCTAssertTrue(error is SimulatedSaveError)
@@ -4124,6 +4131,8 @@ final class SharedClubSnapshotTests: XCTestCase {
         var retries: [MeetingReminderChange] = []
         var failNextAdd = false
         var allowsScheduling = true
+        var allowsPermission = true
+        var permissionRequests = 0
 
         init(pending: [String]) {
             self.pending = pending
@@ -4136,6 +4145,10 @@ final class SharedClubSnapshotTests: XCTestCase {
                 deliveredIdentifiers: { self.delivered },
                 removeDelivered: { identifiers in self.delivered.removeAll(where: identifiers.contains) },
                 canSchedule: { self.allowsScheduling },
+                requestPermission: {
+                    self.permissionRequests += 1
+                    return self.allowsPermission
+                },
                 add: { request in
                     if self.failNextAdd {
                         self.failNextAdd = false
