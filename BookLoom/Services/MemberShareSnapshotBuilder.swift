@@ -213,6 +213,8 @@ enum MemberShareSnapshotStore {
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
         let deletedSubmissions = club.submissionDeletionLog
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
+        let deletedItems = club.itemDeletionLog
+            .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
         let pollOverrides = club.pollOverrideLog
             .filter { isAuthor(authorMemberID, of: $0.actorMemberID) }
         let meetingOverrides = club.meetingOverrideLog
@@ -228,6 +230,7 @@ enum MemberShareSnapshotStore {
             statusOverrides: statusOverrides,
             detailsOverrides: detailsOverrides,
             deletedSubmissions: deletedSubmissions,
+            deletedItems: deletedItems,
             ratings: ratingPayloads,
             notes: notePayloads,
             prompts: promptPayloads,

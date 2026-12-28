@@ -143,7 +143,20 @@ extension MemberShareSnapshotStore {
         let previousReminderDetails: [String: MeetingReminderDetails]
     }
 
+    private struct ItemDeletions {
+        var actorKeysByID: [String: Set<String>] = [:]
+        var meetingIDs: Set<String> = []
+        var memberKey: (String) -> String = { $0 }
+
+        /// A marker counts only when it comes from the person who created the item.
+        func includes(_ itemID: String, createdBy creatorMemberID: String) -> Bool {
+            guard !creatorMemberID.isEmpty, let actors = actorKeysByID[itemID] else { return false }
+            return actors.contains(memberKey(creatorMemberID))
+        }
+    }
+
     private struct CanonicalPayloads {
+        var itemDeletions = ItemDeletions()
         var canonicalSubmissions: [String: MemberShareSnapshot.SubmissionPayload] = [:]
         var latestStatusOverridesByID: [String: MemberShareSnapshot.StatusOverride] = [:]
         /// Author of each entry in `latestStatusOverridesByID`, so notifications can skip the local person's own devices.
@@ -466,7 +479,7 @@ extension MemberShareSnapshotStore {
     private static func collectCanonicalPayloads(
         from activeSnapshots: [MemberShareSnapshot],
         activeRemoteSnapshots: [MemberShareSnapshot],
-        memberKey: (String) -> String,
+        memberKey: @escaping (String) -> String,
         maxOverrideRevisionDate: Date
     ) -> CanonicalPayloads {
         var canonical = CanonicalPayloads()
@@ -489,6 +502,13 @@ extension MemberShareSnapshotStore {
             }
             for deletion in snap.deletedSubmissions ?? [] {
                 canonical.deletionsByID[deletion.submissionSelectionID, default: []].append(deletion)
+            }
+            for deletion in snap.deletedItems ?? [] {
+                canonical.itemDeletions.actorKeysByID[deletion.itemID, default: []]
+                    .insert(memberKey(deletion.actorMemberID))
+                if deletion.kind == MemberShareSnapshot.ItemDeletion.meetingKind {
+                    canonical.itemDeletions.meetingIDs.insert(deletion.itemID)
+                }
             }
             for prompt in snap.prompts {
                 canonical.canonicalPrompts[prompt.promptID] = prompt
@@ -518,6 +538,17 @@ extension MemberShareSnapshotStore {
                 if let existing = canonical.rsvpsByKey[key], !rsvpPrecedes(existing, rsvp) { continue }
                 canonical.rsvpsByKey[key] = rsvp
             }
+        }
+        canonical.itemDeletions.memberKey = memberKey
+        let deletions = canonical.itemDeletions
+        canonical.canonicalPrompts = canonical.canonicalPrompts.filter {
+            !deletions.includes($0.key, createdBy: $0.value.createdByMemberID)
+        }
+        canonical.canonicalPolls = canonical.canonicalPolls.filter {
+            !deletions.includes($0.key, createdBy: $0.value.createdByMemberID)
+        }
+        canonical.canonicalMeetings = canonical.canonicalMeetings.filter {
+            !deletions.includes($0.key, createdBy: $0.value.hostMemberID)
         }
         // The overlay still contributes parent rows and member content. Only published snapshots
         // provide override evidence; pending local edits enter from the logs during evaluation.
@@ -693,7 +724,8 @@ extension MemberShareSnapshotStore {
             prompt.submission = parent
         }
         for (promptID, prompt) in index.promptsByID where canonical.canonicalPrompts[promptID] == nil {
-            if isPreservedAuthor(prompt.createdByMemberID) { continue }
+            if isPreservedAuthor(prompt.createdByMemberID),
+               !canonical.itemDeletions.includes(promptID, createdBy: prompt.createdByMemberID) { continue }
             // Starter prompts (empty createdByMemberID) are auto-generated locally
             // and not synced — leave them in place.
             if prompt.createdByMemberID.isEmpty { continue }
@@ -753,7 +785,8 @@ extension MemberShareSnapshotStore {
             }
         }
         for (pollID, poll) in pollsByID where canonicalPolls[pollID] == nil {
-            if isPreservedAuthor(poll.createdByMemberID) { continue }
+            if isPreservedAuthor(poll.createdByMemberID),
+               !canonical.itemDeletions.includes(pollID, createdBy: poll.createdByMemberID) { continue }
             pollsByID.removeValue(forKey: pollID)
             context.delete(poll)
         }
@@ -913,13 +946,24 @@ extension MemberShareSnapshotStore {
             }
         }
         for (meetingID, meeting) in index.meetingsByID where canonicalMeetings[meetingID] == nil {
-            if isPreservedAuthor(meeting.hostMemberID) { continue }
+            if isPreservedAuthor(meeting.hostMemberID),
+               !canonical.itemDeletions.includes(meetingID, createdBy: meeting.hostMemberID) { continue }
             reminderChanges.append(.deleted(
                 meetingID: meetingID,
                 markers: MeetingReminderScheduler.cancellationMarkers(for: [meeting], discardingAmbiguousLegacy: true)
             ))
             index.meetingsByID.removeValue(forKey: meetingID)
             context.delete(meeting)
+        }
+        // Private iCloud sync can remove the row before this merge sees the
+        // marker, leaving this device's reminders behind.
+        let alreadyReported = Set(reminderChanges.map(\.meetingID))
+        for meetingID in canonical.itemDeletions.meetingIDs.subtracting(alreadyReported)
+        where index.meetingsByID[meetingID] == nil && canonicalMeetings[meetingID] == nil {
+            reminderChanges.append(.deleted(
+                meetingID: meetingID,
+                markers: MeetingReminderScheduler.cancellationMarkers(meetingID: meetingID, zoneName: club.cloudZoneName)
+            ))
         }
         for (meetingID, meeting) in index.meetingsByID {
             applyMeetingOverrides(

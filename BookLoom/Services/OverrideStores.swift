@@ -15,6 +15,7 @@ struct StatusOverrideEntry: Codable, Equatable {
 
 typealias SubmissionDetailsOverrideEntry = MemberShareSnapshot.SubmissionDetailsOverride
 typealias SubmissionDeletionEntry = MemberShareSnapshot.SubmissionDeletion
+typealias ItemDeletionEntry = MemberShareSnapshot.ItemDeletion
 typealias PollOverrideEntry = MemberShareSnapshot.PollOverride
 typealias MeetingOverrideEntry = MemberShareSnapshot.MeetingOverride
 
@@ -62,6 +63,12 @@ extension BookClub {
         SubmissionDeletionStore.entries(forZone: cloudZoneName)
     }
 
+    /// Kept for as long as the club is on this device: another device of the
+    /// creator may publish the deleted item again at any later time.
+    var itemDeletionLog: [ItemDeletionEntry] {
+        ItemDeletionStore.entries(forZone: cloudZoneName)
+    }
+
     var pollOverrideLog: [PollOverrideEntry] {
         PollOverrideStore.entries(forZone: cloudZoneName)
     }
@@ -80,6 +87,10 @@ extension BookClub {
 
     func recordSubmissionDeletion(_ entry: SubmissionDeletionEntry) {
         SubmissionDeletionStore.append(entry, forZone: cloudZoneName)
+    }
+
+    func recordItemDeletion(_ entry: ItemDeletionEntry) {
+        ItemDeletionStore.append(entry, forZone: cloudZoneName)
     }
 
     func recordPollOverride(_ entry: PollOverrideEntry) {
@@ -957,6 +968,14 @@ enum SubmissionDeletionStore: ZoneScopedOverrideStore {
     }
 }
 
+enum ItemDeletionStore: ZoneScopedOverrideStore {
+    static let prefix = "net.shadowpuppet.BookLoom.itemDeletions."
+
+    static func supersedes(_ entry: ItemDeletionEntry, _ previous: ItemDeletionEntry) -> Bool {
+        entry.itemID == previous.itemID && entry.actorMemberID == previous.actorMemberID
+    }
+}
+
 enum PollOverrideStore: ZoneScopedOverrideStore {
     static let prefix = "net.shadowpuppet.BookLoom.pollOverrides."
 
@@ -978,6 +997,7 @@ enum ZoneOverrideStores {
         StatusOverrideStore.self,
         SubmissionDetailsOverrideStore.self,
         SubmissionDeletionStore.self,
+        ItemDeletionStore.self,
         PollOverrideStore.self,
         MeetingOverrideStore.self
     ]
