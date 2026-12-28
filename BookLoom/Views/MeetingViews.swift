@@ -59,22 +59,22 @@ struct ScheduleMeetingView: View {
     let currentSubmission: BookSubmission?
     let meeting: ClubMeeting?
 
-    @State private var title: String = ""
-    @State private var scheduledAt: Date = Self.defaultMeetingDate
+    @State private var title = SyncedDraft("")
+    @State private var scheduledAt = SyncedDraft(Self.defaultMeetingDate)
 
     /// Meetings default to one week out. Built with `Calendar` so the time-of-day
     /// is preserved across a DST boundary (a raw 7×86 400s interval would drift an hour).
     private static var defaultMeetingDate: Date {
         Calendar.current.date(byAdding: .weekOfYear, value: 1, to: .now) ?? .now
     }
-    @State private var hostName: String = ""
-    @State private var location: String = ""
-    @State private var meetingURL: String = ""
-    @State private var agenda: String = ""
-    @State private var selectedReminderOffsets: Set<Int> = [
+    @State private var hostName = SyncedDraft("")
+    @State private var location = SyncedDraft("")
+    @State private var meetingURL = SyncedDraft("")
+    @State private var agenda = SyncedDraft("")
+    @State private var selectedReminderOffsets = SyncedDraft<Set<Int>>([
         MeetingReminderOffset.oneDay.rawValue,
         MeetingReminderOffset.oneHour.rawValue
-    ]
+    ])
     @State private var didLoadDraft = false
     @State private var saveErrorMessage: String?
 
@@ -98,11 +98,11 @@ struct ScheduleMeetingView: View {
         NavigationStack {
             Form {
                 Section("Meeting") {
-                    TextField("Title", text: $title)
-                    DatePicker("Date", selection: $scheduledAt)
-                    TextField("Host", text: $hostName)
-                    TextField("Location", text: $location)
-                    TextField("Video link", text: $meetingURL)
+                    TextField("Title", text: $title.value)
+                    DatePicker("Date", selection: $scheduledAt.value)
+                    TextField("Host", text: $hostName.value)
+                    TextField("Location", text: $location.value)
+                    TextField("Video link", text: $meetingURL.value)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
@@ -121,7 +121,7 @@ struct ScheduleMeetingView: View {
                 }
 
                 Section("Agenda") {
-                    TextField("Topics, format, or host notes", text: $agenda, axis: .vertical)
+                    TextField("Topics, format, or host notes", text: $agenda.value, axis: .vertical)
                         .lineLimit(3...8)
                 }
 
@@ -146,6 +146,27 @@ struct ScheduleMeetingView: View {
                         .disabled(saveDisabled)
                 }
             }
+            .onChange(of: meeting?.title, initial: true) { _, stored in
+                if let stored { title.load(stored) }
+            }
+            .onChange(of: meeting?.scheduledAt, initial: true) { _, stored in
+                if let stored { scheduledAt.load(stored) }
+            }
+            .onChange(of: meeting?.hostName, initial: true) { _, stored in
+                if let stored { hostName.load(stored) }
+            }
+            .onChange(of: meeting?.location, initial: true) { _, stored in
+                if let stored { location.load(stored) }
+            }
+            .onChange(of: meeting?.meetingURL, initial: true) { _, stored in
+                if let stored { meetingURL.load(stored) }
+            }
+            .onChange(of: meeting?.agenda, initial: true) { _, stored in
+                if let stored { agenda.load(stored) }
+            }
+            .onChange(of: meeting?.reminderOffsets, initial: true) { _, stored in
+                if let stored { selectedReminderOffsets.load(Set(stored)) }
+            }
             .onAppear {
                 loadDraftIfNeeded()
             }
@@ -162,12 +183,12 @@ struct ScheduleMeetingView: View {
     }
 
     private var meetingURLIsInvalid: Bool {
-        guard let trimmedURL = meetingURL.trimmedOrNil else { return false }
+        guard let trimmedURL = meetingURL.value.trimmedOrNil else { return false }
         return ClubMeeting.validatedMeetingURL(from: trimmedURL) == nil
     }
 
     private var saveDisabled: Bool {
-        (meeting == nil && scheduledAt <= .now) || meetingURLIsInvalid
+        (meeting == nil && scheduledAt.value <= .now) || meetingURLIsInvalid
     }
 
     private func loadDraftIfNeeded() {
@@ -175,33 +196,27 @@ struct ScheduleMeetingView: View {
         didLoadDraft = true
 
         if let meeting {
-            guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
-            title = meeting.title
-            scheduledAt = meeting.scheduledAt
-            hostName = meeting.hostName
-            location = meeting.location
-            meetingURL = meeting.meetingURL
-            agenda = meeting.agenda
-            selectedReminderOffsets = Set(meeting.reminderOffsets)
+            // Editing loads its values through the onChange handlers above.
+            _ = meeting.requireAttachment(onRemoval: dismiss.callAsFunction)
             return
         }
 
-        if hostName.isEmpty {
-            hostName = memberIdentity.name
+        if hostName.value.isEmpty {
+            hostName.value = memberIdentity.name
         }
-        if title.isEmpty, let currentSubmission, currentSubmission.isAttachedToContext {
-            title = "\(currentSubmission.displayTitle) Discussion"
+        if title.value.isEmpty, let currentSubmission, currentSubmission.isAttachedToContext {
+            title.value = "\(currentSubmission.displayTitle) Discussion"
         }
     }
 
     private func reminderBinding(for offset: Int) -> Binding<Bool> {
         Binding(
-            get: { selectedReminderOffsets.contains(offset) },
+            get: { selectedReminderOffsets.value.contains(offset) },
             set: { isSelected in
                 if isSelected {
-                    selectedReminderOffsets.insert(offset)
+                    selectedReminderOffsets.value.insert(offset)
                 } else {
-                    selectedReminderOffsets.remove(offset)
+                    selectedReminderOffsets.value.remove(offset)
                 }
             }
         )
@@ -218,14 +233,14 @@ struct ScheduleMeetingView: View {
     private func createMeeting() {
         guard club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
         let meeting = ClubMeeting(
-            title: title.trimmed,
-            scheduledAt: scheduledAt,
-            hostName: hostName.trimmedOrNil ?? memberIdentity.name,
+            title: title.value.trimmed,
+            scheduledAt: scheduledAt.value,
+            hostName: hostName.value.trimmedOrNil ?? memberIdentity.name,
             hostMemberID: memberIdentity.memberID,
-            location: location.trimmed,
-            meetingURL: meetingURL.trimmed,
-            reminderOffsets: Array(selectedReminderOffsets),
-            agenda: agenda.trimmed
+            location: location.value.trimmed,
+            meetingURL: meetingURL.value.trimmed,
+            reminderOffsets: Array(selectedReminderOffsets.value),
+            agenda: agenda.value.trimmed
         )
         context.insert(meeting)
         club.addMeeting(meeting)
@@ -258,16 +273,16 @@ struct ScheduleMeetingView: View {
     private func update(_ meeting: ClubMeeting) {
         guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction),
               club.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
-        meeting.title = title.trimmed
-        meeting.scheduledAt = scheduledAt
-        meeting.hostName = hostName.trimmedOrNil ?? memberIdentity.name
+        meeting.title = title.value.trimmed
+        meeting.scheduledAt = scheduledAt.value
+        meeting.hostName = hostName.value.trimmedOrNil ?? memberIdentity.name
         if meeting.hostMemberID.trimmed.isEmpty {
             meeting.hostMemberID = memberIdentity.memberID
         }
-        meeting.location = location.trimmed
-        meeting.meetingURL = meetingURL.trimmed
-        meeting.reminderOffsets = Array(selectedReminderOffsets)
-        meeting.agenda = agenda.trimmed
+        meeting.location = location.value.trimmed
+        meeting.meetingURL = meetingURL.value.trimmed
+        meeting.reminderOffsets = Array(selectedReminderOffsets.value)
+        meeting.agenda = agenda.value.trimmed
 
         do {
             try ClubMeetingEditor.saveDetailsEdit(

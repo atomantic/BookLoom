@@ -449,4 +449,56 @@ final class ClubLogisticsTests: XCTestCase {
         XCTAssertEqual(urlsByID["meeting-smb"], "")
         XCTAssertEqual(urlsByID["meeting-file"], "")
     }
+
+    @MainActor
+    func test_editMeetingSavesOnlyTheFieldTheMemberEdited() throws {
+        let container = try ModelContainer(
+            for: BookClub.self, BookSubmission.self, Rating.self, BookNote.self, ClubMeeting.self,
+            MeetingRSVP.self, SelectionPoll.self, BookVote.self, DiscussionPrompt.self, LibraryBook.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = ModelContext(container)
+        let club = BookClub(name: "Tuesday")
+        club.cloudZoneName = "edit-meeting-\(UUID().uuidString)"
+        context.insert(club)
+        let meeting = ClubMeeting(
+            title: "Dune", scheduledAt: Date(timeIntervalSince1970: 1_000),
+            hostName: "Maya", location: "Library", agenda: ""
+        )
+        context.insert(meeting)
+        club.addMeeting(meeting)
+        try context.save()
+
+        // Edit Meeting opens: each field is loaded into its own draft.
+        var scheduledAt = SyncedDraft(meeting.scheduledAt)
+        var location = SyncedDraft("")
+        location.load(meeting.location)
+        var agenda = SyncedDraft("")
+        agenda.load(meeting.agenda)
+
+        // The member edits only the agenda.
+        agenda.value = "Chapters 1-3"
+
+        // Another member's change syncs in underneath the open form.
+        meeting.scheduledAt = Date(timeIntervalSince1970: 90_000)
+        meeting.location = "Cafe"
+        scheduledAt.load(meeting.scheduledAt)
+        location.load(meeting.location)
+
+        // Save writes every field from its draft, as ScheduleMeetingView.update does.
+        meeting.scheduledAt = scheduledAt.value
+        meeting.location = location.value.trimmed
+        meeting.agenda = agenda.value.trimmed
+        try ClubMeetingEditor.saveDetailsEdit(
+            meeting, in: club, context: context, actorMemberID: "maya", actorMemberName: "Maya"
+        )
+
+        XCTAssertEqual(meeting.scheduledAt, Date(timeIntervalSince1970: 90_000))
+        XCTAssertEqual(meeting.location, "Cafe")
+        XCTAssertEqual(meeting.agenda, "Chapters 1-3")
+        let saved = try XCTUnwrap(club.meetingOverrideLog.first)
+        XCTAssertEqual(saved.scheduledAt, Date(timeIntervalSince1970: 90_000))
+        XCTAssertEqual(saved.location, "Cafe")
+        XCTAssertEqual(saved.agenda, "Chapters 1-3")
+    }
 }
