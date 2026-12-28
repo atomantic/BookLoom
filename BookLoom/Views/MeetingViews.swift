@@ -297,7 +297,6 @@ struct ScheduleMeetingView: View {
             MeetingReminderScheduler.scheduleReminders(for: meeting, zoneName: club.cloudZoneName)
         } catch {
             meetingLogger.error("Failed to save meeting: \(error.localizedDescription)")
-            context.rollbackFailedSave()
             saveErrorMessage = "Your meeting wasn't saved. Please try again."
             return
         }
@@ -323,7 +322,6 @@ struct ScheduleMeetingView: View {
             MeetingReminderScheduler.scheduleReminders(for: meeting, zoneName: club.cloudZoneName)
         } catch {
             meetingLogger.error("Failed to update meeting: \(error.localizedDescription)")
-            context.rollbackFailedSave()
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
             return
         }
@@ -576,7 +574,6 @@ struct MeetingDetailView: View {
             return true
         } catch {
             meetingLogger.error("Failed to save meeting changes: \(error.localizedDescription)")
-            context.rollbackFailedSave()
             saveErrorMessage = "Your meeting changes weren't saved. Please try again."
             return false
         }

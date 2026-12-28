@@ -31,6 +31,30 @@ extension ModelContext {
         _ = try? fetchCount(FetchDescriptor<BookClub>())
         _ = try? fetch(FetchDescriptor<BookClub>())
     }
+
+    /// Creates an isolated `ModelContext` on the same container when the
+    /// caller's context has no pending changes and every referenced model is
+    /// already persisted. On OS 26, a failed `ModelContext.save()` leaves
+    /// pending inserts and deletes in `DefaultStore`'s underlying
+    /// `NSManagedObjectContext` even after `ModelContext.rollback()`, causing
+    /// later fetches on that context to return phantom inserts or hide failed
+    /// deletes. Committing in an isolated context ensures a failed save is
+    /// discarded without poisoning the caller's context.
+    func makeIsolatedContextIfSafe(persistedModels: [any PersistentModel] = []) -> ModelContext? {
+        guard !hasChanges,
+              persistedModels.allSatisfy({ $0.persistentModelID.storeIdentifier != nil }) else {
+            return nil
+        }
+        let isolated = ModelContext(container)
+        isolated.autosaveEnabled = false
+        return isolated
+    }
+
+    func fetchModel<Model: PersistentModel>(_ type: Model.Type, id: PersistentIdentifier) throws -> Model? {
+        var descriptor = FetchDescriptor<Model>(predicate: #Predicate { $0.persistentModelID == id })
+        descriptor.fetchLimit = 1
+        return try fetch(descriptor).first
+    }
 }
 
 private enum LibraryMutationFailure: LocalizedError {
@@ -125,7 +149,7 @@ enum LibraryMutationService {
         now: Date = .now
     ) throws -> LibraryBook? {
         let operation = destinationClubs.isEmpty ? "save this import to your Shelf" : "save this import"
-        let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: destinationClubs)
+        let isolated = context.makeIsolatedContextIfSafe(persistedModels: destinationClubs)
         let saveContext = isolated ?? context
         let saveClubs = try destinationClubs.map { club in
             try clubForSave(club, isolated: isolated, operation: operation)
@@ -158,7 +182,7 @@ enum LibraryMutationService {
         }
 
         guard let savedBook, isolated != nil else { return savedBook }
-        return (try? fetchModel(LibraryBook.self, id: savedBook.persistentModelID, in: context)) ?? savedBook
+        return (try? context.fetchModel(LibraryBook.self, id: savedBook.persistentModelID)) ?? savedBook
     }
 
     private static func applyGoodreadsImport(
@@ -204,6 +228,13 @@ enum LibraryMutationService {
                     existing.externalProvider = candidateProvider
                     existing.externalID = externalID
                 }
+                // Repairs a book saved before its details loaded, without replacing anything already set.
+                if existing.title.trimmedOrNil == nil { existing.title = candidateBook.title }
+                if existing.author.trimmedOrNil == nil { existing.author = candidateBook.author }
+                if existing.isbn.trimmedOrNil == nil { existing.isbn = candidateBook.isbn }
+                if existing.bookDescription.trimmedOrNil == nil { existing.bookDescription = candidateBook.bookDescription }
+                if existing.publishedYear == nil { existing.publishedYear = candidateBook.publishedYear }
+                if existing.coverURL.trimmedOrNil == nil { existing.coverURL = candidateBook.coverURL }
                 existing.updatedAt = now
                 savedBook = existing
             } else {
@@ -255,32 +286,32 @@ enum LibraryMutationService {
         _ item: SharedImportInbox.PendingImport,
         context: ModelContext
     ) throws -> LibraryBook {
-        if let isolated = makeIsolatedContextIfSafe(from: context) {
-            let book = LibraryBook.fromPendingImport(item)
-            isolated.insert(book)
-            try commit("save this import to your Shelf", context: isolated)
-            return (try? fetchModel(LibraryBook.self, id: book.persistentModelID, in: context)) ?? book
-        }
+        let isolated = context.makeIsolatedContextIfSafe()
+        let saveContext = isolated ?? context
         let book = LibraryBook.fromPendingImport(item)
-        context.insert(book)
-        try commit("save this import to your Shelf", context: context)
+        saveContext.insert(book)
+        try commit("save this import to your Shelf", context: saveContext)
+        if isolated != nil {
+            return (try? context.fetchModel(LibraryBook.self, id: book.persistentModelID)) ?? book
+        }
         return book
     }
 
     static func delete(_ books: [LibraryBook], context: ModelContext) throws {
         let coverURLs = books.map(\.coverURL)
         let operation = books.count == 1 ? "delete this book" : "delete these books"
-        if let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: books) {
-            for book in books {
-                if let isolatedBook = try fetchModel(LibraryBook.self, id: book.persistentModelID, in: isolated) {
+        let isolated = context.makeIsolatedContextIfSafe(persistedModels: books)
+        let saveContext = isolated ?? context
+        for book in books {
+            if let isolated {
+                if let isolatedBook = try isolated.fetchModel(LibraryBook.self, id: book.persistentModelID) {
                     isolated.delete(isolatedBook)
                 }
+            } else {
+                context.delete(book)
             }
-            try commit(operation, context: isolated)
-        } else {
-            books.forEach(context.delete)
-            try commit(operation, context: context)
         }
+        try commit(operation, context: saveContext)
         BookCoverCache.pruneUnreferencedManualCovers(previously: coverURLs, in: context)
     }
 
@@ -310,11 +341,11 @@ enum LibraryMutationService {
         memberID: String,
         memberName: String,
         context: ModelContext,
-        existingChoice: AddBookShelfChoice? = nil
+        existingChoice: AddBookShelfChoice
     ) throws -> LibraryBook {
         let club = action == .libraryOnly ? nil : activeClub
         let operation = club == nil ? "save this book" : "save this book and update the club"
-        let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: club.map { [$0] } ?? [])
+        let isolated = context.makeIsolatedContextIfSafe(persistedModels: club.map { [$0] } ?? [])
         let saveContext = isolated ?? context
         let destination = try club.map { try clubForSave($0, isolated: isolated, operation: operation) }
 
@@ -334,13 +365,9 @@ enum LibraryMutationService {
             }
         case .addNew where existing != nil:
             throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.shelfMatchChanged)
-        case .addNew, nil:
-            if let existing {
-                book = existing
-            } else {
-                book = draft.makeLibraryBook()
-                saveContext.insert(book)
-            }
+        case .addNew:
+            book = draft.makeLibraryBook()
+            saveContext.insert(book)
         }
 
         if let destination {
@@ -361,7 +388,7 @@ enum LibraryMutationService {
             BookCoverCache.pruneUnreferencedManualCovers(previously: [previousCoverURL], in: context)
         }
         if isolated != nil {
-            return (try? fetchModel(LibraryBook.self, id: book.persistentModelID, in: context)) ?? book
+            return (try? context.fetchModel(LibraryBook.self, id: book.persistentModelID)) ?? book
         }
         return book
     }
@@ -375,7 +402,7 @@ enum LibraryMutationService {
         publish: @MainActor (BookClub, ModelContext, String, String) -> Void = publishClub
     ) throws {
         let operation = "add this book to the club"
-        let isolated = makeIsolatedContextIfSafe(from: context, persistedModels: [club])
+        let isolated = context.makeIsolatedContextIfSafe(persistedModels: [club])
         let saveContext = isolated ?? context
         let destination = try clubForSave(club, isolated: isolated, operation: operation)
         let submission = BookSubmission(
@@ -413,37 +440,6 @@ enum LibraryMutationService {
         publishClub(club, context: context, memberID: memberID, memberName: memberName)
     }
 
-    /// Creates an isolated `ModelContext` on the same container when the
-    /// caller's context has no pending changes and every referenced model is
-    /// already persisted. On OS 26, a failed `ModelContext.save()` leaves
-    /// pending inserts and deletes in `DefaultStore`'s underlying
-    /// `NSManagedObjectContext` even after `ModelContext.rollback()`, causing
-    /// later fetches on that context to return phantom inserts or hide failed
-    /// deletes. Committing in an isolated context ensures a failed save is
-    /// discarded without poisoning the caller's context.
-    private static func makeIsolatedContextIfSafe(
-        from context: ModelContext,
-        persistedModels: [any PersistentModel] = []
-    ) -> ModelContext? {
-        guard !context.hasChanges,
-              persistedModels.allSatisfy({ $0.persistentModelID.storeIdentifier != nil }) else {
-            return nil
-        }
-        let isolated = ModelContext(context.container)
-        isolated.autosaveEnabled = false
-        return isolated
-    }
-
-    private static func fetchModel<Model: PersistentModel>(
-        _ type: Model.Type,
-        id: PersistentIdentifier,
-        in context: ModelContext
-    ) throws -> Model? {
-        var descriptor = FetchDescriptor<Model>(predicate: #Predicate { $0.persistentModelID == id })
-        descriptor.fetchLimit = 1
-        return try context.fetch(descriptor).first
-    }
-
     private static func commit(_ operation: String, context: ModelContext) throws {
         do {
             try context.save()
@@ -459,7 +455,7 @@ enum LibraryMutationService {
         operation: String
     ) throws -> BookClub {
         guard let isolated else { return club }
-        guard let isolatedClub = try fetchModel(BookClub.self, id: club.persistentModelID, in: isolated) else {
+        guard let isolatedClub = try isolated.fetchModel(BookClub.self, id: club.persistentModelID) else {
             throw LibraryMutationError(operation: operation, underlying: LibraryMutationFailure.clubUnavailable)
         }
         return isolatedClub
@@ -472,7 +468,7 @@ enum LibraryMutationService {
     /// add is already committed.
     private static func refreshSubmissions(of clubs: [BookClub], in context: ModelContext) {
         for club in clubs {
-            let fetched = try? fetchModel(BookClub.self, id: club.persistentModelID, in: context)
+            let fetched = try? context.fetchModel(BookClub.self, id: club.persistentModelID)
             _ = fetched?.submissions?.count
         }
     }

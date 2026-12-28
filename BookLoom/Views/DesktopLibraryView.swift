@@ -220,11 +220,26 @@ private struct DesktopLibraryShelfView: View {
     }
 
     private func savePendingImportToLibrary(_ item: SharedImportInbox.PendingImport) {
+        guard let candidate = item.resolvedCandidate else { return }
         do {
-            let book = try LibraryMutationService.existingBook(matching: item, context: context)
-                ?? LibraryMutationService.savePendingImport(item, context: context)
+            let book: LibraryBook?
+            if try LibraryMutationService.existingBook(matching: item, context: context) == nil {
+                book = try LibraryMutationService.savePendingImport(item, context: context)
+            } else {
+                // Fills in whatever the Shelf copy is missing.
+                book = try LibraryMutationService.saveGoodreadsImport(
+                    pendingItem: item,
+                    candidate: candidate,
+                    saveToShelf: true,
+                    destinationClubs: [],
+                    asRead: false,
+                    memberID: memberIdentity.memberID,
+                    memberName: memberIdentity.name,
+                    context: context
+                )
+            }
             goodreadsInbox.remove(item.url)
-            selectedBookID = book.persistentModelID
+            selectedBookID = book?.persistentModelID
         } catch {
             presentMutationError(error)
         }
@@ -400,22 +415,20 @@ private struct PendingShelfRow: View {
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(item.displayTitle ?? item.url.lastPathComponent)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BookLoomStyle.ink)
-                    .lineLimit(2)
-                if let author = item.displayAuthor {
-                    Text(author)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                if item.hasResolvedMetadata {
+                    summary
+                } else {
+                    // The sheet fetches the details itself.
+                    Button(action: onAddToClub) { summary.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .bookLoomPointerCursor()
                 }
 
                 HStack(spacing: 6) {
                     Button(action: onAddToLibrary) {
                         Label("Save to Shelf", systemImage: "books.vertical.fill")
                     }
+                    .disabled(item.resolvedCandidate == nil)
                     Button(action: onAddToClub) {
                         Label("Add to Club", systemImage: "person.2.fill")
                     }
@@ -433,6 +446,25 @@ private struct PendingShelfRow: View {
         }
         .padding(8)
         .background(BookLoomStyle.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(item.displayTitle ?? item.url.lastPathComponent)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(BookLoomStyle.ink)
+                .lineLimit(2)
+            if let author = item.displayAuthor {
+                Text(author)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !item.hasResolvedMetadata {
+                ImportDetailsStatusText(url: item.url)
+            }
+        }
     }
 }
 

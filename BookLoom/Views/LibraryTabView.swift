@@ -256,9 +256,22 @@ struct LibraryTabView: View {
     }
 
     private func savePendingImportToShelf(_ item: SharedImportInbox.PendingImport) {
+        guard let candidate = item.resolvedCandidate else { return }
         do {
             if try LibraryMutationService.existingBook(matching: item, context: context) == nil {
                 _ = try LibraryMutationService.savePendingImport(item, context: context)
+            } else {
+                // Fills in whatever the Shelf copy is missing.
+                _ = try LibraryMutationService.saveGoodreadsImport(
+                    pendingItem: item,
+                    candidate: candidate,
+                    saveToShelf: true,
+                    destinationClubs: [],
+                    asRead: false,
+                    memberID: memberIdentity.memberID,
+                    memberName: memberIdentity.name,
+                    context: context
+                )
             }
             // The inbox change refreshes the shelf.
             goodreadsInbox.remove(item.url)
@@ -400,27 +413,12 @@ private struct MobileShelfImportRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                BookCoverTile(
-                    title: item.displayTitle ?? "Book",
-                    author: item.displayAuthor ?? "",
-                    coverURL: item.coverURL,
-                    width: 46,
-                    height: 64
-                )
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.displayTitle ?? item.url.host() ?? "Imported book")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(BookLoomStyle.ink)
-                        .lineLimit(2)
-                    if let author = item.displayAuthor {
-                        Text(author)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
+            if item.hasResolvedMetadata {
+                summary
+            } else {
+                // The sheet fetches the details itself.
+                Button(action: onAddToClub) { summary.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
             }
 
             actionLayout {
@@ -431,6 +429,7 @@ private struct MobileShelfImportRow: View {
                 }
                 .buttonStyle(BookLoomProminentButtonStyle())
                 .controlSize(.regular)
+                .disabled(item.resolvedCandidate == nil)
 
                 Button(action: onAddToClub) {
                     Label("Add to Club", systemImage: "person.2.fill")
@@ -451,6 +450,34 @@ private struct MobileShelfImportRow: View {
             }
         }
         .bookLoomCard(padding: 10)
+    }
+
+    private var summary: some View {
+        HStack(spacing: 10) {
+            BookCoverTile(
+                title: item.displayTitle ?? "Book",
+                author: item.displayAuthor ?? "",
+                coverURL: item.coverURL,
+                width: 46,
+                height: 64
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.displayTitle ?? item.url.host() ?? "Imported book")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(BookLoomStyle.ink)
+                    .lineLimit(2)
+                if let author = item.displayAuthor {
+                    Text(author)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if !item.hasResolvedMetadata {
+                    ImportDetailsStatusText(url: item.url)
+                }
+            }
+            Spacer(minLength: 0)
+        }
     }
 
     private var actionLayout: AnyLayout {

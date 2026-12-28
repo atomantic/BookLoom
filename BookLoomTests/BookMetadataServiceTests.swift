@@ -660,6 +660,111 @@ final class BookMetadataServiceTests: XCTestCase {
         XCTAssertEqual(second.first?.description, "A labyrinthine novel.")
     }
 
+    // MARK: - Incomplete lookups are not cached
+
+    private static let searchURL = "https://openlibrary.org/search.json?title=Piranesi&fields=key,title,author_name,first_publish_year,cover_i,isbn&limit=8"
+    private static let workURL = "https://openlibrary.org/works/OL1W.json"
+    private static let googleSearchURL = "https://www.googleapis.com/books/v1/volumes?q=intitle:Piranesi&maxResults=5&printType=books"
+    private static let isbnURL = "https://openlibrary.org/search.json?isbn=9781419707742&fields=key,title,author_name,first_publish_year,cover_i,isbn&limit=3"
+    private static let googleISBNURL = "https://www.googleapis.com/books/v1/volumes?q=isbn:9781419707742&maxResults=1&printType=books"
+    private static let oneDoc = Data(#"{"docs":[{"key":"/works/OL1W","title":"Piranesi"}]}"#.utf8)
+    private static let noDocs = Data(#"{"docs":[]}"#.utf8)
+    private static let workDetail = Data(#"{"description":"A labyrinthine novel."}"#.utf8)
+    private static let noItems = Data(#"{"items":[]}"#.utf8)
+
+    private func makeCachedService() -> BookMetadataService {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BookLoomIncompleteMetadata-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: cacheURL) }
+        return BookMetadataService(urlSession: .mocked, cache: BookMetadataCache(rootURL: cacheURL))
+    }
+
+    func test_search_failedGoogleBooksWithNoResultsThrowsAndRetries() async throws {
+        MockURLProtocol.responses = [Self.searchURL: Self.noDocs, Self.googleSearchURL: Self.noItems]
+        MockURLProtocol.statusCodes = [Self.googleSearchURL: 429]
+        let service = makeCachedService()
+        await assertThrowsBookMetadataError(.requestFailed) {
+            _ = try await service.search(title: "Piranesi", author: "")
+        }
+
+        MockURLProtocol.statusCodes = [:]
+        MockURLProtocol.responses = [Self.searchURL: Self.oneDoc, Self.workURL: Self.workDetail]
+        let results = try await service.search(title: "Piranesi", author: "")
+        XCTAssertEqual(results.first?.description, "A labyrinthine novel.")
+    }
+
+    func test_search_failedDetailsRequestIsNotCached() async throws {
+        MockURLProtocol.responses = [
+            Self.searchURL: Self.oneDoc, Self.workURL: Self.workDetail, Self.googleSearchURL: Self.noItems
+        ]
+        MockURLProtocol.statusCodes = [Self.workURL: 503]
+        let service = makeCachedService()
+        let partial = try await service.search(title: "Piranesi", author: "")
+        XCTAssertNil(partial.first?.description)
+
+        MockURLProtocol.statusCodes = [:]
+        let healthy = try await service.search(title: "Piranesi", author: "")
+        XCTAssertEqual(healthy.first?.description, "A labyrinthine novel.")
+    }
+
+    func test_search_cancelledSearchSavesNothing() async throws {
+        for gatedURL in [Self.workURL, Self.googleSearchURL] {
+            MockURLProtocol.responses = [
+                Self.searchURL: Self.oneDoc,
+                Self.workURL: gatedURL == Self.workURL ? Self.workDetail : Data("{}".utf8),
+                Self.googleSearchURL: Self.noItems
+            ]
+            let gate = DispatchSemaphore(value: 0)
+            MockURLProtocol.responseGates = [gatedURL: gate]
+            MockURLProtocol.requests.withLock { $0.removeAll() }
+            let service = makeCachedService()
+
+            let search = Task { try await service.search(title: "Piranesi", author: "") }
+            let gated = try XCTUnwrap(URL(string: gatedURL))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while MockURLProtocol.requestCount(for: gated) == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            search.cancel()
+            gate.signal()
+            do {
+                _ = try await search.value
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+
+            MockURLProtocol.responseGates = [:]
+            MockURLProtocol.responses[Self.workURL] = Self.workDetail
+            let healthy = try await service.search(title: "Piranesi", author: "")
+            XCTAssertEqual(healthy.first?.description, "A labyrinthine novel.")
+        }
+    }
+
+    func test_lookupISBN_failedDetailsRequestIsNotCached() async throws {
+        MockURLProtocol.responses = [Self.isbnURL: Self.oneDoc, Self.workURL: Self.workDetail]
+        MockURLProtocol.statusCodes = [Self.workURL: 503]
+        let service = makeCachedService()
+        let partial = try await service.lookupISBN("9781419707742")
+        XCTAssertNil(partial.description)
+
+        MockURLProtocol.statusCodes = [:]
+        let healthy = try await service.lookupISBN("9781419707742")
+        XCTAssertEqual(healthy.description, "A labyrinthine novel.")
+    }
+
+    func test_lookupISBN_reportsRequestFailedWhenEitherProviderFails() async {
+        for failingURL in [Self.isbnURL, Self.googleISBNURL] {
+            MockURLProtocol.responses = [Self.isbnURL: Self.noDocs, Self.googleISBNURL: Self.noItems]
+            MockURLProtocol.statusCodes = [failingURL: 503]
+            let service = BookMetadataService(urlSession: .mocked, cache: nil)
+            await assertThrowsBookMetadataError(.requestFailed) {
+                _ = try await service.lookupISBN("9781419707742")
+            }
+        }
+    }
+
     // MARK: - Error paths
 
     func test_search_throwsMissingTitleForWhitespaceTitle() async {

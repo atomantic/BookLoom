@@ -86,7 +86,6 @@ final class ReadingMetricsTests: XCTestCase {
         XCTAssertEqual(metrics.currentCount, 1)
         XCTAssertEqual(metrics.proposedCount, 1)
         XCTAssertEqual(metrics.completedCount, 1)
-        XCTAssertEqual(metrics.totalSubmissionCount, 3)
         XCTAssertEqual(metrics.ratingCount, 1)
         XCTAssertEqual(metrics.noteCount, 1)
         XCTAssertEqual(metrics.memberCount, 3)

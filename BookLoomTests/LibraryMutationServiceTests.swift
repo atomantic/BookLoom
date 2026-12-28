@@ -68,7 +68,8 @@ final class LibraryMutationServiceTests: XCTestCase {
         _ action: AddBookComposerAction,
         draft: AddBookDraft? = nil,
         club: BookClub?,
-        context: ModelContext
+        context: ModelContext,
+        existingChoice: AddBookShelfChoice = .addNew
     ) throws -> LibraryBook {
         try LibraryMutationService.addBook(
             from: draft ?? makeDraft(),
@@ -76,7 +77,8 @@ final class LibraryMutationServiceTests: XCTestCase {
             activeClub: club,
             memberID: "member-1",
             memberName: "Alex",
-            context: context
+            context: context,
+            existingChoice: existingChoice
         )
     }
 
@@ -197,8 +199,14 @@ final class LibraryMutationServiceTests: XCTestCase {
         let draft = makeMatchedDraft(externalID: "OL1")
 
         let first = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
-        let fromShelf = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
-        let fromClub = try addBook(.clubProposed, draft: draft, club: club, context: context)
+        let fromShelf = try addBook(
+            .libraryOnly, draft: draft, club: nil, context: context,
+            existingChoice: .keep(first.persistentModelID)
+        )
+        let fromClub = try addBook(
+            .clubProposed, draft: draft, club: club, context: context,
+            existingChoice: .keep(first.persistentModelID)
+        )
 
         XCTAssertEqual(try persisted(LibraryBook.self, in: container).map(\.libraryID), [first.libraryID])
         XCTAssertEqual(fromShelf.libraryID, first.libraryID)
@@ -223,7 +231,10 @@ final class LibraryMutationServiceTests: XCTestCase {
         try context.save()
         let updatedAt = owned.updatedAt
 
-        _ = try addBook(.clubCompleted, draft: makeMatchedDraft(externalID: "OL1"), club: club, context: context)
+        _ = try addBook(
+            .clubCompleted, draft: makeMatchedDraft(externalID: "OL1"), club: club, context: context,
+            existingChoice: .keep(owned.persistentModelID)
+        )
 
         let books = try persisted(LibraryBook.self, in: container)
         XCTAssertEqual(books.count, 1)
@@ -250,7 +261,10 @@ final class LibraryMutationServiceTests: XCTestCase {
         var draft = makeDraft()
         draft.isbn = " 9781635575637 "
 
-        let book = try addBook(.libraryOnly, draft: draft, club: nil, context: context)
+        let book = try addBook(
+            .libraryOnly, draft: draft, club: nil, context: context,
+            existingChoice: .keep(owned.persistentModelID)
+        )
 
         XCTAssertEqual(book.libraryID, owned.libraryID)
         XCTAssertEqual(try persisted(LibraryBook.self, in: container).count, 1)
@@ -270,6 +284,18 @@ final class LibraryMutationServiceTests: XCTestCase {
         _ = try addBook(.libraryOnly, draft: makeMatchedDraft(externalID: "OL1"), club: nil, context: context)
 
         XCTAssertEqual(try persisted(LibraryBook.self, in: container).count, 5)
+    }
+
+    func test_addNewThrowsAndSavesNothingWhenAShelfMatchAppears() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        context.insert(LibraryBook(title: "My Piranesi", externalProvider: BookMetadataProvider.openLibrary.rawValue, externalID: "OL1"))
+        try context.save()
+
+        XCTAssertThrowsError(try addBook(.libraryOnly, draft: makeMatchedDraft(externalID: "OL1"), club: nil, context: context))
+
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(try persisted(LibraryBook.self, in: container).map(\.title), ["My Piranesi"])
     }
 
     func test_matchPrefersProviderIdentityOverISBN() throws {
@@ -670,9 +696,13 @@ final class LibraryMutationServiceTests: XCTestCase {
         let context = ModelContext(container)
         let club = try XCTUnwrap(context.fetch(FetchDescriptor<BookClub>()).first)
 
+        let shelfBook = try XCTUnwrap(context.fetch(FetchDescriptor<LibraryBook>()).first)
         for _ in 1...2 {
             assertRollsBack("save this book and update the club", context: context) {
-                _ = try addBook(.clubProposed, draft: makeMatchedDraft(externalID: "OL1"), club: club, context: context)
+                _ = try addBook(
+                    .clubProposed, draft: makeMatchedDraft(externalID: "OL1"), club: club, context: context,
+                    existingChoice: .keep(shelfBook.persistentModelID)
+                )
             }
         }
 
@@ -866,6 +896,80 @@ final class LibraryMutationServiceTests: XCTestCase {
         XCTAssertEqual(saved?.libraryID, early.libraryID)
         XCTAssertEqual(books.first?.externalProvider, BookMetadataProvider.goodreads.rawValue)
         XCTAssertEqual(books.first?.externalID, "50202953")
+    }
+
+    func test_saveGoodreadsImportFillsEmptyFieldsOfBlankShelfBook() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, fixture) = try makeGoodreadsFixture()
+        let candidate = BookMetadataCandidate(
+            provider: fixture.provider,
+            externalID: fixture.externalID,
+            title: fixture.title,
+            authors: fixture.authors,
+            publishedYear: fixture.publishedYear,
+            isbn: fixture.isbn,
+            coverURL: URL(string: "https://example.com/cover.jpg"),
+            description: fixture.description,
+            sourceURL: item.url
+        )
+
+        let blank = try LibraryMutationService.savePendingImport(
+            SharedImportInbox.PendingImport(url: item.url, enqueuedAt: .now),
+            context: context
+        )
+        XCTAssertEqual(blank.title, "")
+
+        _ = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        let book = try XCTUnwrap(books.first)
+        XCTAssertEqual(book.title, "Piranesi")
+        XCTAssertEqual(book.author, "Susanna Clarke")
+        XCTAssertEqual(book.isbn, "9781635575637")
+        XCTAssertEqual(book.bookDescription, "The House is infinite.")
+        XCTAssertEqual(book.publishedYear, 2020)
+        XCTAssertEqual(book.coverURL, "https://example.com/cover.jpg")
+    }
+
+    func test_saveGoodreadsImportKeepsFieldsAlreadySetOnShelfBook() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let (item, candidate) = try makeGoodreadsFixture()
+        context.insert(LibraryBook(
+            title: "My Title",
+            author: "My Author",
+            coverURL: "https://example.com/mine.jpg",
+            sourceURLString: item.url.absoluteString
+        ))
+        try context.save()
+
+        _ = try LibraryMutationService.saveGoodreadsImport(
+            pendingItem: item,
+            candidate: candidate,
+            saveToShelf: true,
+            destinationClubs: [],
+            asRead: false,
+            memberID: "member-1",
+            memberName: "Alex",
+            context: context
+        )
+
+        let books = try persisted(LibraryBook.self, in: container)
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(books.first?.title, "My Title")
+        XCTAssertEqual(books.first?.author, "My Author")
+        XCTAssertEqual(books.first?.coverURL, "https://example.com/mine.jpg")
     }
 
     func test_saveGoodreadsImportSkipsClubAlreadyContainingMatchingSubmission() throws {

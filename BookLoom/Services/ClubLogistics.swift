@@ -274,29 +274,16 @@ enum BookSubmissionDetailsEditor {
         // a crash before save never propagates an uncommitted deletion.
         inbox.commitStagedShelfImport(staged)
 
-        let useIsolated = save == nil
-            && !context.hasChanges
-            && submission.persistentModelID.storeIdentifier != nil
-            && club.persistentModelID.storeIdentifier != nil
+        let isolated = save == nil
+            ? context.makeIsolatedContextIfSafe(persistedModels: [submission, club])
+            : nil
 
         do {
-            if useIsolated {
-                let isolated = ModelContext(context.container)
-                isolated.autosaveEnabled = false
-                let submissionID = submission.persistentModelID
-                var subDescriptor = FetchDescriptor<BookSubmission>(
-                    predicate: #Predicate { $0.persistentModelID == submissionID }
-                )
-                subDescriptor.fetchLimit = 1
-                if let isolatedSubmission = try isolated.fetch(subDescriptor).first {
+            if let isolated {
+                if let isolatedSubmission = try isolated.fetchModel(BookSubmission.self, id: submission.persistentModelID) {
                     isolated.delete(isolatedSubmission)
                 }
-                let clubID = club.persistentModelID
-                var clubDescriptor = FetchDescriptor<BookClub>(
-                    predicate: #Predicate { $0.persistentModelID == clubID }
-                )
-                clubDescriptor.fetchLimit = 1
-                if let isolatedClub = try isolated.fetch(clubDescriptor).first {
+                if let isolatedClub = try isolated.fetchModel(BookClub.self, id: club.persistentModelID) {
                     CoverDataCleanup.clearPersistedCoverData(in: isolatedClub)
                 }
                 try isolated.save()
@@ -306,7 +293,7 @@ enum BookSubmissionDetailsEditor {
                 try (save ?? { try context.save() })()
             }
         } catch {
-            if !useIsolated {
+            if isolated == nil {
                 context.rollbackFailedSave()
             }
             inbox.restorePendingImport(
@@ -501,11 +488,7 @@ enum ClubMeetingEditor {
             mutation: { recordDetailsOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) },
             restorePersistedFields: {
                 if meeting.persistentModelID.storeIdentifier != nil {
-                    let reader = ModelContext(context.container)
-                    let id = meeting.persistentModelID
-                    var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
-                    descriptor.fetchLimit = 1
-                    if let persisted = try? reader.fetch(descriptor).first {
+                    if let persisted = try? ModelContext(context.container).fetchModel(ClubMeeting.self, id: meeting.persistentModelID) {
                         meeting.title = persisted.title
                         meeting.scheduledAt = persisted.scheduledAt
                         meeting.hostName = persisted.hostName
@@ -542,11 +525,7 @@ enum ClubMeetingEditor {
             mutation: { recordCompletionOverride(meeting, in: club, actorMemberID: actorMemberID, updatedAt: updatedAt) },
             restorePersistedFields: {
                 if meeting.persistentModelID.storeIdentifier != nil {
-                    let reader = ModelContext(context.container)
-                    let id = meeting.persistentModelID
-                    var descriptor = FetchDescriptor<ClubMeeting>(predicate: #Predicate { $0.persistentModelID == id })
-                    descriptor.fetchLimit = 1
-                    if let persisted = try? reader.fetch(descriptor).first {
+                    if let persisted = try? ModelContext(context.container).fetchModel(ClubMeeting.self, id: meeting.persistentModelID) {
                         meeting.completedAt = persisted.completedAt
                     }
                 }

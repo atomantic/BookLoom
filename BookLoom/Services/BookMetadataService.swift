@@ -82,7 +82,7 @@ enum BookMetadataError: LocalizedError {
         case .isbnNotFound:
             return "Couldn't find book details for that ISBN. You can still enter the book manually."
         case .requestFailed:
-            return "Book details are temporarily unavailable. The ISBN was scanned, so you can save it now or try details again later."
+            return "Book details are temporarily unavailable. Try again later, or enter the details yourself."
         case .invalidURL:
             return "Couldn't build a valid request for that search. Try adjusting the title or author."
         case .invalidGoodreadsURL:
@@ -122,20 +122,30 @@ struct BookMetadataService: Sendable {
         }
 
         let openLibrary = try await searchOpenLibrary(title: trimmedTitle, author: trimmedAuthor)
-        var candidates = await enrichOpenLibraryCandidates(openLibrary)
+        // A result missing any provider answer is shown but never cached.
+        var (candidates, isComplete) = await enrichOpenLibraryCandidates(openLibrary)
 
         if candidates.prefix(Self.descriptionProbeCount).allSatisfy({ ($0.description ?? "").isEmpty }) {
-            let google = (try? await searchGoogleBooks(title: trimmedTitle, author: trimmedAuthor)) ?? []
-            candidates.append(contentsOf: google.filter { candidate in
-                !candidates.contains { existing in
-                    normalized(existing.title) == normalized(candidate.title)
-                        && normalized(existing.authorLine) == normalized(candidate.authorLine)
-                }
-            })
+            do {
+                let google = try await searchGoogleBooks(title: trimmedTitle, author: trimmedAuthor)
+                candidates.append(contentsOf: google.filter { candidate in
+                    !candidates.contains { existing in
+                        normalized(existing.title) == normalized(candidate.title)
+                            && normalized(existing.authorLine) == normalized(candidate.authorLine)
+                    }
+                })
+            } catch {
+                isComplete = false
+            }
         }
 
+        // Cancellation surfaces above as failed requests; don't treat it as an answer.
+        try Task.checkCancellation()
         let results = ranked(candidates, title: trimmedTitle, author: trimmedAuthor)
-        if let cache {
+        if results.isEmpty, !isComplete {
+            throw BookMetadataError.requestFailed
+        }
+        if let cache, isComplete, !results.isEmpty {
             await cache.store(results, title: trimmedTitle, author: trimmedAuthor)
         }
         return results
@@ -150,39 +160,38 @@ struct BookMetadataService: Sendable {
             return cached
         }
 
-        var reachedProvider = false
-        var lastError: Error?
+        var hadFailure = false
 
         do {
             let candidates = try await searchOpenLibraryByISBN(cleanISBN)
-            reachedProvider = true
-            if let candidate = await enrichOpenLibraryCandidates(Array(candidates.prefix(1))).first {
-                if let cache {
+            let enriched = await enrichOpenLibraryCandidates(Array(candidates.prefix(1)))
+            try Task.checkCancellation()
+            if let candidate = enriched.candidates.first {
+                if let cache, enriched.isComplete {
                     await cache.store(candidate, isbn: cleanISBN)
                 }
                 return candidate
             }
         } catch {
-            lastError = error
+            try Task.checkCancellation()
+            hadFailure = true
         }
 
         do {
             let candidates = try await searchGoogleBooksByISBN(cleanISBN)
-            reachedProvider = true
             if let candidate = candidates.first {
-                if let cache {
+                // A fallback for an unanswered Open Library isn't worth keeping.
+                if let cache, !hadFailure {
                     await cache.store(candidate, isbn: cleanISBN)
                 }
                 return candidate
             }
         } catch {
-            lastError = error
+            try Task.checkCancellation()
+            hadFailure = true
         }
 
-        if reachedProvider {
-            throw BookMetadataError.isbnNotFound
-        }
-        throw lastError as? BookMetadataError ?? BookMetadataError.requestFailed
+        throw hadFailure ? BookMetadataError.requestFailed : BookMetadataError.isbnNotFound
     }
 
     private func searchOpenLibrary(title: String, author: String) async throws -> [BookMetadataCandidate] {
@@ -235,7 +244,10 @@ struct BookMetadataService: Sendable {
         )
     }
 
-    private func enrichOpenLibraryCandidates(_ candidates: [BookMetadataCandidate]) async -> [BookMetadataCandidate] {
+    /// `isComplete` is false when any details request failed or was cancelled.
+    private func enrichOpenLibraryCandidates(
+        _ candidates: [BookMetadataCandidate]
+    ) async -> (candidates: [BookMetadataCandidate], isComplete: Bool) {
         let head = Array(candidates.prefix(Self.enrichmentFanOut))
         let details: [OpenLibraryWorkDetail?] = await withTaskGroup(of: (Int, OpenLibraryWorkDetail?).self) { group in
             for (index, candidate) in head.enumerated() {
@@ -256,7 +268,7 @@ struct BookMetadataService: Sendable {
                 coverURL: detail?.covers?.first.flatMap { BookMetadataProvider.openLibraryCoverURL(coverID: $0) }
             )
         }
-        return enriched + candidates.dropFirst(5)
+        return (enriched + candidates.dropFirst(Self.enrichmentFanOut), !details.contains { $0 == nil })
     }
 
     private func openLibraryWorkDetail(workID: String) async throws -> OpenLibraryWorkDetail {

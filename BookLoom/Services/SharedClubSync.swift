@@ -269,7 +269,7 @@ extension ModelContext {
                 localMemberName: memberIdentity.name
             )
         } else {
-            try save()
+            try saveOrRollback()
         }
     }
 }

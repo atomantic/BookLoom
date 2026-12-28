@@ -61,10 +61,18 @@ struct GoodreadsImportSheet: View {
                         }
                         .padding(24)
                     } else if let fetchError {
-                        Label(fetchError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout)
-                            .foregroundStyle(BookLoomStyle.coral)
-                            .padding(.vertical, 12)
+                        VStack(spacing: 8) {
+                            Label(fetchError, systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout)
+                                .foregroundStyle(BookLoomStyle.coral)
+                            Button {
+                                Task { await loadMetadataIfNeeded() }
+                            } label: {
+                                Label("Try Again", systemImage: "arrow.clockwise")
+                            }
+                            .buttonStyle(BookLoomSecondaryButtonStyle())
+                        }
+                        .padding(.vertical, 12)
                     }
 
                     destinationPicker
