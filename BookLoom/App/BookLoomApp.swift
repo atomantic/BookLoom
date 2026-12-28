@@ -134,6 +134,10 @@ struct BookLoomApp: App {
         _memberIdentity = State(initialValue: memberIdentity)
         _activeClubStore = State(initialValue: activeClubStore)
 
+        #if DEBUG
+        CloudKitSchemaPrimer.primePrivateSyncSchemaIfRequested()
+        #endif
+
         let bootstrap = Self.makeModelBootstrap()
         modelBootstrap = bootstrap
         let container = bootstrap.container
