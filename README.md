@@ -98,11 +98,13 @@ Launch with deterministic in-memory screenshot data:
 
 ```sh
 xcodebuild build -project BookLoom.xcodeproj -scheme BookLoom_macOS \
-  -derivedDataPath .build/DerivedData
+  -derivedDataPath .build/DerivedData CODE_SIGNING_ALLOWED=NO
 open .build/DerivedData/Build/Products/Debug/BookLoom.app --args -SeedSampleData
 ```
 
-In Xcode, add `-SeedSampleData` to Run > Arguments. The sample launch uses an in-memory SwiftData store and includes a configured member, a shared test club, current read, proposals, completed history, ratings, notes, discussion prompts, meetings, RSVPs, a ranked poll, and two queued Goodreads imports in the Club → Imports segment.
+In Xcode, add `-SeedSampleData` to Run > Arguments. The sample launch includes a configured member, a shared test club, current read, proposals, completed history, ratings, notes, discussion prompts, meetings, RSVPs, a ranked poll, and two queued Goodreads imports in the Club → Imports segment.
+
+The SwiftData store is in memory, but the pending Imports list is not: it is saved in the app's standard defaults. The unsigned build above runs outside the sandbox and doesn't share the installed app's defaults. A signed sample launch on a Mac, including one from Xcode, replaces the pending Imports list in the installed app.
 
 ## Screenshots
 
