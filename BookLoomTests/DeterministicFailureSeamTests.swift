@@ -861,38 +861,20 @@ final class DeterministicFailureSeamTests: XCTestCase {
     }
 
     func test_failedResetSaveRollsBackSoLaterSaveKeepsClubsAndShelf() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ResetSaveRollback-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("reset.store")
-        let configuration = ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)
-        let container = try ModelContainer(for: BookLoomApp.appSchema, configurations: [configuration])
+        let container = try ModelContainer(
+            for: BookLoomApp.appSchema,
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
         let context = container.mainContext
         context.insert(BookClub(name: "Keep Club"))
         context.insert(LibraryBook(title: "Keep Shelf Book"))
         try context.save()
 
-        // Cap file growth at zero bytes so the reset's save fails the way a
-        // full disk would, while fetches still succeed.
-        var originalLimit = rlimit()
-        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &originalLimit), 0)
-        let previousHandler = signal(SIGXFSZ, SIG_IGN)
-        func setDiskFull(_ full: Bool) {
-            var limit = full ? rlimit(rlim_cur: 0, rlim_max: originalLimit.rlim_max) : originalLimit
-            setrlimit(RLIMIT_FSIZE, &limit)
-        }
-        setDiskFull(true)
-        addTeardownBlock {
-            setDiskFull(false)
-            signal(SIGXFSZ, previousHandler)
-        }
-
         let identity = StubIdentity(name: "Reader", memberID: "stable-id")
         let effects = ResetEffectsRecorder()
         await XCTAssertThrowsErrorAsync {
             try await BookLoomDataReset.resetAllData(
-                store: ModelContextDataResetStore(context: context),
+                store: ModelContextDataResetStore(context: context, commit: { throw CocoaError(.fileWriteOutOfSpace) }),
                 memberIdentity: identity,
                 sideEffects: effects.sideEffects
             )
@@ -900,8 +882,7 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertFalse(context.hasChanges, "a failed reset save must not leave deletions pending")
         XCTAssertEqual(effects.callCount, 0)
 
-        // Space is back; an unrelated save must not finish the reset.
-        setDiskFull(false)
+        // An unrelated save must not finish the reset.
         context.insert(LibraryBook(title: "Later Book"))
         try context.save()
 
