@@ -230,9 +230,21 @@ enum MemberShareSnapshotStore {
 
     // MARK: - Row authorship
 
-    /// The non-empty author IDs recorded on the club's rows.
-    static func authorMemberIDs(in club: BookClub, context: ModelContext) -> Set<String> {
+    /// Authors of the club's rows that no binding has named. Such an ID belongs
+    /// to a device that hasn't published yet, such as this person's other one, so
+    /// a merge must keep its rows. Call this before replacing the club's bindings:
+    /// the previous ones still name departed members.
+    static func unlinkedAuthorIDs(
+        in club: BookClub,
+        context: ModelContext,
+        authorizedBindings: [String: String],
+        localMemberID: String
+    ) -> Set<String> {
         Set(authorFields(in: club, context: context).map(\.memberID))
+            .subtracting(club.memberIdentityBindings.keys)
+            .subtracting(authorizedBindings.keys)
+            .subtracting(club.removedMemberIDs)
+            .subtracting([localMemberID])
     }
 
     /// A club that has never been shared holds only its owner's rows, whichever

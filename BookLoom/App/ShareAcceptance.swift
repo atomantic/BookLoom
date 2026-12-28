@@ -428,6 +428,10 @@ enum ShareAcceptance {
                 existingBindings: joined.memberIdentityBindings,
                 isShareOwner: false
             )
+            let unlinkedMemberIDs = MemberShareSnapshotStore.unlinkedAuthorIDs(
+                in: joined, context: context,
+                authorizedBindings: authorization.bindings, localMemberID: localMemberID
+            )
             joined.memberIdentityBindings = bindingsAfterAuthorization(
                 existing: joined.memberIdentityBindings,
                 authorization: authorization
@@ -443,7 +447,7 @@ enum ShareAcceptance {
                     into: joined,
                     context: context,
                     localMemberID: localMemberID,
-                    preservingMemberIDs: authorization.missingMemberIDs,
+                    preservingMemberIDs: authorization.missingMemberIDs.union(unlinkedMemberIDs),
                     save: save
                 )
                 importedInitialSync = true
