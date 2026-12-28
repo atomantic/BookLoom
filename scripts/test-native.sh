@@ -42,23 +42,8 @@ fi
 cd "$(dirname "$0")/.."
 PROJECT="$PWD/BookLoom.xcodeproj"
 
-# The helper is optional for contributors, but an explicit invalid override is
-# an error rather than a silent escape from the host's native admission lane.
-HELPER="${SLASHDO_NATIVE_XCODE:-}"
-if [[ -n "$HELPER" ]]; then
-    [[ -f "$HELPER" && -r "$HELPER" ]] || { echo "Invalid SLASHDO_NATIVE_XCODE helper path." >&2; exit 2; }
-else
-    for candidate in "$HOME/.codex/skills/do-pr/lib/native-xcode.sh" \
-        "$HOME/.claude/lib/native-xcode.sh" "$HOME/.config/opencode/lib/native-xcode.sh"; do
-        if [[ -f "$candidate" && -r "$candidate" ]]; then HELPER="$candidate"; break; fi
-    done
-fi
-if [[ -n "$HELPER" ]]; then
-    RUNNER=(bash "$HELPER")
-else
-    echo "Warning: slashdo native lane unavailable; running serial local tests without a host-wide lock. A simulator may remain booted." >&2
-    RUNNER=(xcodebuild)
-fi
+source "$PWD/scripts/native-xcode-runner.sh"
+resolve_native_xcode_runner
 
 if ! $PROJECT_READY; then xcodegen generate; fi
 
@@ -98,7 +83,7 @@ if not requested and devices:
     print(min(devices)[-1]); sys.exit(0)
 sys.exit("No available matching iPhone simulator; specify --simulator-id UDID or install an iOS runtime.")
 ' "$SIMULATOR")"
-    "${RUNNER[@]}" test \
+    "${NATIVE_XCODE_RUNNER[@]}" test \
         -project "$PROJECT" -scheme BookLoom_iOS \
         "-only-testing:${FOCUS:-BookLoomTests_iOS}" \
         -destination "platform=iOS Simulator,id=$UDID" \
@@ -107,7 +92,7 @@ sys.exit("No available matching iPhone simulator; specify --simulator-id UDID or
         CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -quiet
 fi
 if $MACOS; then
-    "${RUNNER[@]}" test \
+    "${NATIVE_XCODE_RUNNER[@]}" test \
         -project "$PROJECT" -scheme BookLoom_macOS \
         "-only-testing:${FOCUS:-BookLoomTests_macOS}" \
         -destination "platform=macOS" \

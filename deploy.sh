@@ -69,6 +69,9 @@ else
     exit 1
 fi
 
+source "$SCRIPT_DIR/scripts/native-xcode-runner.sh"
+resolve_native_xcode_runner
+
 for name in TEAM_ID APPSTORE_API_KEY_ID APPSTORE_ISSUER_ID APPSTORE_API_PRIVATE_KEY_PATH; do
     if [ -z "${!name:-}" ]; then
         echo "❌ Required variable $name is missing or empty. Set it in .env." >&2
@@ -295,12 +298,14 @@ if $BUILD_IOS; then
     EXPORT_IOS="$BUILD_DIR/export_ios"
 
     echo "📦 Archiving iOS..."
-    xcodebuild archive \
+    "${NATIVE_XCODE_RUNNER[@]}" archive \
         -project "$PROJECT" \
         -scheme "$SCHEME_IOS" \
         -configuration Release \
         -destination 'generic/platform=iOS' \
         -archivePath "$ARCHIVE_IOS" \
+        -derivedDataPath "$SCRIPT_DIR/.build/ArchiveDerivedData/ios" \
+        -jobs 3 \
         -allowProvisioningUpdates \
         -authenticationKeyPath "$KEY_PATH" \
         -authenticationKeyID "$APPSTORE_API_KEY_ID" \
@@ -309,7 +314,7 @@ if $BUILD_IOS; then
     echo "✅ iOS archive complete"
 
     echo "📤 Exporting iOS IPA..."
-    xcodebuild -exportArchive \
+    "${NATIVE_XCODE_RUNNER[@]}" -exportArchive \
         -archivePath "$ARCHIVE_IOS" \
         -exportOptionsPlist "$EXPORT_PLIST" \
         -exportPath "$EXPORT_IOS" \
@@ -379,12 +384,14 @@ if $BUILD_MACOS; then
     EXPORT_MACOS="$BUILD_DIR/export_macos"
 
     echo "📦 Archiving macOS..."
-    xcodebuild archive \
+    "${NATIVE_XCODE_RUNNER[@]}" archive \
         -project "$PROJECT" \
         -scheme "$SCHEME_MACOS" \
         -configuration Release \
         -destination 'generic/platform=macOS' \
         -archivePath "$ARCHIVE_MACOS" \
+        -derivedDataPath "$SCRIPT_DIR/.build/ArchiveDerivedData/macos" \
+        -jobs 3 \
         -allowProvisioningUpdates \
         -authenticationKeyPath "$KEY_PATH" \
         -authenticationKeyID "$APPSTORE_API_KEY_ID" \
@@ -396,7 +403,7 @@ if $BUILD_MACOS; then
     echo "✅ macOS archive sandbox, file access, CloudKit and APNs entitlements verified"
 
     echo "📤 Exporting macOS pkg..."
-    xcodebuild -exportArchive \
+    "${NATIVE_XCODE_RUNNER[@]}" -exportArchive \
         -archivePath "$ARCHIVE_MACOS" \
         -exportOptionsPlist "$EXPORT_PLIST" \
         -exportPath "$EXPORT_MACOS" \

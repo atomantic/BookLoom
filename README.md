@@ -83,6 +83,14 @@ rather than bypassing the queue. Without slashdo, the script still works with
 plain Xcode, runs serially, and warns that no host-wide lock is held; it does
 not explicitly boot, shut down or erase devices. Xcode may leave a simulator
 booted. Do not run several fallback native jobs concurrently.
+Local deployment archives and exports also use this same optional lane, one
+Xcode action at a time, without wrapping the whole deployment or nesting
+locks. Archives use a checkout-local platform-specific DerivedData directory
+under `.build/ArchiveDerivedData/` (reused across local deploys) and at most
+three compiler jobs. The existing tests, signing
+flags, entitlement checks, export and TestFlight upload steps remain required.
+Without slashdo, archive/export remain available through direct Xcode with
+the same uncoordinated-lane warning.
 
 ## Sample Data
 
