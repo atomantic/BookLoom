@@ -68,8 +68,8 @@ extension MemberShareSnapshotStore {
 
         let deletedCoverURLs = reconcileSubmissionsAndPrompts(
             into: club, context: context, index: &index,
-            canonical: canonical, isPreservedAuthor: members.isPreservedAuthor,
-            maxPickDate: maxOverrideRevisionDate
+            canonical: canonical, localMemberID: localMemberID, memberKey: members.memberKey,
+            isPreservedAuthor: members.isPreservedAuthor, maxPickDate: maxOverrideRevisionDate
         )
         let validRemotePollOverrides = reconcilePolls(
             into: club, context: context, pollsByID: &index.pollsByID, canonical: canonical,
@@ -132,7 +132,7 @@ extension MemberShareSnapshotStore {
     private struct LocalClubIndex {
         let localSubmissions: [BookSubmission]
         var submissionsByID: [String: BookSubmission]
-        var promptsByID: [String: DiscussionPrompt]
+        let localPrompts: [DiscussionPrompt]
         var pollsByID: [String: SelectionPoll]
         var meetingsByID: [String: ClubMeeting]
         let previousSubmissionIDs: Set<String>
@@ -444,13 +444,10 @@ extension MemberShareSnapshotStore {
         let previousSubmissionIDs = Set(submissionsByID.keys)
         let previousCurrentID = localSubmissions.filter { $0.status == .current }
             .max { $0.currentPickOrder < $1.currentPickOrder }?.selectionID
-        let promptPredicate = #Predicate<DiscussionPrompt> { $0.submission?.bookClub?.persistentModelID == clubID }
-        let localPrompts = try fetcher.fetch(FetchDescriptor<DiscussionPrompt>(predicate: promptPredicate))
-        var promptsByID: [String: DiscussionPrompt] = [:]
-        for prompt in localPrompts where !prompt.promptID.isEmpty {
-            promptsByID[prompt.promptID] = prompt
-        }
-        let preMergePromptIDs = Set(promptsByID.keys)
+        // Read prompts through their books: SwiftData returns at most one row for a
+        // predicate that crosses two optional relationships.
+        let localPrompts = localSubmissions.flatMap { $0.discussionPrompts ?? [] }
+        let preMergePromptIDs = Set(localPrompts.map(\.promptID).filter { !$0.isEmpty })
         let pollPredicate = #Predicate<SelectionPoll> { $0.bookClub?.persistentModelID == clubID }
         let localPolls = try fetcher.fetch(FetchDescriptor<SelectionPoll>(predicate: pollPredicate))
         var pollsByID: [String: SelectionPoll] = [:]
@@ -469,7 +466,7 @@ extension MemberShareSnapshotStore {
         let previousReminderDetails = meetingsByID.mapValues(MeetingReminderScheduler.reminderDetails)
 
         return LocalClubIndex(
-            localSubmissions: localSubmissions, submissionsByID: submissionsByID, promptsByID: promptsByID,
+            localSubmissions: localSubmissions, submissionsByID: submissionsByID, localPrompts: localPrompts,
             pollsByID: pollsByID, meetingsByID: meetingsByID, previousSubmissionIDs: previousSubmissionIDs,
             previousCurrentID: previousCurrentID, preMergePromptIDs: preMergePromptIDs, preMergePollIDs: preMergePollIDs,
             preMergeMeetingIDs: preMergeMeetingIDs, previousReminderDetails: previousReminderDetails
@@ -627,7 +624,8 @@ extension MemberShareSnapshotStore {
 
     private static func reconcileSubmissionsAndPrompts(
         into club: BookClub, context: ModelContext, index: inout LocalClubIndex,
-        canonical: CanonicalPayloads, isPreservedAuthor: (String) -> Bool, maxPickDate: Date
+        canonical: CanonicalPayloads, localMemberID: String, memberKey: (String) -> String,
+        isPreservedAuthor: (String) -> Bool, maxPickDate: Date
     ) -> [String] {
         let clubID = club.persistentModelID
         let deletedSubmissionIDs = Set(canonical.deletionsByID.keys)
@@ -703,16 +701,34 @@ extension MemberShareSnapshotStore {
 
         reconcileCurrentPicks(in: club.allSubmissions.filter(\.isAttachedToContext), maxPickDate: maxPickDate)
 
-        // 6. Upsert prompts.
+        // 6. Delete prompts that are gone and extra rows sharing a promptID,
+        //    then upsert.
+        var promptsByID: [String: DiscussionPrompt] = [:]
+        for prompt in index.localPrompts where !prompt.promptID.isEmpty {
+            let promptID = prompt.promptID
+            let author = prompt.createdByMemberID
+            // Starter prompts (empty createdByMemberID) are auto-generated locally
+            // and not synced — leave them in place.
+            if !author.isEmpty, canonical.canonicalPrompts[promptID] == nil,
+               !isPreservedAuthor(author) || canonical.itemDeletions.includes(promptID, createdBy: author) {
+                context.delete(prompt)
+            } else if promptsByID[promptID] == nil {
+                promptsByID[promptID] = prompt
+            } else if !author.isEmpty,
+                      isAuthor(localMemberID, of: author) || memberKey(author) != memberKey(localMemberID) {
+                // Copies from this person's other device are left for it to remove:
+                // if both cleaned them up, each could delete the row the other kept.
+                context.delete(prompt)
+            }
+        }
         for (promptID, payload) in canonical.canonicalPrompts {
             guard let parent = index.submissionsByID[payload.submissionSelectionID] else { continue }
             let prompt: DiscussionPrompt
-            if let existing = index.promptsByID[promptID] {
+            if let existing = promptsByID[promptID] {
                 prompt = existing
             } else {
                 prompt = DiscussionPrompt()
                 context.insert(prompt)
-                index.promptsByID[promptID] = prompt
             }
             prompt.promptID = payload.promptID
             prompt.question = payload.question
@@ -722,14 +738,6 @@ extension MemberShareSnapshotStore {
             prompt.isArchived = payload.isArchived
             prompt.createdByMemberID = payload.createdByMemberID
             prompt.submission = parent
-        }
-        for (promptID, prompt) in index.promptsByID where canonical.canonicalPrompts[promptID] == nil {
-            if isPreservedAuthor(prompt.createdByMemberID),
-               !canonical.itemDeletions.includes(promptID, createdBy: prompt.createdByMemberID) { continue }
-            // Starter prompts (empty createdByMemberID) are auto-generated locally
-            // and not synced — leave them in place.
-            if prompt.createdByMemberID.isEmpty { continue }
-            context.delete(prompt)
         }
         return deletedCoverURLs
     }
