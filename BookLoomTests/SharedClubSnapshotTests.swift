@@ -2663,6 +2663,100 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertTrue(club.meetingOverrideLog.isEmpty, "Older local override should prune when superseded by a newer remote override")
     }
 
+    func test_nonHostEditThenCompletionReachesOtherMembers() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-EditThenComplete-\(UUID().uuidString)", in: context)
+        let alexSnapshot = makeAlexMeetingSnapshot()
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexSnapshot], into: club, context: context, localMemberID: "member-lena"
+        )
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+
+        meeting.title = "Rescheduled Discussion"
+        try ClubMeetingEditor.saveDetailsEdit(
+            meeting, in: club, context: context,
+            actorMemberID: "member-lena", actorMemberName: "Lena",
+            updatedAt: Date(timeIntervalSince1970: 2_500)
+        )
+        meeting.completedAt = Date(timeIntervalSince1970: 6_500)
+        try ClubMeetingEditor.saveCompletionToggle(
+            meeting, in: club, context: context,
+            actorMemberID: "member-lena", actorMemberName: "Lena",
+            updatedAt: Date(timeIntervalSince1970: 2_550)
+        )
+        let lenaSnapshot = MemberShareSnapshotStore.snapshot(
+            from: club, context: context,
+            authorMemberID: "member-lena", authorName: "Lena",
+            includeClubMeta: false, capturedAt: Date(timeIntervalSince1970: 2_600)
+        )
+
+        // Sam receives Lena's app-produced snapshot, not a hand-built override.
+        let peerContext = try makeContext()
+        let peerClub = try makeJoinedClub(zone: "BookClub-EditThenCompletePeer-\(UUID().uuidString)", in: peerContext)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexSnapshot, lenaSnapshot], into: peerClub, context: peerContext, localMemberID: "member-sam"
+        )
+        let peerMeeting = try XCTUnwrap(try peerContext.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(peerMeeting.title, "Rescheduled Discussion", "Completing must not drop the earlier edit")
+        XCTAssertEqual(peerMeeting.completedAt, Date(timeIntervalSince1970: 6_500))
+    }
+
+    func test_nonHostCompletionThenEditAndReopenReachOtherMembers() throws {
+        let context = try makeContext()
+        let club = try makeJoinedClub(zone: "BookClub-CompleteThenEdit-\(UUID().uuidString)", in: context)
+        let alexSnapshot = makeAlexMeetingSnapshot()
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexSnapshot], into: club, context: context, localMemberID: "member-lena"
+        )
+        let meeting = try XCTUnwrap(try context.fetch(FetchDescriptor<ClubMeeting>()).first)
+
+        meeting.completedAt = Date(timeIntervalSince1970: 6_500)
+        try ClubMeetingEditor.saveCompletionToggle(
+            meeting, in: club, context: context,
+            actorMemberID: "member-lena", actorMemberName: "Lena",
+            updatedAt: Date(timeIntervalSince1970: 2_500)
+        )
+        meeting.title = "Rescheduled Discussion"
+        try ClubMeetingEditor.saveDetailsEdit(
+            meeting, in: club, context: context,
+            actorMemberID: "member-lena", actorMemberName: "Lena",
+            updatedAt: Date(timeIntervalSince1970: 2_550)
+        )
+        let lenaSnapshot = MemberShareSnapshotStore.snapshot(
+            from: club, context: context,
+            authorMemberID: "member-lena", authorName: "Lena",
+            includeClubMeta: false, capturedAt: Date(timeIntervalSince1970: 2_600)
+        )
+
+        let peerContext = try makeContext()
+        let peerClub = try makeJoinedClub(zone: "BookClub-CompleteThenEditPeer-\(UUID().uuidString)", in: peerContext)
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexSnapshot, lenaSnapshot], into: peerClub, context: peerContext, localMemberID: "member-sam"
+        )
+        let completedPeer = try XCTUnwrap(try peerContext.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertEqual(completedPeer.title, "Rescheduled Discussion", "Editing must not drop the earlier completion")
+        XCTAssertEqual(completedPeer.completedAt, Date(timeIntervalSince1970: 6_500))
+
+        // Reopening after completion must reach Sam and clear the completion.
+        meeting.completedAt = nil
+        try ClubMeetingEditor.saveCompletionToggle(
+            meeting, in: club, context: context,
+            actorMemberID: "member-lena", actorMemberName: "Lena",
+            updatedAt: Date(timeIntervalSince1970: 2_700)
+        )
+        let reopenSnapshot = MemberShareSnapshotStore.snapshot(
+            from: club, context: context,
+            authorMemberID: "member-lena", authorName: "Lena",
+            includeClubMeta: false, capturedAt: Date(timeIntervalSince1970: 2_800)
+        )
+        try MemberShareSnapshotStore.merge(
+            snapshots: [alexSnapshot, reopenSnapshot], into: peerClub, context: peerContext, localMemberID: "member-sam"
+        )
+        let reopenedPeer = try XCTUnwrap(try peerContext.fetch(FetchDescriptor<ClubMeeting>()).first)
+        XCTAssertNil(reopenedPeer.completedAt, "Reopened meeting should show as open to other members")
+        XCTAssertEqual(reopenedPeer.title, "Rescheduled Discussion")
+    }
+
     func test_concurrentMeetingRescheduleAndCompletionMergeIndependently() throws {
         let context = try makeContext()
         let zone = "BookClub-MeetingConcurrent-\(UUID().uuidString)"
@@ -3624,6 +3718,31 @@ final class SharedClubSnapshotTests: XCTestCase {
         context.insert(club)
         try context.save()
         return club
+    }
+
+    /// Alex's canonical meeting, as a snapshot other members merge from.
+    private func makeAlexMeetingSnapshot() -> MemberShareSnapshot {
+        MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 2_000),
+            authorMemberID: "member-alex",
+            authorName: "Alex",
+            meetings: [
+                MemberShareSnapshot.MeetingPayload(
+                    meetingID: "meeting-1",
+                    title: "Initial Title",
+                    scheduledAt: Date(timeIntervalSince1970: 5_000),
+                    hostName: "Alex",
+                    hostMemberID: "member-alex",
+                    location: "Library",
+                    meetingURL: "https://example.com/original",
+                    reminderOffsetsRaw: "60, 1440,60,30",
+                    agenda: "Initial agenda",
+                    createdAt: Date(timeIntervalSince1970: 1_000),
+                    completedAt: nil,
+                    submissionSelectionID: nil
+                )
+            ]
+        )
     }
 
     private func ownerSubmissionPayload(
