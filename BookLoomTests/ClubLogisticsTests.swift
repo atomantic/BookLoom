@@ -539,4 +539,46 @@ final class ClubLogisticsTests: XCTestCase {
             ["One", "Two"]
         )
     }
+
+    @MainActor
+    func test_editMeetingSavesOnlyTheFieldTheMemberEdited() throws {
+        let container = try ModelContainer(
+            for: BookClub.self, BookSubmission.self, Rating.self, BookNote.self, ClubMeeting.self,
+            MeetingRSVP.self, SelectionPoll.self, BookVote.self, DiscussionPrompt.self, LibraryBook.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let context = ModelContext(container)
+        let club = BookClub(name: "Tuesday")
+        club.cloudZoneName = "edit-meeting-\(UUID().uuidString)"
+        context.insert(club)
+        let meeting = ClubMeeting(
+            title: "Dune", scheduledAt: Date(timeIntervalSince1970: 1_000),
+            hostName: "Maya", location: "Library", agenda: ""
+        )
+        context.insert(meeting)
+        club.addMeeting(meeting)
+        try context.save()
+
+        var draft = MeetingFormDraft()
+        draft.load(MeetingFormDraft.Stored(meeting))
+        draft.agenda.value = "Chapters 1-3"
+
+        // Another member's change syncs in underneath the open form.
+        meeting.scheduledAt = Date(timeIntervalSince1970: 90_000)
+        meeting.location = "Cafe"
+        draft.load(MeetingFormDraft.Stored(meeting))
+
+        draft.write(to: meeting, fallbackHostName: "Maya")
+        try ClubMeetingEditor.saveDetailsEdit(
+            meeting, in: club, context: context, actorMemberID: "maya", actorMemberName: "Maya"
+        )
+
+        XCTAssertEqual(meeting.scheduledAt, Date(timeIntervalSince1970: 90_000))
+        XCTAssertEqual(meeting.location, "Cafe")
+        XCTAssertEqual(meeting.agenda, "Chapters 1-3")
+        let saved = try XCTUnwrap(club.meetingOverrideLog.first)
+        XCTAssertEqual(saved.scheduledAt, Date(timeIntervalSince1970: 90_000))
+        XCTAssertEqual(saved.location, "Cafe")
+        XCTAssertEqual(saved.agenda, "Chapters 1-3")
+    }
 }
