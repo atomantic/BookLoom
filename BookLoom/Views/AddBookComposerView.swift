@@ -20,7 +20,7 @@ enum AddBookComposerMode: Equatable {
 
     var heading: String {
         switch self {
-        case .library: return "Add to Library"
+        case .library: return "Add to Shelf"
         case .club: return "Add a Book"
         }
     }
@@ -570,7 +570,7 @@ struct AddBookComposerView: View {
             Button {
                 submit(.libraryOnly)
             } label: {
-                Label("Save to Library", systemImage: "books.vertical.fill")
+                Label(mode.supportsClubActions ? "Save to Shelf Only" : "Save to Shelf", systemImage: "books.vertical.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(BookLoomProminentButtonStyle())
@@ -580,7 +580,7 @@ struct AddBookComposerView: View {
                 Button {
                     submit(.clubProposed)
                 } label: {
-                    Label("Save to Library + Propose to Club", systemImage: "plus.circle.fill")
+                    Label("Save to Shelf + Propose to Club", systemImage: "plus.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.indigo))
@@ -589,7 +589,7 @@ struct AddBookComposerView: View {
                 Button {
                     submit(.clubCompleted)
                 } label: {
-                    Label("Save to Library + Mark Completed in Club", systemImage: "checkmark.seal.fill")
+                    Label("Save to Shelf + Mark Completed in Club", systemImage: "checkmark.seal.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(BookLoomSecondaryButtonStyle(tint: BookLoomStyle.sage))
