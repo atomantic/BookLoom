@@ -1,7 +1,9 @@
 import CloudKit
+import CoreData
 import Darwin
 import Foundation
 import os
+import SwiftData
 
 #if DEBUG
 @MainActor
@@ -23,6 +25,7 @@ enum CloudKitSchemaPrimer {
         do {
             log("Starting CloudKit Development schema prime")
             try await primeShareSchema()
+            try primePrivateSyncSchema()
             log("Finished CloudKit Development schema prime")
         } catch {
             exitCode = 1
@@ -88,6 +91,35 @@ enum CloudKitSchemaPrimer {
         log("Saved CKShare schema-prime records in zone \(zone.zoneID.zoneName)")
     }
 
+    /// Registers every SwiftData field that private iCloud sync uses, including new
+    /// ones such as `mirrorKey`. Core Data uploads a filled-in record of each type
+    /// and then deletes it. A temporary store keeps the person's library out of it.
+    private static func primePrivateSyncSchema() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CloudKitSchemaPrimer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        guard let model = NSManagedObjectModel.makeManagedObjectModel(for: BookLoomApp.modelTypes) else {
+            throw PrimeError.modelUnavailable
+        }
+        let description = NSPersistentStoreDescription(url: directory.appendingPathComponent("schema.store"))
+        description.cloudKitContainerOptions = NSPersistentCloudKitContainerOptions(
+            containerIdentifier: BookLoomCloudKit.containerIdentifier
+        )
+        description.shouldAddStoreAsynchronously = false
+        let container = NSPersistentCloudKitContainer(name: "CloudKitSchemaPrimer", managedObjectModel: model)
+        container.persistentStoreDescriptions = [description]
+        var loadError: Error?
+        container.loadPersistentStores { _, error in loadError = error }
+        if let loadError { throw loadError }
+        try container.initializeCloudKitSchema()
+        for store in container.persistentStoreCoordinator.persistentStores {
+            try container.persistentStoreCoordinator.remove(store)
+        }
+        log("Registered the private iCloud sync schema")
+    }
+
     private static func log(_ message: String, isError: Bool = false) {
         if isError {
             logger.error("\(message, privacy: .public)")
@@ -99,11 +131,14 @@ enum CloudKitSchemaPrimer {
 
 private enum PrimeError: LocalizedError {
     case iCloudAccountUnavailable(CKAccountStatus)
+    case modelUnavailable
 
     var errorDescription: String? {
         switch self {
         case .iCloudAccountUnavailable(let status):
             return "iCloud account is not available for schema prime: \(status)"
+        case .modelUnavailable:
+            return "Couldn't build the Core Data model for schema prime"
         }
     }
 }

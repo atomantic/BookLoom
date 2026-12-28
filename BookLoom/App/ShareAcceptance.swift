@@ -389,6 +389,7 @@ enum ShareAcceptance {
         // the lookup so a club deleted meanwhile is never held across it.
         await SharedClubSync.waitForPendingPublishes(zoneName: zoneName)
         guard mayImport() else { throw CancellationError() }
+        try SharedClubSync.combineDuplicateClubs(in: context)
         let descriptor = FetchDescriptor<BookClub>(
             predicate: #Predicate { $0.cloudZoneName == zoneName }
         )
@@ -405,6 +406,7 @@ enum ShareAcceptance {
             var localSnapshot: MemberShareSnapshot?
             if let existingClub = zoneMatches.first {
                 joined = existingClub
+                try DuplicateRowCombiner.combineItems(in: existingClub, context: context)
                 localSnapshot = MemberShareSnapshotStore.snapshot(
                     from: existingClub,
                     context: context,
@@ -416,6 +418,7 @@ enum ShareAcceptance {
             } else {
                 joined = BookClub(name: info.title)
                 joined.cloudZoneName = info.zoneName
+                joined.mirrorKey = MirrorKey.make()
                 context.insert(joined)
             }
 
