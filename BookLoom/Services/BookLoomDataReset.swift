@@ -43,7 +43,7 @@ struct ModelContextDataResetStore: DataResetStore {
 
     func delete(_ club: BookClub) { context.delete(club) }
     func delete(_ book: LibraryBook) { context.delete(book) }
-    func save() throws { try context.save() }
+    func save() throws { try context.saveOrRollback() }
 }
 
 @MainActor

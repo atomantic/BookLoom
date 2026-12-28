@@ -860,6 +860,59 @@ final class DeterministicFailureSeamTests: XCTestCase {
         XCTAssertEqual(effects.cleanupTargets.map(\.zoneName), ["BookClub-Reset"])
     }
 
+    func test_failedResetSaveRollsBackSoLaterSaveKeepsClubsAndShelf() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ResetSaveRollback-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("reset.store")
+        let configuration = ModelConfiguration(schema: BookLoomApp.appSchema, url: url, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: BookLoomApp.appSchema, configurations: [configuration])
+        let context = container.mainContext
+        context.insert(BookClub(name: "Keep Club"))
+        context.insert(LibraryBook(title: "Keep Shelf Book"))
+        try context.save()
+
+        // Cap file growth at zero bytes so the reset's save fails the way a
+        // full disk would, while fetches still succeed.
+        var originalLimit = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &originalLimit), 0)
+        let previousHandler = signal(SIGXFSZ, SIG_IGN)
+        func setDiskFull(_ full: Bool) {
+            var limit = full ? rlimit(rlim_cur: 0, rlim_max: originalLimit.rlim_max) : originalLimit
+            setrlimit(RLIMIT_FSIZE, &limit)
+        }
+        setDiskFull(true)
+        addTeardownBlock {
+            setDiskFull(false)
+            signal(SIGXFSZ, previousHandler)
+        }
+
+        let identity = StubIdentity(name: "Reader", memberID: "stable-id")
+        let effects = ResetEffectsRecorder()
+        await XCTAssertThrowsErrorAsync {
+            try await BookLoomDataReset.resetAllData(
+                store: ModelContextDataResetStore(context: context),
+                memberIdentity: identity,
+                sideEffects: effects.sideEffects
+            )
+        }
+        XCTAssertFalse(context.hasChanges, "a failed reset save must not leave deletions pending")
+        XCTAssertEqual(effects.callCount, 0)
+
+        // Space is back; an unrelated save must not finish the reset.
+        setDiskFull(false)
+        context.insert(LibraryBook(title: "Later Book"))
+        try context.save()
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<BookClub>()).map(\.name), ["Keep Club"])
+        XCTAssertEqual(
+            Set(try context.fetch(FetchDescriptor<LibraryBook>()).map(\.title)),
+            ["Keep Shelf Book", "Later Book"]
+        )
+        XCTAssertEqual(identity.memberID, "stable-id")
+    }
+
     func test_clearOwnedDefaultsRemovesLegacyActiveClubAndRapidReaderKeysWhilePreservingPendingCleanup() throws {
         let suiteName = "BookLoomDataResetTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
