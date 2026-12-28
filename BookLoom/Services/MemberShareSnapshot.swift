@@ -25,6 +25,9 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
     let statusOverrides: [StatusOverride]
     let detailsOverrides: [SubmissionDetailsOverride]?
     let deletedSubmissions: [SubmissionDeletion]?
+    /// Meetings, polls and prompts their creator deleted. Without this marker,
+    /// the record published by the creator's other device would restore them.
+    let deletedItems: [ItemDeletion]?
     let ratings: [RatingPayload]
     let notes: [NotePayload]
     let prompts: [PromptPayload]
@@ -46,6 +49,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         statusOverrides: [StatusOverride] = [],
         detailsOverrides: [SubmissionDetailsOverride] = [],
         deletedSubmissions: [SubmissionDeletion] = [],
+        deletedItems: [ItemDeletion] = [],
         ratings: [RatingPayload] = [],
         notes: [NotePayload] = [],
         prompts: [PromptPayload] = [],
@@ -66,6 +70,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
         self.statusOverrides = statusOverrides
         self.detailsOverrides = detailsOverrides
         self.deletedSubmissions = deletedSubmissions
+        self.deletedItems = deletedItems
         self.ratings = ratings
         self.notes = notes
         self.prompts = prompts
@@ -87,6 +92,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             && statusOverrides.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
             && (detailsOverrides ?? []).allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
             && (deletedSubmissions ?? []).allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
+            && (deletedItems ?? []).allSatisfy { $0.itemID.trimmedOrNil != nil }
             && ratings.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
             && notes.allSatisfy { $0.submissionSelectionID.trimmedOrNil != nil }
             && prompts.allSatisfy(\.hasValidStableObjectIDs)
@@ -113,6 +119,7 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
             statusOverrides: statusOverrides.filter { $0.submissionSelectionID.trimmedOrNil != nil },
             detailsOverrides: (detailsOverrides ?? []).filter { $0.submissionSelectionID.trimmedOrNil != nil },
             deletedSubmissions: (deletedSubmissions ?? []).filter { $0.submissionSelectionID.trimmedOrNil != nil },
+            deletedItems: (deletedItems ?? []).filter { $0.itemID.trimmedOrNil != nil },
             ratings: ratings.filter { $0.submissionSelectionID.trimmedOrNil != nil },
             notes: notes.filter { $0.submissionSelectionID.trimmedOrNil != nil },
             prompts: prompts.filter(\.hasValidStableObjectIDs),
@@ -267,6 +274,18 @@ struct MemberShareSnapshot: Codable, Equatable, Sendable {
 
     struct SubmissionDeletion: Codable, Equatable, Sendable {
         let submissionSelectionID: String
+        let deletedAt: Date
+        let actorMemberID: String
+    }
+
+    struct ItemDeletion: Codable, Equatable, Sendable {
+        static let meetingKind = "meeting"
+        static let pollKind = "poll"
+        static let promptKind = "prompt"
+
+        let itemID: String
+        /// A string so that a kind added later doesn't fail the whole snapshot.
+        let kind: String
         let deletedAt: Date
         let actorMemberID: String
     }

@@ -536,6 +536,7 @@ enum MemberSnapshotAuthorization {
         return snapshot.submissions.allSatisfy { $0.submittedByMemberID == author }
             && (snapshot.detailsOverrides ?? []).allSatisfy { $0.actorMemberID == author }
             && (snapshot.deletedSubmissions ?? []).allSatisfy { $0.actorMemberID == author }
+            && (snapshot.deletedItems ?? []).allSatisfy { $0.actorMemberID == author }
             && snapshot.ratings.allSatisfy { $0.memberID == author }
             && snapshot.notes.allSatisfy { $0.memberID == author }
             && snapshot.prompts.allSatisfy { $0.createdByMemberID == author }
@@ -572,6 +573,7 @@ enum MemberSnapshotAuthorization {
             statusOverrides: snapshot.statusOverrides,
             detailsOverrides: snapshot.detailsOverrides ?? [],
             deletedSubmissions: snapshot.deletedSubmissions ?? [],
+            deletedItems: snapshot.deletedItems ?? [],
             ratings: snapshot.ratings,
             notes: snapshot.notes,
             prompts: snapshot.prompts,

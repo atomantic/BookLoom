@@ -2,6 +2,9 @@ import Combine
 import SwiftUI
 import SwiftData
 import CloudKit
+#if os(iOS)
+import UIKit
+#endif
 
 struct RootView: View {
     @Environment(MemberIdentity.self) private var memberIdentity
@@ -100,6 +103,7 @@ private struct MainTabs: View {
     @Environment(SharingStartupState.self) private var sharingStartupState
     @Query(sort: \BookClub.createdAt, order: .reverse) private var clubs: [BookClub]
     @State private var coordinator = NavigationCoordinator()
+    @State private var unsentDrafts = UnsentDrafts()
     // Passive background sync; real-time updates arrive via the CloudKit push path
     // (CloudKitChangeInbox), so this only needs to be an occasional safety net.
     private let sharedSyncTimer = Timer.publish(every: 90, on: .main, in: .common).autoconnect()
@@ -117,7 +121,9 @@ private struct MainTabs: View {
                 schedulePath: $coordinator.schedulePath
             )
             #else
-            if horizontalSizeClass == .regular {
+            // Sidebar layout is iPad-only. iPhone Plus/Max report regular width in landscape,
+            // and swapping the TabView out there discards open sheets and unsaved text.
+            if UIDevice.current.userInterfaceIdiom == .pad, horizontalSizeClass == .regular {
                 RegularWidthMainView(
                     selectedTab: $coordinator.selectedTab,
                     booksPath: $coordinator.booksPath,
@@ -169,6 +175,7 @@ private struct MainTabs: View {
             }
             #endif
         }
+        .environment(unsentDrafts)
         .task {
             activeClubStore.reconcileWithVisibleClubs(visibleClubs)
             await refreshSharedClubs()

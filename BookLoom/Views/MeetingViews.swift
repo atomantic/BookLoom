@@ -304,6 +304,7 @@ struct MeetingDetailView: View {
     @State private var status = SyncedDraft(MeetingRSVPStatus.attending)
     @State private var bringingNote = SyncedDraft("")
     @State private var showingEditMeeting = false
+    @State private var confirmingDelete = false
     @State private var saveErrorMessage: String?
 
     var body: some View {
@@ -439,12 +440,25 @@ struct MeetingDetailView: View {
                 Button(action: saveCompletionToggle) {
                     Label(meeting.isCompleted ? "Reopen" : "Mark Complete", systemImage: meeting.isCompleted ? "arrow.uturn.backward" : "checkmark.seal")
                 }
+
+                if ClubItemDeletion.isCreator(meeting.hostMemberID, in: meeting.bookClub, memberID: memberIdentity.memberID) {
+                    Button(role: .destructive) {
+                        confirmingDelete = true
+                    } label: {
+                        Label("Delete Meeting", systemImage: "trash")
+                    }
+                }
             }
         }
         .sheet(isPresented: $showingEditMeeting) {
             if meeting.isAttachedToContext, let club = meeting.bookClub {
                 ScheduleMeetingView(club: club, currentSubmission: meeting.bookSubmission, meeting: meeting)
             }
+        }
+        .confirmationDialog("Delete this meeting?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete Meeting", role: .destructive, action: deleteMeeting)
+        } message: {
+            Text("It will be removed for everyone in the club, along with its RSVPs and reminders.")
         }
         .onChange(of: ownRSVP?.status ?? .attending, initial: true) { _, stored in
             status.load(stored)
@@ -478,6 +492,20 @@ struct MeetingDetailView: View {
         if saveMeetingChanges() {
             status.reset(saved.status)
             bringingNote.reset(saved.bringingNote)
+        }
+    }
+
+    private func deleteMeeting() {
+        guard meeting.requireAttachment(onRemoval: dismiss.callAsFunction), let club = meeting.bookClub else { return }
+        do {
+            // ClubModelDetail closes the screen once the delete is saved.
+            try ClubItemDeletion.delete(
+                meeting, in: club, context: context,
+                actorMemberID: memberIdentity.memberID, actorMemberName: memberIdentity.name
+            )
+        } catch {
+            meetingLogger.error("Failed to delete meeting: \(error.localizedDescription)")
+            saveErrorMessage = "Your meeting wasn't deleted. Please try again."
         }
     }
 

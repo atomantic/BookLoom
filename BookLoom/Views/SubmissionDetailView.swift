@@ -44,13 +44,12 @@ private struct SubmissionDetailContent: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(MemberIdentity.self) private var memberIdentity
     @Environment(GoodreadsImportInbox.self) private var goodreadsInbox
+    @Environment(UnsentDrafts.self) private var unsentDrafts
 
     let submission: BookSubmission
     @Query(sort: \LibraryBook.updatedAt, order: .reverse) private var libraryBooks: [LibraryBook]
 
     @State private var detailsDraft = SyncedDraft(SubmissionDetailsDraft())
-    @State private var draftNote: String = ""
-    @State private var draftPrompt: String = ""
     @State private var discussion: DiscussionSession?
     @State private var showingSetCurrentConfirmation: Bool = false
     @State private var showingMarkReadConfirmation: Bool = false
@@ -125,7 +124,7 @@ private struct SubmissionDetailContent: View {
             .bookLoomListRow()
 
             Section {
-                NotesCard(draftNote: $draftNote, notes: allNotes, onSaveNote: saveNote)
+                NotesCard(draftNote: unsentDrafts.note(for: submission), notes: allNotes, onSaveNote: saveNote)
             } header: {
                 SectionTitle(title: "Notes", detail: "\(noteCount)")
             }
@@ -134,7 +133,7 @@ private struct SubmissionDetailContent: View {
             Section {
                 DiscussionPromptCard(
                     submission: submission,
-                    draftPrompt: $draftPrompt,
+                    draftPrompt: unsentDrafts.question(for: submission),
                     onStartDiscussion: { discussion = DiscussionSession(submission: submission) }
                 )
             } header: {
@@ -432,12 +431,13 @@ private struct SubmissionDetailContent: View {
 
     private func saveNote() {
         guard submission.requireAttachment(onRemoval: dismiss.callAsFunction) else { return }
-        guard let trimmed = draftNote.trimmedOrNil else { return }
+        let draft = unsentDrafts.note(for: submission)
+        guard let trimmed = draft.wrappedValue.trimmedOrNil else { return }
         let note = BookNote(memberID: memberIdentity.memberID, memberName: memberIdentity.name, text: trimmed)
         note.submission = submission
         context.insert(note)
         if saveSubmissionChanges() {
-            draftNote = ""
+            draft.wrappedValue = ""
         }
     }
 

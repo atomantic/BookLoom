@@ -25,6 +25,7 @@ Core flows implemented:
 - Per-member 1–5 star ratings
 - Per-member notes per book
 - Starter and custom discussion prompts with Discussion Mode
+- Creators can delete their own meetings, polls, and custom prompts
 - iCloud invite path (CKShare-based group sharing)
 - Cover and metadata lookup by ISBN
 

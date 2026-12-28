@@ -324,6 +324,91 @@ enum BookSubmissionDetailsEditor {
     }
 }
 
+/// Deletes a meeting, poll or prompt on behalf of the member who created it.
+@MainActor
+enum ClubItemDeletion {
+    typealias Publish = @MainActor (BookClub, ModelContext, String, String) -> Void
+
+    static func isCreator(_ creatorMemberID: String, in club: BookClub?, memberID: String) -> Bool {
+        guard let club, club.isAttachedToContext, !creatorMemberID.isEmpty else { return false }
+        return club.relatedMemberIDs(to: memberID).contains(creatorMemberID)
+    }
+
+    static func delete(
+        _ meeting: ClubMeeting,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)? = nil,
+        publish: Publish = LibraryMutationService.publishClub,
+        updateReminders: @MainActor ([MeetingReminderChange], String) -> Void = MeetingReminderScheduler.updateAfterMerge
+    ) throws {
+        // Both are unreadable once the row is gone.
+        let meetingID = meeting.meetingID
+        let markers = MeetingReminderScheduler.cancellationMarkers(for: [meeting], discardingAmbiguousLegacy: true)
+        try delete(
+            meeting, itemID: meetingID, kind: ItemDeletionEntry.meetingKind, in: club, context: context,
+            actorMemberID: actorMemberID, actorMemberName: actorMemberName, save: save, publish: publish
+        )
+        updateReminders([.deleted(meetingID: meetingID, markers: markers)], club.cloudZoneName)
+    }
+
+    static func delete(
+        _ poll: SelectionPoll,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)? = nil,
+        publish: Publish = LibraryMutationService.publishClub
+    ) throws {
+        try delete(
+            poll, itemID: poll.pollID, kind: ItemDeletionEntry.pollKind, in: club, context: context,
+            actorMemberID: actorMemberID, actorMemberName: actorMemberName, save: save, publish: publish
+        )
+    }
+
+    static func delete(
+        _ prompt: DiscussionPrompt,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)? = nil,
+        publish: Publish = LibraryMutationService.publishClub
+    ) throws {
+        try delete(
+            prompt, itemID: prompt.promptID, kind: ItemDeletionEntry.promptKind, in: club, context: context,
+            actorMemberID: actorMemberID, actorMemberName: actorMemberName, save: save, publish: publish
+        )
+    }
+
+    private static func delete(
+        _ item: some PersistentModel,
+        itemID: String,
+        kind: String,
+        in club: BookClub,
+        context: ModelContext,
+        actorMemberID: String,
+        actorMemberName: String,
+        save: (() throws -> Void)?,
+        publish: Publish
+    ) throws {
+        CoverDataCleanup.clearPersistedCoverData(in: club)
+        context.delete(item)
+        try context.saveOrRollback(save)
+        // Recorded only after the save, so a failed delete is never published.
+        // A row without an ID was never published.
+        if !itemID.isEmpty {
+            club.recordItemDeletion(ItemDeletionEntry(
+                itemID: itemID, kind: kind, deletedAt: .now, actorMemberID: actorMemberID
+            ))
+        }
+        publish(club, context, actorMemberID, actorMemberName)
+    }
+}
+
 enum ClubMeetingEditor {
     static func recordDetailsOverride(
         _ meeting: ClubMeeting,
@@ -770,13 +855,24 @@ enum MeetingReminderScheduler {
     }
 
     private static func scopedMarker(for meeting: ClubMeeting) -> String? {
-        guard let zoneName = meeting.bookClub?.cloudZoneName, !zoneName.isEmpty, !meeting.meetingID.isEmpty else {
-            return nil
-        }
+        scopedMarker(meetingID: meeting.meetingID, zoneName: meeting.bookClub?.cloudZoneName ?? "")
+    }
+
+    private static func scopedMarker(meetingID: String, zoneName: String) -> String? {
+        guard !zoneName.isEmpty, !meetingID.isEmpty else { return nil }
         // Base64 components cannot contain the separator, even when remotely supplied IDs do.
         let zone = Data(zoneName.utf8).base64EncodedString()
-        let meetingID = Data(meeting.meetingID.utf8).base64EncodedString()
-        return "\(identifierPrefix)\(zone).\(meetingID)."
+        let encodedID = Data(meetingID.utf8).base64EncodedString()
+        return "\(identifierPrefix)\(zone).\(encodedID)."
+    }
+
+    /// The meeting a scoped identifier belongs to. Legacy identifiers name no zone.
+    static func scopedMeeting(of identifier: String) -> (zoneName: String, meetingID: String)? {
+        guard identifier.hasPrefix(identifierPrefix) else { return nil }
+        let names = identifier.dropFirst(identifierPrefix.count).split(separator: ".").prefix(2).compactMap {
+            Data(base64Encoded: String($0)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        return names.count == 2 ? (names[0], names[1]) : nil
     }
 
     private static func supportedOffsets(for meeting: ClubMeeting) -> [Int] {
@@ -812,6 +908,12 @@ enum MeetingReminderScheduler {
         }
     }
 
+    /// Matching keys for a deleted meeting whose row is already gone.
+    static func cancellationMarkers(meetingID: String, zoneName: String) -> [String] {
+        guard let marker = scopedMarker(meetingID: meetingID, zoneName: zoneName) else { return [] }
+        return [marker, "\(legacyIdentifierPrefix)\(meetingID)."]
+    }
+
     private static func canAdoptLegacyReminder(for meeting: ClubMeeting) -> Bool {
         guard let context = meeting.modelContext else { return false }
         let meetingID = meeting.meetingID
@@ -843,12 +945,24 @@ enum MeetingReminderScheduler {
     @MainActor
     static func enqueueMergeUpdate(_ changes: [MeetingReminderChange], zoneName: String) -> Task<Void, Never>? {
         guard !Features.isRunningTests else { return nil }
-        return enqueue {
-            let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
-            guard !changes.isEmpty || !retries.isEmpty else { return }
-            let failed = await apply(changes, retrying: retries, zoneName: zoneName, using: .system)
-            if !failed.isEmpty { pendingUpdates[zoneName] = failed }
-        }
+        return enqueue { await applyWithRetries(changes, zoneName: zoneName, using: .system) }
+    }
+
+    /// Applies `changes` with the zone's earlier failures, and keeps what fails
+    /// this time. Run it inside `enqueue`.
+    @MainActor
+    static func applyWithRetries(
+        _ changes: [MeetingReminderChange],
+        zoneName: String,
+        using notifications: MeetingReminderNotifications,
+        defaults: UserDefaults = .standard
+    ) async {
+        let retries = pendingUpdates.removeValue(forKey: zoneName) ?? []
+        guard !changes.isEmpty || !retries.isEmpty else { return }
+        let failed = await apply(
+            changes, retrying: retries, zoneName: zoneName, using: notifications, defaults: defaults
+        )
+        if !failed.isEmpty { pendingUpdates[zoneName] = failed }
     }
 
     @MainActor
@@ -935,10 +1049,7 @@ enum MeetingReminderScheduler {
     ) -> Task<Void, Never> {
         enqueue {
             func isOrphaned(_ identifier: String) -> Bool {
-                guard identifier.hasPrefix(identifierPrefix),
-                      let component = identifier.dropFirst(identifierPrefix.count).split(separator: ".").first,
-                      let data = Data(base64Encoded: String(component)),
-                      let zoneName = String(data: data, encoding: .utf8) else { return false }
+                guard let zoneName = scopedMeeting(of: identifier)?.zoneName else { return false }
                 return !localZones.contains(zoneName)
             }
             let pending = await notifications.pendingIdentifiers().filter(isOrphaned)
@@ -979,7 +1090,7 @@ enum MeetingReminderScheduler {
         return true
     }
 
-    private static func completionRecords(defaults: UserDefaults) -> [String: [String]] {
+    static func completionRecords(defaults: UserDefaults) -> [String: [String]] {
         defaults.dictionary(forKey: remotelyCompletedKey) as? [String: [String]] ?? [:]
     }
 

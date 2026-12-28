@@ -3998,12 +3998,13 @@ final class SharedClubSnapshotTests: XCTestCase {
     }
 
     @MainActor
-    private final class TestMeetingReminders {
+    final class TestMeetingReminders {
         var pending: [String]
         var delivered: [String] = []
         var added: [UNNotificationRequest] = []
         var retries: [MeetingReminderChange] = []
         var failNextAdd = false
+        var allowsScheduling = true
 
         init(pending: [String]) {
             self.pending = pending
@@ -4015,7 +4016,7 @@ final class SharedClubSnapshotTests: XCTestCase {
                 removePending: { identifiers in self.pending.removeAll(where: identifiers.contains) },
                 deliveredIdentifiers: { self.delivered },
                 removeDelivered: { identifiers in self.delivered.removeAll(where: identifiers.contains) },
-                canSchedule: { true },
+                canSchedule: { self.allowsScheduling },
                 add: { request in
                     if self.failNextAdd {
                         self.failNextAdd = false
@@ -5234,7 +5235,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         XCTAssertFalse(events.contains { $0.kind == .selection })
 
         let valid = submissionOverrideSnapshot(
-            memberID: "member-eve", revisionDate: now.addingTimeInterval(300),
+            memberID: "member-dana", revisionDate: now.addingTimeInterval(300),
             status: .current, title: "Revised title"
         )
         try MemberShareSnapshotStore.merge(
@@ -5243,7 +5244,7 @@ final class SharedClubSnapshotTests: XCTestCase {
         )
         XCTAssertEqual(submission.status, .current)
         XCTAssertEqual(submission.title, "Revised title")
-        XCTAssertEqual(submission.coverURL, "https://example.com/member-eve.jpg")
+        XCTAssertEqual(submission.coverURL, "https://example.com/member-dana.jpg")
         XCTAssertTrue(events.contains { $0.kind == .selection })
 
         events.removeAll()
@@ -6951,6 +6952,15 @@ final class SharedClubSnapshotTests: XCTestCase {
                     externalID: ""
                 )
             ],
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-eve-proposal",
+                    statusRaw: BookSubmissionStatus.current.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 1_700),
+                    completedAt: nil,
+                    occurredAt: Date(timeIntervalSince1970: 1_700)
+                )
+            ],
             ratings: [
                 MemberShareSnapshot.RatingPayload(
                     submissionSelectionID: "sel-eve-proposal",
@@ -7055,8 +7065,33 @@ final class SharedClubSnapshotTests: XCTestCase {
             localMemberID: "member-eve-mac",
             notify: { remoteEvents.append(contentsOf: $0) }
         )
-        XCTAssertEqual(remoteEvents.count, 1)
+        XCTAssertEqual(remoteEvents.count, 1, "Eve's pick on her phone must not notify her Mac; only Sam's proposal should")
         XCTAssertEqual(remoteEvents.first?.kind, .proposal)
+
+        let samPick = MemberShareSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 3_100),
+            authorMemberID: "member-sam",
+            authorName: "Sam",
+            submissions: samSnapshot.submissions,
+            statusOverrides: [
+                MemberShareSnapshot.StatusOverride(
+                    submissionSelectionID: "sel-sam-proposal",
+                    statusRaw: BookSubmissionStatus.current.rawValue,
+                    pickedAt: Date(timeIntervalSince1970: 3_100),
+                    completedAt: nil,
+                    occurredAt: Date(timeIntervalSince1970: 3_100)
+                )
+            ]
+        )
+        var pickEvents: [BookLoomNotificationEvent] = []
+        try MemberShareSnapshotStore.merge(
+            snapshots: [evePhoneSnapshot, samPick],
+            into: club,
+            context: context,
+            localMemberID: "member-eve-mac",
+            notify: { pickEvents.append(contentsOf: $0) }
+        )
+        XCTAssertEqual(pickEvents.filter { $0.kind == .selection }.count, 1, "A pick by another member must still notify")
     }
 
     func test_mergePreservesUnpublishedSiblingRowsEvenAfterClockRollback() throws {

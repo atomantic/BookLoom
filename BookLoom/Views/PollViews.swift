@@ -160,6 +160,7 @@ struct SelectionPollDetailView: View {
     let candidates: [BookSubmission]
 
     @State private var ballot = SyncedDraft(PollBallot())
+    @State private var confirmingDelete = false
     @State private var saveErrorMessage: String?
     @State private var showingTieBreakConfirmation = false
 
@@ -212,7 +213,7 @@ struct SelectionPollDetailView: View {
                     Text(poll.displayTitle)
                         .font(.headline.bold())
                         .foregroundStyle(BookLoomStyle.ink)
-                    Text(poll.isAnonymousResults ? "Rank up to three books. Results hide voter names." : "Rank up to three books. Member ballots are visible.")
+                    Text(poll.isAnonymousResults ? "Rank up to three books. Results hide voter names." : "Rank up to three books. Voter names are visible.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -327,6 +328,20 @@ struct SelectionPollDetailView: View {
                 }
                 .disabled(!Self.canPromote(poll, tally: tally, candidatesByID: candidatesByID))
             }
+            if ClubItemDeletion.isCreator(poll.createdByMemberID, in: poll.bookClub, memberID: memberIdentity.memberID) {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(role: .destructive) {
+                        confirmingDelete = true
+                    } label: {
+                        Label("Delete Poll", systemImage: "trash")
+                    }
+                }
+            }
+        }
+        .confirmationDialog("Delete this poll?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete Poll", role: .destructive, action: deletePoll)
+        } message: {
+            Text("It will be removed for everyone in the club, along with all ballots.")
         }
         .onChange(of: storedBallot, initial: true) { _, stored in
             ballot.load(stored)
@@ -384,6 +399,20 @@ struct SelectionPollDetailView: View {
         )
         if savePollChanges() {
             ballot.reset(storedBallot)
+        }
+    }
+
+    private func deletePoll() {
+        guard poll.requireAttachment(onRemoval: dismiss.callAsFunction), let club = poll.bookClub else { return }
+        do {
+            // ClubModelDetail closes the screen once the delete is saved.
+            try ClubItemDeletion.delete(
+                poll, in: club, context: context,
+                actorMemberID: memberIdentity.memberID, actorMemberName: memberIdentity.name
+            )
+        } catch {
+            pollLogger.error("Failed to delete poll: \(error.localizedDescription)")
+            saveErrorMessage = "Your poll wasn't deleted. Please try again."
         }
     }
 
